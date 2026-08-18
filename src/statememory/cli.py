@@ -8,8 +8,10 @@ from datetime import datetime
 from pathlib import Path
 
 from statememory.apt_history import parse_apt_history
-from statememory.apt_logs import read_apt_history_files
+from statememory.apt_logs import discover_apt_history_logs, read_apt_history_files
+from statememory.config import DEFAULT_CONFIG_PATH, DEFAULT_DATABASE_PATH, load_config
 from statememory.database import initialize_database
+from statememory.history import summarize_history
 from statememory.importer import import_event_candidates
 
 
@@ -20,6 +22,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if arguments.command == "reconstruct-apt":
         return _run_reconstruct_apt(arguments)
+    if arguments.command == "history":
+        return _run_history(arguments)
 
     parser.error(f"unsupported command: {arguments.command}")
     return 2
@@ -31,30 +35,47 @@ def _build_parser() -> argparse.ArgumentParser:
 
     reconstruct = subparsers.add_parser(
         "reconstruct-apt",
-        help="reconstruct package events from explicitly supplied APT history logs",
+        help="reconstruct package events from APT history logs",
     )
-    reconstruct.add_argument("--database", type=Path, required=True)
+    reconstruct.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    reconstruct.add_argument("--database", type=Path)
     reconstruct.add_argument(
         "--apt-log",
         action="append",
         type=Path,
-        required=True,
         dest="apt_logs",
     )
-    reconstruct.add_argument("--utc-offset", required=True)
+    reconstruct.add_argument("--apt-dir", type=Path, default=Path("/var/log/apt"))
+    reconstruct.add_argument("--utc-offset")
     reconstruct.add_argument("--history-start")
     reconstruct.add_argument("--recorded-at")
     reconstruct.add_argument("--dry-run", action="store_true")
+
+    history = subparsers.add_parser(
+        "history",
+        help="read StateMemory history",
+    )
+    history.add_argument("--database", type=Path, default=DEFAULT_DATABASE_PATH)
+    history.add_argument("--summary", action="store_true", required=True)
 
     return parser
 
 
 def _run_reconstruct_apt(arguments: argparse.Namespace) -> int:
-    log_text = read_apt_history_files(arguments.apt_logs)
-    candidates = parse_apt_history(log_text, utc_offset=arguments.utc_offset)
+    config = load_config(arguments.config)
+    database_path = arguments.database or DEFAULT_DATABASE_PATH
+    history_start = arguments.history_start or config.get("history_start")
+    utc_offset = arguments.utc_offset or _offset_from_history_start(history_start)
+    apt_logs = arguments.apt_logs or discover_apt_history_logs(arguments.apt_dir)
+
+    if not apt_logs:
+        raise FileNotFoundError(f"no APT history logs found in {arguments.apt_dir}")
+
+    log_text = read_apt_history_files(apt_logs)
+    candidates = parse_apt_history(log_text, utc_offset=utc_offset)
 
     if arguments.dry_run:
-        eligible = _count_eligible(candidates, arguments.history_start)
+        eligible = _count_eligible(candidates, history_start)
         print(
             json.dumps(
                 {
@@ -62,21 +83,22 @@ def _run_reconstruct_apt(arguments: argparse.Namespace) -> int:
                     "dry_run": True,
                     "eligible": eligible,
                     "filtered": len(candidates) - eligible,
+                    "logs": len(apt_logs),
                 },
                 sort_keys=True,
             )
         )
         return 0
 
-    initialize_database(arguments.database)
+    initialize_database(database_path)
     recorded_at = arguments.recorded_at or datetime.now().astimezone().isoformat(
         timespec="seconds"
     )
     result = import_event_candidates(
-        arguments.database,
+        database_path,
         candidates,
         recorded_at=recorded_at,
-        history_start=arguments.history_start,
+        history_start=history_start,
     )
     print(
         json.dumps(
@@ -86,11 +108,57 @@ def _run_reconstruct_apt(arguments: argparse.Namespace) -> int:
                 "duplicates": result.duplicates,
                 "filtered": result.filtered,
                 "imported": result.imported,
+                "logs": len(apt_logs),
             },
             sort_keys=True,
         )
     )
     return 0
+
+
+def _run_history(arguments: argparse.Namespace) -> int:
+    database_path = Path(arguments.database).expanduser()
+    summary = summarize_history(database_path)
+    print("StateMemory history summary")
+    print(f"Database: {database_path}")
+    print(f"Total events: {summary['total']}")
+    if summary["first_occurred_at"] is not None:
+        print(
+            "Time range: "
+            f"{summary['first_occurred_at']} -> {summary['last_occurred_at']}"
+        )
+    _print_counts("Observation types", summary["observation_types"])
+    _print_counts("Categories", summary["categories"])
+    _print_counts("Event types", summary["event_types"])
+    return 0
+
+
+def _print_counts(title: str, values: dict[str, int]) -> None:
+    print(f"{title}:")
+    if not values:
+        print("  none")
+        return
+    for name, count in sorted(values.items()):
+        print(f"  {name}: {count}")
+
+
+def _offset_from_history_start(history_start: object) -> str:
+    if isinstance(history_start, str):
+        parsed = datetime.fromisoformat(history_start)
+        offset = parsed.utcoffset()
+        if offset is not None:
+            total_minutes = int(offset.total_seconds() // 60)
+            sign = "+" if total_minutes >= 0 else "-"
+            hours, minutes = divmod(abs(total_minutes), 60)
+            return f"{sign}{hours:02d}:{minutes:02d}"
+
+    local_offset = datetime.now().astimezone().utcoffset()
+    if local_offset is None:
+        return "+00:00"
+    total_minutes = int(local_offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    hours, minutes = divmod(abs(total_minutes), 60)
+    return f"{sign}{hours:02d}:{minutes:02d}"
 
 
 def _count_eligible(
@@ -99,7 +167,6 @@ def _count_eligible(
 ) -> int:
     if history_start is None:
         return len(candidates)
-
     boundary = datetime.fromisoformat(history_start)
     return sum(
         datetime.fromisoformat(str(candidate["occurred_at"])) >= boundary

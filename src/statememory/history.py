@@ -1,7 +1,10 @@
 """Read-only history queries for LogicLab StateMemory."""
 
+from __future__ import annotations
+
 import json
 import sqlite3
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -59,9 +62,32 @@ def list_events(
     ]
 
 
+def summarize_history(database_path: Path) -> dict[str, Any]:
+    """Return aggregate history counts without exposing event payload contents."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        rows = connection.execute(
+            """
+            SELECT occurred_at, event_type, category, observation_type
+            FROM events
+            ORDER BY occurred_at ASC, id ASC
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return {
+        "total": len(rows),
+        "first_occurred_at": rows[0][0] if rows else None,
+        "last_occurred_at": rows[-1][0] if rows else None,
+        "observation_types": dict(Counter(row[3] for row in rows)),
+        "categories": dict(Counter(row[2] for row in rows)),
+        "event_types": dict(Counter(row[1] for row in rows)),
+    }
+
+
 def _decode_json(value: str | None) -> dict[str, Any] | None:
     """Decode an optional structured StateMemory value."""
     if value is None:
         return None
-
     return json.loads(value)
