@@ -43,3 +43,21 @@ PYTHONPATH=src python3 -m statememory.cli history --summary
 ```
 
 Explicit overrides such as `--database`, `--apt-log`, `--apt-dir`, `--utc-offset`, `--history-start`, and `--config` remain available for testing and recovery workflows.
+
+## Live workstation observation
+
+StateMemory can now observe project/Git state under the configured `projects_root` and development-runtime instances visible on PATH. It stores only new or changed state, so an unchanged scan produces no history event. Git status filenames and arbitrary project contents are not persisted.
+
+Preview a scan without creating state or generated files:
+
+```bash
+PYTHONPATH=src python3 -m statememory.cli scan --dry-run
+```
+
+Run one observation pass:
+
+```bash
+PYTHONPATH=src python3 -m statememory.cli scan
+```
+
+A real scan updates StateMemory's current observed state and regenerates only the approved Obsidian files under `Generated/Projects/` and `Generated/Systems/`.
