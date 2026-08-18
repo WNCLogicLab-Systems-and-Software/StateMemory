@@ -7,14 +7,13 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def initialize_database(database_path: Path) -> None:
-    """Create the StateMemory database and its initial schema."""
+    """Create or migrate the StateMemory database without losing history."""
     database_path = Path(database_path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
-
     connection = sqlite3.connect(database_path)
 
     try:
@@ -51,6 +50,15 @@ def initialize_database(database_path: Path) -> None:
             CREATE TABLE IF NOT EXISTS snapshots (
                 id INTEGER PRIMARY KEY
             );
+
+            CREATE TABLE IF NOT EXISTS observed_states (
+                state_type TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                state_hash TEXT NOT NULL,
+                PRIMARY KEY (state_type, subject)
+            );
             """
         )
 
@@ -63,6 +71,17 @@ def initialize_database(database_path: Path) -> None:
                 "INSERT INTO schema_version (version) VALUES (?)",
                 (SCHEMA_VERSION,),
             )
+        else:
+            current_version = int(existing_version[0])
+            if current_version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"database schema {current_version} is newer than supported {SCHEMA_VERSION}"
+                )
+            if current_version < SCHEMA_VERSION:
+                connection.execute(
+                    "UPDATE schema_version SET version = ?",
+                    (SCHEMA_VERSION,),
+                )
 
         connection.commit()
     finally:
@@ -100,20 +119,10 @@ def record_event(
         row = connection.execute(
             """
             INSERT INTO events (
-                occurred_at,
-                recorded_at,
-                event_type,
-                category,
-                subject,
-                source,
-                observation_type,
-                confidence,
-                before_state,
-                after_state,
-                details,
-                event_key
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                occurred_at, recorded_at, event_type, category, subject,
+                source, observation_type, confidence, before_state,
+                after_state, details, event_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_key) DO NOTHING
             RETURNING id
             """,
@@ -140,10 +149,8 @@ def record_event(
             ).fetchone()
 
         connection.commit()
-
         if row is None:
             raise RuntimeError("StateMemory event insert returned no event ID")
-
         return int(row[0])
     finally:
         connection.close()
@@ -176,18 +183,6 @@ def make_event_key(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _encode_json(value: dict[str, Any] | None) -> str | None:
-    """Encode structured event state deterministically."""
-    if value is None:
-        return None
-
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-
-
 def event_id_for_key(database_path: Path, event_key: str) -> int | None:
     """Return the durable ID for an event key when it already exists."""
     connection = sqlite3.connect(Path(database_path))
@@ -198,5 +193,64 @@ def event_id_for_key(database_path: Path, event_key: str) -> int | None:
         ).fetchone()
     finally:
         connection.close()
-
     return None if row is None else int(row[0])
+
+
+def get_observed_state(
+    database_path: Path,
+    *,
+    state_type: str,
+    subject: str,
+) -> dict[str, Any] | None:
+    """Return the latest directly observed state for one subject."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        row = connection.execute(
+            """
+            SELECT state_json
+            FROM observed_states
+            WHERE state_type = ? AND subject = ?
+            """,
+            (state_type, subject),
+        ).fetchone()
+    finally:
+        connection.close()
+    return None if row is None else json.loads(row[0])
+
+
+def put_observed_state(
+    database_path: Path,
+    *,
+    state_type: str,
+    subject: str,
+    observed_at: str,
+    state: dict[str, Any],
+) -> None:
+    """Replace the current observed state for a subject."""
+    state_json = _encode_json(state)
+    if state_json is None:
+        raise ValueError("observed state cannot be null")
+    state_hash = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        connection.execute(
+            """
+            INSERT INTO observed_states (
+                state_type, subject, observed_at, state_json, state_hash
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(state_type, subject) DO UPDATE SET
+                observed_at = excluded.observed_at,
+                state_json = excluded.state_json,
+                state_hash = excluded.state_hash
+            """,
+            (state_type, subject, observed_at, state_json, state_hash),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _encode_json(value: dict[str, Any] | None) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
