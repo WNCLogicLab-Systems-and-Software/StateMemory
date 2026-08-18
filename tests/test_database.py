@@ -74,6 +74,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                     "before_state",
                     "after_state",
                     "details",
+                    "event_key",
                 }.issubset(columns)
             )
 
