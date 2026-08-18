@@ -32,7 +32,7 @@ class DatabaseInitializationTests(unittest.TestCase):
             finally:
                 connection.close()
 
-            self.assertEqual(schema_version, (1,))
+            self.assertEqual(schema_version, (2,))
             self.assertTrue(
                 {
                     "schema_version",
@@ -40,6 +40,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                     "software_instances",
                     "projects",
                     "snapshots",
+                    "observed_states",
                 }.issubset(tables)
             )
 
