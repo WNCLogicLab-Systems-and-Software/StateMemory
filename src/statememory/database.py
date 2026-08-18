@@ -22,7 +22,18 @@ def initialize_database(database_path: Path) -> None:
             );
 
             CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY
+                id INTEGER PRIMARY KEY,
+                occurred_at TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                category TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                source TEXT NOT NULL,
+                observation_type TEXT NOT NULL,
+                confidence TEXT NOT NULL,
+                before_state TEXT,
+                after_state TEXT,
+                details TEXT
             );
 
             CREATE TABLE IF NOT EXISTS software_instances (
