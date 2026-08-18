@@ -13,10 +13,10 @@ from statememory.config import DEFAULT_CONFIG_PATH, DEFAULT_DATABASE_PATH, load_
 from statememory.database import initialize_database
 from statememory.history import summarize_history
 from statememory.importer import import_event_candidates
+from statememory.scanner import run_scan
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the StateMemory CLI and return a process-style exit code."""
     parser = _build_parser()
     arguments = parser.parse_args(argv)
 
@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_reconstruct_apt(arguments)
     if arguments.command == "history":
         return _run_history(arguments)
+    if arguments.command == "scan":
+        return _run_scan(arguments)
 
     parser.error(f"unsupported command: {arguments.command}")
     return 2
@@ -39,24 +41,27 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     reconstruct.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     reconstruct.add_argument("--database", type=Path)
-    reconstruct.add_argument(
-        "--apt-log",
-        action="append",
-        type=Path,
-        dest="apt_logs",
-    )
+    reconstruct.add_argument("--apt-log", action="append", type=Path, dest="apt_logs")
     reconstruct.add_argument("--apt-dir", type=Path, default=Path("/var/log/apt"))
     reconstruct.add_argument("--utc-offset")
     reconstruct.add_argument("--history-start")
     reconstruct.add_argument("--recorded-at")
     reconstruct.add_argument("--dry-run", action="store_true")
 
-    history = subparsers.add_parser(
-        "history",
-        help="read StateMemory history",
-    )
+    history = subparsers.add_parser("history", help="read StateMemory history")
     history.add_argument("--database", type=Path, default=DEFAULT_DATABASE_PATH)
     history.add_argument("--summary", action="store_true", required=True)
+
+    scan = subparsers.add_parser(
+        "scan",
+        help="observe projects and development runtimes without changing them",
+    )
+    scan.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    scan.add_argument("--database", type=Path)
+    scan.add_argument("--projects-root", type=Path)
+    scan.add_argument("--generated-root", type=Path)
+    scan.add_argument("--observed-at")
+    scan.add_argument("--dry-run", action="store_true")
 
     return parser
 
@@ -131,6 +136,56 @@ def _run_history(arguments: argparse.Namespace) -> int:
     _print_counts("Categories", summary["categories"])
     _print_counts("Event types", summary["event_types"])
     return 0
+
+
+def _run_scan(arguments: argparse.Namespace) -> int:
+    config = load_config(arguments.config)
+    database_path = Path(arguments.database or DEFAULT_DATABASE_PATH).expanduser()
+    projects_root = _configured_path(
+        arguments.projects_root,
+        config.get("projects_root"),
+        "~/Projects",
+    )
+    generated_root = _configured_path(
+        arguments.generated_root,
+        config.get("generated_root"),
+        "~/Knowledge/LogicLab/Generated",
+    )
+    observed_at = arguments.observed_at or datetime.now().astimezone().isoformat(
+        timespec="seconds"
+    )
+    result = run_scan(
+        database_path=database_path,
+        projects_root=projects_root,
+        generated_root=generated_root,
+        observed_at=observed_at,
+        dry_run=arguments.dry_run,
+    )
+    print(
+        json.dumps(
+            {
+                "changes": result.changes,
+                "dry_run": result.dry_run,
+                "generated_files": result.generated_files,
+                "projects": result.projects,
+                "runtimes": result.runtimes,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _configured_path(
+    override: Path | None,
+    configured: object,
+    fallback: str,
+) -> Path:
+    if override is not None:
+        return Path(override).expanduser()
+    if isinstance(configured, str) and configured.strip():
+        return Path(configured).expanduser()
+    return Path(fallback).expanduser()
 
 
 def _print_counts(title: str, values: dict[str, int]) -> None:
