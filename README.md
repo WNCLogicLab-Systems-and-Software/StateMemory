@@ -20,23 +20,26 @@ A future version may expose bounded read-only data to BEAR / WorkbenchOS.
 
 ## APT history reconstruction
 
-The first historical collector reconstructs package install, upgrade, remove, and purge events from APT history logs that you explicitly provide. It supports both normal text logs and gzip-compressed rotated logs and does not run `apt`, `dpkg`, or any package-management command.
+StateMemory reconstructs package install, upgrade, remove, and purge events from APT history logs without running package-management commands. It automatically discovers `/var/log/apt/history.log` and rotated `history.log.N` / `history.log.N.gz` files, reads the existing StateMemory configuration for `history_start`, and uses the standard StateMemory database path by default.
 
-Dry-run example:
-
-```bash
-PYTHONPATH=src python3 -m statememory.cli reconstruct-apt \
-  --database ~/.local/state/logiclab/statememory/statememory.db \
-  --apt-log /var/log/apt/history.log \
-  --utc-offset=-04:00 \
-  --history-start 2026-08-17T00:00:00-04:00 \
-  --dry-run
-```
-
-Import mode uses the same command without `--dry-run`. Repeating the import is idempotent: matching events are recognized by deterministic event keys rather than inserted again.
-
-Rotated logs can be supplied by repeating `--apt-log`, for example:
+Dry run:
 
 ```bash
---apt-log /var/log/apt/history.log.1.gz --apt-log /var/log/apt/history.log
+PYTHONPATH=src python3 -m statememory.cli reconstruct-apt --dry-run
 ```
+
+First import:
+
+```bash
+PYTHONPATH=src python3 -m statememory.cli reconstruct-apt
+```
+
+Repeating the import is idempotent: matching events are recognized by deterministic event keys rather than inserted again.
+
+Human-readable summary:
+
+```bash
+PYTHONPATH=src python3 -m statememory.cli history --summary
+```
+
+Explicit overrides such as `--database`, `--apt-log`, `--apt-dir`, `--utc-offset`, `--history-start`, and `--config` remain available for testing and recovery workflows.
