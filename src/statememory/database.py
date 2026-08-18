@@ -1,7 +1,9 @@
 """SQLite persistence for LogicLab StateMemory."""
 
+import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 
 SCHEMA_VERSION = 1
@@ -63,3 +65,76 @@ def initialize_database(database_path: Path) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def record_event(
+    database_path: Path,
+    *,
+    occurred_at: str,
+    recorded_at: str,
+    event_type: str,
+    category: str,
+    subject: str,
+    source: str,
+    observation_type: str,
+    confidence: str,
+    before_state: dict[str, Any] | None = None,
+    after_state: dict[str, Any] | None = None,
+    details: dict[str, Any] | None = None,
+) -> int:
+    """Persist one StateMemory event and return its database ID."""
+    connection = sqlite3.connect(Path(database_path))
+
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO events (
+                occurred_at,
+                recorded_at,
+                event_type,
+                category,
+                subject,
+                source,
+                observation_type,
+                confidence,
+                before_state,
+                after_state,
+                details
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                occurred_at,
+                recorded_at,
+                event_type,
+                category,
+                subject,
+                source,
+                observation_type,
+                confidence,
+                _encode_json(before_state),
+                _encode_json(after_state),
+                _encode_json(details),
+            ),
+        )
+
+        connection.commit()
+
+        if cursor.lastrowid is None:
+            raise RuntimeError("StateMemory event insert returned no event ID")
+
+        return int(cursor.lastrowid)
+    finally:
+        connection.close()
+
+
+def _encode_json(value: dict[str, Any] | None) -> str | None:
+    """Encode structured event state deterministically."""
+    if value is None:
+        return None
+
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
