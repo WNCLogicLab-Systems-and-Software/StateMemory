@@ -1,5 +1,6 @@
 """SQLite persistence for LogicLab StateMemory."""
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -35,7 +36,8 @@ def initialize_database(database_path: Path) -> None:
                 confidence TEXT NOT NULL,
                 before_state TEXT,
                 after_state TEXT,
-                details TEXT
+                details TEXT,
+                event_key TEXT NOT NULL UNIQUE
             );
 
             CREATE TABLE IF NOT EXISTS software_instances (
@@ -81,12 +83,21 @@ def record_event(
     before_state: dict[str, Any] | None = None,
     after_state: dict[str, Any] | None = None,
     details: dict[str, Any] | None = None,
+    event_key: str | None = None,
 ) -> int:
-    """Persist one StateMemory event and return its database ID."""
+    """Persist one StateMemory event and return its durable database ID."""
+    resolved_event_key = event_key or make_event_key(
+        occurred_at=occurred_at,
+        event_type=event_type,
+        subject=subject,
+        source=source,
+        before_state=before_state,
+        after_state=after_state,
+    )
     connection = sqlite3.connect(Path(database_path))
 
     try:
-        cursor = connection.execute(
+        row = connection.execute(
             """
             INSERT INTO events (
                 occurred_at,
@@ -99,9 +110,12 @@ def record_event(
                 confidence,
                 before_state,
                 after_state,
-                details
+                details,
+                event_key
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_key) DO NOTHING
+            RETURNING id
             """,
             (
                 occurred_at,
@@ -115,17 +129,51 @@ def record_event(
                 _encode_json(before_state),
                 _encode_json(after_state),
                 _encode_json(details),
+                resolved_event_key,
             ),
-        )
+        ).fetchone()
+
+        if row is None:
+            row = connection.execute(
+                "SELECT id FROM events WHERE event_key = ?",
+                (resolved_event_key,),
+            ).fetchone()
 
         connection.commit()
 
-        if cursor.lastrowid is None:
+        if row is None:
             raise RuntimeError("StateMemory event insert returned no event ID")
 
-        return int(cursor.lastrowid)
+        return int(row[0])
     finally:
         connection.close()
+
+
+def make_event_key(
+    *,
+    occurred_at: str,
+    event_type: str,
+    subject: str,
+    source: str,
+    before_state: dict[str, Any] | None = None,
+    after_state: dict[str, Any] | None = None,
+) -> str:
+    """Build a deterministic identity for one meaningful StateMemory event."""
+    payload = {
+        "occurred_at": occurred_at,
+        "event_type": event_type,
+        "subject": subject,
+        "source": source,
+        "before_state": before_state,
+        "after_state": after_state,
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _encode_json(value: dict[str, Any] | None) -> str | None:
@@ -138,3 +186,17 @@ def _encode_json(value: dict[str, Any] | None) -> str | None:
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def event_id_for_key(database_path: Path, event_key: str) -> int | None:
+    """Return the durable ID for an event key when it already exists."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        row = connection.execute(
+            "SELECT id FROM events WHERE event_key = ?",
+            (event_key,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return None if row is None else int(row[0])
