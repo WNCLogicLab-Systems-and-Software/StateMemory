@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from statememory.database import initialize_database
+from statememory.database import initialize_database, prune_runtime_alias_states
 from statememory.observer import record_observation
 from statememory.project_scan import scan_projects
 from statememory.renderers import render_generated_views
@@ -69,8 +69,12 @@ def run_scan(
         )
         changes += int(result.changed)
 
+    canonical_runtime_subjects: dict[tuple[str, str], str] = {}
     for runtime in runtimes:
-        subject = f"{runtime['name']} @ {runtime['executable_path']}"
+        runtime_name = str(runtime["name"])
+        real_path = str(runtime["real_path"])
+        subject = f"{runtime_name} @ {real_path}"
+        canonical_runtime_subjects[(runtime_name, real_path)] = subject
         result = record_observation(
             Path(database_path),
             state_type="runtime",
@@ -82,6 +86,11 @@ def run_scan(
             changed_event_type="runtime_state_changed",
         )
         changes += int(result.changed)
+
+    prune_runtime_alias_states(
+        Path(database_path),
+        canonical_subjects=canonical_runtime_subjects,
+    )
 
     generated = render_generated_views(
         Path(generated_root),
