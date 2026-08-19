@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from statememory.obsidian import wikilink
 from statememory.project_metadata import metadata_for_project
+from statememory.provenance_views import project_provenance_lines
 
 
 def render_project_metadata_views(
@@ -18,10 +20,22 @@ def render_project_metadata_views(
     projects: list[dict[str, object]],
     metadata: dict[str, dict[str, str]],
     daily_events: list[dict[str, Any]],
+    runtimes: list[dict[str, object]] | None = None,
+    project_environment_states: list[dict[str, object]] | None = None,
 ) -> tuple[Path, ...]:
     """Render project organization without changing observed project state."""
     root = Path(generated_root).expanduser()
     dashboard_path = root / "Projects" / "Dashboard.md"
+    runtime_list = runtimes or []
+    duplicate_runtime_names = Counter(
+        str(runtime.get("name") or runtime.get("kind") or "runtime")
+        for runtime in runtime_list
+    )
+    descriptor_by_project = {
+        str(state.get("project") or ""): state
+        for state in (project_environment_states or [])
+        if state.get("project")
+    }
 
     grouped: dict[str, list[dict[str, object]]] = defaultdict(list)
     for project in projects:
@@ -67,7 +81,8 @@ def render_project_metadata_views(
 
     for project in projects:
         detail_path = root / "Projects" / "Details" / f"{project['name']}.md"
-        organization = metadata_for_project(str(project["name"]), metadata)
+        name = str(project["name"])
+        organization = metadata_for_project(name, metadata)
         _atomic_write(
             detail_path,
             _project_detail_markdown(
@@ -75,6 +90,9 @@ def render_project_metadata_views(
                 project,
                 organization,
                 daily_events,
+                descriptor_state=descriptor_by_project.get(name),
+                runtimes=runtime_list,
+                duplicate_runtime_names=duplicate_runtime_names,
             ),
         )
         generated.append(detail_path)
@@ -90,7 +108,8 @@ def _dashboard_markdown(
     lines = [
         "# 🛠 Project Dashboard",
         "",
-        "[[Generated/Daily/Today|Today]] · [[Generated/Systems/Kubuntu Workstation|Workstation]]",
+        "[[Generated/Daily/Today|Today]] · [[Generated/Systems/Kubuntu Workstation|Workstation]] · "
+        "[[Generated/Systems/System Provenance|System Provenance]]",
         "",
         "> [!summary] Workspace",
         f"> Projects visible: **{sum(len(items) for items in grouped.values())}**",
@@ -112,7 +131,7 @@ def _dashboard_markdown(
             [
                 f"## {category}",
                 "",
-                f"[[{_category_link_target(category)}|Open {category} →]]",
+                wikilink(_category_link_target(category), f"Open {category} →"),
                 "",
                 "| Project | Status | Type | Branch | Commit | Worktree |",
                 "|---|---|---|---|---|---|",
@@ -136,7 +155,8 @@ def _category_markdown(
     lines = [
         f"# 🗂 {category}",
         "",
-        "[[Generated/Projects/Dashboard|← Project Dashboard]] · [[Generated/Daily/Today|Today]]",
+        "[[Generated/Projects/Dashboard|← Project Dashboard]] · [[Generated/Daily/Today|Today]] · "
+        "[[Generated/Systems/System Provenance|System Provenance]]",
         "",
         "> [!summary] Category",
         f"> Projects: **{len(projects)}**",
@@ -156,6 +176,10 @@ def _project_detail_markdown(
     project: dict[str, object],
     organization: dict[str, str],
     daily_events: list[dict[str, Any]],
+    *,
+    descriptor_state: dict[str, object] | None = None,
+    runtimes: list[dict[str, object]] | None = None,
+    duplicate_runtime_names: Counter[str] | None = None,
 ) -> str:
     name = str(project["name"])
     git = project["git"]
@@ -167,13 +191,19 @@ def _project_detail_markdown(
     worktree = "dirty" if git.get("dirty") else "clean"
     category = organization["category"]
     status = organization["status"]
+    runtime_list = runtimes or []
+    duplicate_names = duplicate_runtime_names or Counter(
+        str(runtime.get("name") or runtime.get("kind") or "runtime")
+        for runtime in runtime_list
+    )
 
     lines = [
         f"# 🛠 {name}",
         "",
         "[[Generated/Projects/Dashboard|← Projects]] · "
-        f"[[{_category_link_target(category)}|{category}]] · "
-        "[[Generated/Daily/Today|Today]]",
+        + wikilink(_category_link_target(category), category)
+        + " · [[Generated/Daily/Today|Today]] · "
+        "[[Generated/Systems/System Provenance|System Provenance]]",
         "",
         "> [!summary] Project",
         f"> Category: **{category}**",
@@ -194,9 +224,16 @@ def _project_detail_markdown(
         f"- Worktree: **{worktree}**",
         f"- Remote: `{git.get('remote') or '—'}`",
         "",
-        "## Activity today",
-        "",
     ]
+    lines.extend(
+        project_provenance_lines(
+            name,
+            descriptor_state=descriptor_state,
+            runtimes=runtime_list,
+            duplicate_names=duplicate_names,
+        )
+    )
+    lines.extend(["", "## Activity today", ""])
 
     project_events = [
         event
@@ -224,7 +261,7 @@ def _project_table_row(project: dict[str, object], status: str) -> str:
         commit = commit[:10]
     worktree = "dirty" if git.get("dirty") else "clean"
     name = str(project["name"])
-    link = f"[[Generated/Projects/Details/{name}\\|{name}]]"
+    link = wikilink(f"Generated/Projects/Details/{name}", name, table=True)
     return (
         f"| {link} | {status} | {_types(project)} | {branch} | "
         f"{commit} | {worktree} |"
@@ -243,6 +280,10 @@ def _project_event_summary(event: dict[str, Any]) -> str:
     label = {
         "project_discovered": "Project discovered",
         "project_state_changed": "Project changed",
+        "project_removed": "Project removed",
+        "project_environment_discovered": "Project environment discovered",
+        "project_environment_changed": "Project environment changed",
+        "project_environment_removed": "Project environment removed",
     }.get(event_type, event_type.replace("_", " ").title())
     occurred_at = str(event.get("occurred_at") or "")
     try:
@@ -250,7 +291,7 @@ def _project_event_summary(event: dict[str, Any]) -> str:
     except ValueError:
         stamp = occurred_at[11:16] if len(occurred_at) >= 16 else "--:--"
 
-    state = event.get("after_state")
+    state = event.get("after_state") or event.get("before_state")
     detail = ""
     if isinstance(state, dict):
         git = state.get("git")

@@ -218,6 +218,28 @@ def get_observed_state(
     return None if row is None else json.loads(row[0])
 
 
+def list_observed_states(
+    database_path: Path,
+    *,
+    state_type: str,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return current observed subjects and decoded state for one state type."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        rows = connection.execute(
+            """
+            SELECT subject, state_json
+            FROM observed_states
+            WHERE state_type = ?
+            ORDER BY subject ASC
+            """,
+            (state_type,),
+        ).fetchall()
+    finally:
+        connection.close()
+    return [(str(subject), json.loads(state_json)) for subject, state_json in rows]
+
+
 def put_observed_state(
     database_path: Path,
     *,
@@ -244,6 +266,24 @@ def put_observed_state(
                 state_hash = excluded.state_hash
             """,
             (state_type, subject, observed_at, state_json, state_hash),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def delete_observed_state(
+    database_path: Path,
+    *,
+    state_type: str,
+    subject: str,
+) -> None:
+    """Delete one current-state row without rewriting historical events."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        connection.execute(
+            "DELETE FROM observed_states WHERE state_type = ? AND subject = ?",
+            (state_type, subject),
         )
         connection.commit()
     finally:

@@ -23,6 +23,15 @@ class ScanCliTests(unittest.TestCase):
                     {
                         "projects_root": str(projects),
                         "generated_root": str(generated),
+                        "provenance": {
+                            "runtime_managers": {
+                                "nvm": {"enabled": False},
+                                "uv": {"enabled": False},
+                                "rustup": {"enabled": False}
+                            },
+                            "project_environments": {"enabled": False},
+                            "project_descriptors": False
+                        }
                     }
                 ),
                 encoding="utf-8",
@@ -47,6 +56,14 @@ class ScanCliTests(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertTrue(payload["dry_run"])
             self.assertEqual(payload["projects"], 1)
+            self.assertIn("runtimes", payload)
+            self.assertIn("changes", payload)
+            self.assertIn("generated_files", payload)
+            self.assertEqual(payload["project_environments"], 0)
+            self.assertEqual(payload["project_descriptors"], 0)
+            self.assertIn("coverage", payload)
+            self.assertFalse(payload["coverage"]["nvm"]["complete"] is False)
+            self.assertEqual(payload["coverage"]["nvm"]["status"], "disabled")
             self.assertFalse(database.exists())
             self.assertFalse(generated.exists())
 

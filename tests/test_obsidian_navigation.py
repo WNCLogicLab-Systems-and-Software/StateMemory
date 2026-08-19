@@ -83,10 +83,18 @@ class ObsidianNavigationTests(unittest.TestCase):
             setup_text = setup_history.read_text(encoding="utf-8")
 
             self.assertIn(
+                "[[Generated/Projects/Details/demo-project\\|demo-project]]",
+                dashboard_text,
+            )
+            self.assertNotIn(
                 "[[Generated/Projects/Details/demo-project|demo-project]]",
                 dashboard_text,
             )
             self.assertIn(
+                "[[Generated/Systems/Runtimes/python3\\|python3]]",
+                workstation_text,
+            )
+            self.assertNotIn(
                 "[[Generated/Systems/Runtimes/python3|python3]]",
                 workstation_text,
             )
