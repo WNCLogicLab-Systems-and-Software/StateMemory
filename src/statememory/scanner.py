@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from statememory.database import initialize_database, prune_runtime_alias_states
+from statememory.history import list_events_for_date
 from statememory.observer import record_observation
 from statememory.project_scan import scan_projects
 from statememory.renderers import render_generated_views
@@ -54,11 +55,12 @@ def run_scan(
             dry_run=True,
         )
 
-    initialize_database(Path(database_path))
+    database_path = Path(database_path)
+    initialize_database(database_path)
     changes = 0
     for project in projects:
         result = record_observation(
-            Path(database_path),
+            database_path,
             state_type="project",
             subject=str(project["name"]),
             state=project,
@@ -76,7 +78,7 @@ def run_scan(
         subject = f"{runtime_name} @ {real_path}"
         canonical_runtime_subjects[(runtime_name, real_path)] = subject
         result = record_observation(
-            Path(database_path),
+            database_path,
             state_type="runtime",
             subject=subject,
             state=runtime,
@@ -88,15 +90,20 @@ def run_scan(
         changes += int(result.changed)
 
     prune_runtime_alias_states(
-        Path(database_path),
+        database_path,
         canonical_subjects=canonical_runtime_subjects,
     )
 
+    daily_events = list_events_for_date(
+        database_path,
+        local_date=observed_at[:10],
+    )
     generated = render_generated_views(
         Path(generated_root),
         observed_at=observed_at,
         projects=projects,
         runtimes=runtimes,
+        daily_events=daily_events,
     )
     return ScanResult(
         projects=len(projects),
