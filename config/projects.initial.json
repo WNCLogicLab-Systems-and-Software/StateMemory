@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "projects": {
+    "logiclab-statememory": {
+      "category": "Core / Systems",
+      "status": "active"
+    },
+    "WorkbenchOS": {
+      "category": "Core / Systems",
+      "status": "active"
+    },
+    "AIProgram": {
+      "category": "Core / Systems",
+      "status": "active"
+    },
+    "WNCLogicLab": {
+      "category": "Business",
+      "status": "active"
+    },
+    "bopeeps-details-preview": {
+      "category": "Business",
+      "status": "active"
+    },
+    "SheetForge": {
+      "category": "Tools",
+      "status": "active"
+    },
+    "AsicScan": {
+      "category": "Tools",
+      "status": "active"
+    },
+    "GPTAB": {
+      "category": "Science / Research",
+      "status": "active"
+    },
+    "project-mimir": {
+      "category": "Games / Interactive",
+      "status": "active"
+    }
+  }
+}
