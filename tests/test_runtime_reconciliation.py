@@ -9,7 +9,7 @@ from statememory.scanner import run_scan
 
 
 class RuntimeReconciliationTests(unittest.TestCase):
-    def test_scan_uses_real_path_identity_and_prunes_old_alias_current_state(self):
+    def test_scan_migrates_legacy_alias_state_to_stable_subject_without_event(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             projects_root = root / "projects"
@@ -64,13 +64,15 @@ class RuntimeReconciliationTests(unittest.TestCase):
                         "WHERE state_type='runtime' ORDER BY subject"
                     )
                 ]
+                event_count = connection.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             finally:
                 connection.close()
 
             self.assertEqual(
                 subjects,
-                [f"demo @ {real_executable.resolve()}"],
+                [f"demo [path] @ {real_executable.resolve()}"],
             )
+            self.assertEqual(event_count, 0)
 
 
 if __name__ == "__main__":
