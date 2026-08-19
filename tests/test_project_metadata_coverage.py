@@ -47,9 +47,9 @@ class ProjectMetadataCoverageTests(unittest.TestCase):
                 provenance_config=config,
             )
 
-        self.assertFalse(result.coverage["projects"]["complete"])
-        self.assertTrue(detail.exists())
-        self.assertTrue(category.exists())
+            self.assertFalse(result.coverage["projects"]["complete"])
+            self.assertTrue(detail.exists())
+            self.assertTrue(category.exists())
 
 
 if __name__ == "__main__":
