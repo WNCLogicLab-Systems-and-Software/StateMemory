@@ -12,6 +12,7 @@ from statememory.history import (
     summarize_history,
 )
 from statememory.observer import record_observation
+from statememory.project_metadata_views import render_project_metadata_views
 from statememory.project_scan import scan_projects
 from statememory.renderers import render_generated_views
 from statememory.runtime_scan import DEFAULT_RUNTIME_SPECS, RuntimeSpec, scan_runtimes
@@ -46,6 +47,7 @@ def run_scan(
         tuple[RuntimeSpec, ...]
         | tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]
     ) = DEFAULT_RUNTIME_SPECS,
+    project_metadata: dict[str, dict[str, str]] | None = None,
 ) -> ScanResult:
     """Collect projects/runtimes, persist only changes, and render generated views."""
     normalized_specs = tuple(
@@ -116,19 +118,36 @@ def run_scan(
         event_types=_SETUP_EVENT_TYPES,
         limit=20,
     )
-    generated = render_generated_views(
-        Path(generated_root),
-        observed_at=observed_at,
-        projects=projects,
-        runtimes=runtimes,
-        daily_events=daily_events,
-        history_summary=history_summary,
-        recent_setup_events=recent_setup_events,
+    generated_paths = set(
+        render_generated_views(
+            Path(generated_root),
+            observed_at=observed_at,
+            projects=projects,
+            runtimes=runtimes,
+            daily_events=daily_events,
+            history_summary=history_summary,
+            recent_setup_events=recent_setup_events,
+        )
     )
+
+    # Project organization is a human-owned presentation layer only. It is
+    # intentionally applied after observation persistence so category/status
+    # edits cannot create project_state_changed events.
+    if project_metadata is not None:
+        generated_paths.update(
+            render_project_metadata_views(
+                Path(generated_root),
+                observed_at=observed_at,
+                projects=projects,
+                metadata=project_metadata,
+                daily_events=daily_events,
+            )
+        )
+
     return ScanResult(
         projects=len(projects),
         runtimes=len(runtimes),
         changes=changes,
-        generated_files=len(generated),
+        generated_files=len(generated_paths),
         dry_run=False,
     )
