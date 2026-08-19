@@ -2,31 +2,31 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Turn StateMemory into a privacy-bounded system-provenance ledger that inventories system/user/project runtimes, tracks project environment fingerprints and lifecycle removals, and renders reliable Obsidian navigation without relying on interactive-shell PATH state.
+**Goal:** Turn StateMemory into a privacy-bounded system-provenance ledger that inventories system, user-managed, and project-local runtimes; fingerprints approved project environment descriptors; records trustworthy lifecycle removals; and renders correct clickable Obsidian views.
 
-**Architecture:** Keep the existing schema-v2 `events` + `observed_states` model and extend it with collector results, normalized runtime identity, project-environment state, and coverage-aware lifecycle reconciliation. Collectors remain read-only and independent; scanner orchestration merges evidence, persists only meaningful changes, emits removals only from complete authoritative collectors, and renders generated Obsidian views through one shared wikilink formatter.
+**Architecture:** Preserve the existing schema-v2 `events` + `observed_states` model. Independent read-only collectors return bounded coverage results; scanner orchestration reconciles those results into stable runtime/project identities, persists only meaningful changes, emits removals only from complete authoritative collectors, and renders all generated Markdown through shared Obsidian-link rules.
 
-**Tech Stack:** Python 3.14 standard library, SQLite, fixed-argument subprocess calls, Git CLI metadata, Markdown/Obsidian wikilinks, user-level systemd.
+**Tech Stack:** Python 3.14 standard library, `unittest`, SQLite, fixed-argument subprocess calls, Git CLI metadata, Markdown/Obsidian wikilinks, user-level systemd.
 
 **Spec:** `docs/superpowers/specs/2026-08-18-system-provenance-v0.1-design.md`
 
 ## Global Constraints
 
-- StateMemory observes provenance; it never installs, updates, removes, activates, repairs, cleans, moves, or reconfigures runtimes, projects, packages, services, or repositories.
-- Existing event history and schema-v2 production data must remain intact; no destructive database reset.
-- Do not source shell startup files or invoke login/interactive shells for discovery.
-- Do not read or persist arbitrary source/document contents, shell history, browser history, clipboard, messages, secrets, tokens, or credential-bearing URLs.
-- Project descriptor handling is allowlist-only and stores filename, size, SHA-256, project association, and explicitly supported runtime requirement fields only.
-- Collector failures are isolated. An incomplete collector may report degraded coverage but may not generate removal events for its namespace.
-- PATH/session activation is volatile presentation context and must not create lifecycle events when installed provenance is otherwise unchanged.
-- All generated writes stay beneath configured `generated_root`.
-- Obsidian aliases inside Markdown tables must use an escaped separator (`[[target\|label]]`); aliases outside tables use normal syntax (`[[target|label]]`).
-- No third-party Python dependency is introduced.
-- TDD applies to every production behavior change: write the failing test, verify RED, implement minimally, verify GREEN, then run affected regressions.
+- Observation only: never install, update, remove, activate, repair, clean, move, or reconfigure runtimes, projects, packages, services, or repositories.
+- Preserve existing schema-v2 history; no destructive reset.
+- Never source `.bashrc`, `.profile`, `nvm.sh`, or any interactive/login shell for discovery.
+- Never read/persist shell history, browser history, clipboard, messages, secrets, tokens, arbitrary source/document contents, or credential-bearing URLs.
+- Project descriptor handling is allowlist-only: store relative filename, size, SHA-256, project association, and explicitly supported runtime requirement fields.
+- Incomplete collectors never generate removal events for their namespace.
+- `active_on_path` is presentation context and must not generate runtime lifecycle events by itself.
+- All generated writes remain beneath configured `generated_root`.
+- Inside Markdown tables use `[[target\|label]]`; outside tables use `[[target|label]]`.
+- No third-party Python package is introduced.
+- Every production change follows RED → GREEN TDD using the standard-library `unittest` suite.
 
 ---
 
-### Task 1: Global generated Obsidian-link correctness
+### Task 1: One correct Obsidian wikilink implementation
 
 **Files:**
 - Create: `src/statememory/obsidian.py`
@@ -38,35 +38,30 @@
 
 **Interfaces:**
 - Produces: `wikilink(target: str, label: str | None = None, *, table: bool = False) -> str`.
-- Consumed by: all generated renderers that emit aliased wikilinks.
 
-- [ ] **Step 1: Write failing formatter and rendered-table tests**
+- [ ] **Step 1: Write failing formatter and rendered-table tests.**
 
 ```python
+import unittest
+
 from statememory.obsidian import wikilink
 
 
-def test_wikilink_escapes_alias_separator_only_in_tables():
-    assert wikilink("Generated/Daily/Today", "Today") == "[[Generated/Daily/Today|Today]]"
-    assert wikilink("Generated/Daily/Today", "Today", table=True) == "[[Generated/Daily/Today\\|Today]]"
+class WikilinkTests(unittest.TestCase):
+    def test_alias_separator_is_escaped_only_in_tables(self):
+        self.assertEqual(
+            wikilink("Generated/Daily/Today", "Today"),
+            "[[Generated/Daily/Today|Today]]",
+        )
+        self.assertEqual(
+            wikilink("Generated/Daily/Today", "Today", table=True),
+            "[[Generated/Daily/Today\\|Today]]",
+        )
 ```
 
-Update the workstation/navigation assertion to require:
+Update workstation assertions to require `[[Generated/Systems/Runtimes/python3\|python3]]` and reject the unescaped table form. Add a safety test that renders StateMemory-generated pages and rejects an unescaped aliased wikilink on any Markdown table row.
 
-```python
-self.assertIn(
-    "[[Generated/Systems/Runtimes/python3\\|python3]]",
-    workstation_text,
-)
-self.assertNotIn(
-    "[[Generated/Systems/Runtimes/python3|python3]]",
-    workstation_text,
-)
-```
-
-Add a generated-Markdown safety test that renders the Dashboard, Kubuntu Workstation, category pages, and runtime/project detail pages; for every line beginning with `|`, assert no aliased wikilink contains an unescaped `|` separator.
-
-- [ ] **Step 2: Run the targeted tests and verify RED**
+- [ ] **Step 2: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest \
@@ -75,13 +70,11 @@ PYTHONPATH=src python3 -m unittest \
   tests.test_generated_markdown_safety -v
 ```
 
-Expected: failure because `statememory.obsidian` does not exist and the workstation renderer still emits an unescaped alias separator in a Markdown table.
+Expected: failure because `statememory.obsidian` is absent and workstation runtime-table aliases are currently unescaped.
 
-- [ ] **Step 3: Implement the single wikilink formatter**
+- [ ] **Step 3: Implement the formatter and migrate both renderer modules.**
 
 ```python
-# src/statememory/obsidian.py
-
 def wikilink(target: str, label: str | None = None, *, table: bool = False) -> str:
     if label is None:
         return f"[[{target}]]"
@@ -89,29 +82,23 @@ def wikilink(target: str, label: str | None = None, *, table: bool = False) -> s
     return f"[[{target}{separator}{label}]]"
 ```
 
-Replace hand-built aliased links in `renderers.py` and `project_metadata_views.py` with this helper. Pass `table=True` only when the link is inserted into a Markdown table cell.
+Use `table=True` only for links inserted into table cells. Remove hand-built escaped/unescaped aliases from renderer code.
 
-- [ ] **Step 4: Run targeted tests and verify GREEN**
+- [ ] **Step 4: Verify GREEN and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest \
   tests.test_obsidian_navigation \
   tests.test_project_metadata_views \
   tests.test_generated_markdown_safety -v
-```
 
-Expected: all targeted link/rendering tests pass.
-
-- [ ] **Step 5: Commit**
-
-```bash
 git add src/statememory/obsidian.py src/statememory/renderers.py \
   src/statememory/project_metadata_views.py tests/test_obsidian_navigation.py \
   tests/test_project_metadata_views.py tests/test_generated_markdown_safety.py
 git commit -m "fix: centralize safe Obsidian wikilinks"
 ```
 
-### Task 2: Collector contract and provenance configuration
+### Task 2: Collector result contract and provenance config
 
 **Files:**
 - Create: `src/statememory/provenance.py`
@@ -119,64 +106,64 @@ git commit -m "fix: centralize safe Obsidian wikilinks"
 - Create: `tests/test_provenance_config.py`
 
 **Interfaces:**
-- Produces: `CollectorResult(collector_id: str, complete: bool, states: tuple[dict[str, object], ...], status: str | None = None)`.
-- Produces: `ProvenanceConfig` with manager enable flags, optional roots, project-environment names, and descriptor enablement.
+- Produces: `CollectorResult(collector_id, complete, states, status=None)`.
+- Produces: immutable `ProvenanceConfig`.
 - Produces: `provenance_config_from_mapping(config: dict[str, object]) -> ProvenanceConfig`.
 
-- [ ] **Step 1: Write failing default/override tests**
+- [ ] **Step 1: Write failing standard-library tests.**
 
 ```python
+import os
+import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
+
 from statememory.provenance import provenance_config_from_mapping
 
 
-def test_provenance_defaults_enable_bounded_collectors():
-    config = provenance_config_from_mapping({})
-    assert config.nvm_enabled is True
-    assert config.uv_enabled is True
-    assert config.rustup_enabled is True
-    assert config.project_environment_names == (".venv", "venv")
-    assert config.project_descriptors is True
+class ProvenanceConfigTests(unittest.TestCase):
+    def test_defaults_enable_bounded_collectors(self):
+        config = provenance_config_from_mapping({})
+        self.assertTrue(config.nvm_enabled)
+        self.assertTrue(config.uv_enabled)
+        self.assertTrue(config.rustup_enabled)
+        self.assertEqual(config.project_environment_names, (".venv", "venv"))
+        self.assertTrue(config.project_descriptors)
 
-
-def test_provenance_root_overrides_expand_user_paths(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    config = provenance_config_from_mapping({
-        "provenance": {
-            "runtime_managers": {
-                "nvm": {"enabled": True, "root": "~/.custom-nvm"}
-            }
-        }
-    })
-    assert config.nvm_root == Path(tmp_path / ".custom-nvm")
+    def test_explicit_manager_root_expands_home(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with patch.dict(os.environ, {"HOME": temporary_directory}, clear=False):
+                config = provenance_config_from_mapping({
+                    "provenance": {
+                        "runtime_managers": {
+                            "nvm": {"enabled": True, "root": "~/.custom-nvm"}
+                        }
+                    }
+                })
+                self.assertEqual(
+                    config.nvm_root,
+                    Path(temporary_directory) / ".custom-nvm",
+                )
 ```
 
-- [ ] **Step 2: Run tests and verify RED**
+- [ ] **Step 2: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_provenance_config -v
 ```
 
-Expected: import failure because the provenance contract/config module does not exist.
+- [ ] **Step 3: Implement immutable dataclasses and safe parsing.** Missing `provenance` uses defaults; invalid types/blank explicit roots raise `ValueError`; existing production config remains valid.
 
-- [ ] **Step 3: Implement immutable collector/config dataclasses and safe parsing**
-
-Use standard-library dataclasses. Invalid types or blank explicit roots raise `ValueError`; missing `provenance` config uses safe defaults and leaves the existing production config valid without migration.
-
-- [ ] **Step 4: Run tests and verify GREEN**
+- [ ] **Step 4: Verify GREEN and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_provenance_config -v
-```
-
-- [ ] **Step 5: Commit**
-
-```bash
 git add src/statememory/provenance.py src/statememory/config.py tests/test_provenance_config.py
 git commit -m "feat: add provenance collector contract and config"
 ```
 
-### Task 3: Normalize PATH runtime evidence and stable installation identity
+### Task 3: Normalize PATH runtimes and stable installation identity
 
 **Files:**
 - Modify: `src/statememory/runtime_scan.py`
@@ -185,53 +172,45 @@ git commit -m "feat: add provenance collector contract and config"
 - Create: `tests/test_runtime_identity.py`
 
 **Interfaces:**
-- `scan_runtimes(...)` remains available for backward compatibility.
-- Produces normalized runtime fields: `kind`, `manager`, `scope`, `source`, `install_root`, `executable_path`, `real_path`, `project`; retain `name` and `provenance_hint` while existing renderers are migrated.
-- Produces: `runtime_identity_key(state: dict[str, object]) -> tuple[str, ...]`.
-- Produces: `runtime_subject(state: dict[str, object]) -> str`.
-- Produces: `reconcile_runtime_evidence(path_states, managed_results) -> list[dict[str, object]]`.
+- Keep `scan_runtimes(...)` backward compatible.
+- Add `uv` and `rustup` to `DEFAULT_RUNTIME_SPECS`.
+- Normalized runtime fields: `kind`, `name`, `manager`, `scope`, `source`, `install_root`, `executable_path`, `real_path`, `project`, `active_on_path`; retain `provenance_hint` while old views migrate.
+- Produces: `runtime_identity_key(state)`, `runtime_subject(state)`, `reconcile_runtime_evidence(path_states, managed_results)`.
 
-- [ ] **Step 1: Write failing tests for uv/rustup PATH detection and identity rules**
+- [ ] **Step 1: Write failing identity tests.** Require `uv`/`rustup` specs, collapse `/bin` + `/usr/bin` aliases to one system installation, and keep a project `.venv` distinct from the same resolved base interpreter because manager/install-root/project differ.
 
 ```python
-def test_default_specs_include_uv_and_rustup():
-    names = {spec.name for spec in DEFAULT_RUNTIME_SPECS}
-    assert {"uv", "rustup"} <= names
-
-
-def test_project_venv_identity_does_not_collapse_to_base_python():
-    system = {"kind": "python", "manager": "system", "install_root": "/usr", "real_path": "/usr/bin/python3.14", "project": None}
-    venv = {"kind": "python", "manager": "venv", "install_root": "/home/test/Projects/demo/.venv", "real_path": "/usr/bin/python3.14", "project": "demo"}
-    assert runtime_identity_key(system) != runtime_identity_key(venv)
+self.assertNotEqual(
+    runtime_identity_key({
+        "kind": "python", "manager": "system", "install_root": "/usr",
+        "real_path": "/usr/bin/python3.14", "project": None,
+    }),
+    runtime_identity_key({
+        "kind": "python", "manager": "venv",
+        "install_root": "/home/test/Projects/demo/.venv",
+        "real_path": "/usr/bin/python3.14", "project": "demo",
+    }),
+)
 ```
 
-Also test that `/bin/tool` and `/usr/bin/tool` evidence resolving to one system installation produces one normalized installation.
-
-- [ ] **Step 2: Run tests and verify RED**
+- [ ] **Step 2: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_live_observation tests.test_runtime_identity -v
 ```
 
-- [ ] **Step 3: Add normalized fields and identity/reconciliation helpers**
+- [ ] **Step 3: Implement normalized identity/reconciliation.** Managed evidence enriches matching PATH evidence rather than duplicating an installation. `active_on_path` is derived after reconciliation.
 
-System/PATH evidence should collapse aliases by canonical installation; managed evidence should enrich duplicate PATH evidence instead of creating a second installation. `active_on_path` is derived only after reconciliation and is excluded later from event-bearing comparison.
-
-- [ ] **Step 4: Run tests and verify GREEN**
+- [ ] **Step 4: Verify GREEN and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_live_observation tests.test_runtime_identity -v
-```
-
-- [ ] **Step 5: Commit**
-
-```bash
 git add src/statememory/runtime_scan.py src/statememory/runtime_identity.py \
   tests/test_live_observation.py tests/test_runtime_identity.py
 git commit -m "feat: normalize runtime provenance identity"
 ```
 
-### Task 4: nvm, uv, and rustup managed-runtime collectors
+### Task 4: nvm, uv, and rustup collectors
 
 **Files:**
 - Create: `src/statememory/nvm_scan.py`
@@ -241,52 +220,32 @@ git commit -m "feat: normalize runtime provenance identity"
 - Create: `tests/test_managed_runtime_collectors.py`
 
 **Interfaces:**
-- Produces: `collect_nvm(config: ProvenanceConfig) -> CollectorResult`.
-- Produces: `collect_uv_pythons(config: ProvenanceConfig) -> CollectorResult`.
-- Produces: `collect_rustup_toolchains(config: ProvenanceConfig) -> CollectorResult`.
-- Produces: `probe_version(executable: Path, args: tuple[str, ...] = ("--version",)) -> tuple[str | None, str | None]` where the second item is a bounded status code/message, never arbitrary multi-line output.
+- `collect_nvm(config: ProvenanceConfig) -> CollectorResult`
+- `collect_uv_pythons(config: ProvenanceConfig) -> CollectorResult`
+- `collect_rustup_toolchains(config: ProvenanceConfig) -> CollectorResult`
+- `probe_version(executable: Path, args=("--version",)) -> tuple[str | None, str | None]`
 
-- [ ] **Step 1: Write failing fake-filesystem collector tests**
+- [ ] **Step 1: Write failing fake-filesystem tests.** Build two fake nvm Node versions, two uv Python installations, and two rustup toolchains with executable test scripts. Keep all manager executables off PATH and assert direct manager discovery still finds them. Assert rustup toolchains are distinct from a fake `~/.cargo/bin/rustc` proxy.
 
-Create temporary nvm trees with two versions:
-
-```text
-.nvm/versions/node/v22.13.0/bin/node
-.nvm/versions/node/v24.1.0/bin/node
-```
-
-and executable test scripts that print version strings. Assert both are found with `manager="nvm"` while PATH contains neither.
-
-Create two uv installation roots beneath a temporary uv Python directory and assert both are found without a `uv` executable on PATH.
-
-Create two rustup toolchain directories with their own `bin/rustc` and `bin/cargo`; assert they are distinct from a fake `~/.cargo/bin/rustc` proxy.
-
-- [ ] **Step 2: Run tests and verify RED**
+- [ ] **Step 2: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_managed_runtime_collectors -v
 ```
 
-- [ ] **Step 3: Implement bounded direct-directory collectors**
+- [ ] **Step 3: Implement bounded collectors.** Missing standard manager root = `complete=True` with zero states. Existing unreadable root = `complete=False`. Version failures retain the installation with `version=None` and a bounded status such as `probe-timeout`/`probe-failed`. Never persist arbitrary command output.
 
-Do not source `nvm.sh`, `.profile`, `.bashrc`, or any shell startup file. Treat a missing standard manager root as `complete=True, states=()`. Treat an existing but unreadable root as `complete=False`; sanitize errors to short classifications such as `permission-denied`, `not-readable`, `probe-timeout`, or `probe-failed`.
-
-- [ ] **Step 4: Run tests and verify GREEN**
+- [ ] **Step 4: Verify GREEN and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_managed_runtime_collectors -v
-```
-
-- [ ] **Step 5: Commit**
-
-```bash
 git add src/statememory/nvm_scan.py src/statememory/uv_scan.py \
   src/statememory/rustup_scan.py src/statememory/version_probe.py \
   tests/test_managed_runtime_collectors.py
 git commit -m "feat: inventory managed runtime installations"
 ```
 
-### Task 5: Project-scan coverage, local Python environments, and descriptor fingerprints
+### Task 5: Project coverage, `.venv` inventory, and descriptor fingerprints
 
 **Files:**
 - Modify: `src/statememory/project_scan.py`
@@ -295,58 +254,42 @@ git commit -m "feat: inventory managed runtime installations"
 - Create: `tests/test_project_provenance.py`
 
 **Interfaces:**
-- Produces: `ProjectScanResult(complete: bool, projects: tuple[dict[str, object], ...], status: str | None = None)`.
-- Produces: `collect_projects(projects_root: Path) -> ProjectScanResult`; retain `scan_projects()` as a compatibility wrapper returning the project list.
+- Produces: `ProjectScanResult(complete, projects, status=None)`.
+- Produces: `collect_projects(projects_root) -> ProjectScanResult`; retain `scan_projects()` as a compatibility list wrapper.
 - Produces: `collect_project_python_environments(projects, names=(".venv", "venv")) -> CollectorResult`.
-- Produces: `fingerprint_project_environment(project: dict[str, object]) -> dict[str, object] | None`.
+- Produces: `fingerprint_project_environment(project) -> dict[str, object] | None`.
 
-- [ ] **Step 1: Write failing coverage and `.venv` tests**
+- [ ] **Step 1: Write failing coverage/venv tests.** Missing/unavailable project root must be incomplete, not authoritative-empty. A project `.venv` with `pyvenv.cfg` + `bin/python` remains project-owned even if its Python resolves to the system interpreter.
 
-Test that a missing/unavailable projects root yields `complete=False` rather than an authoritative empty set.
+- [ ] **Step 2: Write failing privacy/fingerprint tests.** For a `package.json` containing `engines.node`, scripts, and arbitrary fields, store only path/size/SHA-256 plus `requirements.node`; assert scripts/arbitrary fields/content are absent from stored state.
 
-Create a project `.venv/bin/python` symlink to a fake/base Python plus `pyvenv.cfg`; assert the environment is represented with `manager="venv"`, `scope="project"`, `project="demo"`, and its own `install_root` even when `real_path` matches a base interpreter.
+Safe requirement parsers in v0.1:
+- `package.json` → `engines.node` only
+- `.nvmrc`, `.node-version` → selector
+- `pyproject.toml` → `[project].requires-python` only, using standard-library `tomllib`
+- `.python-version` → selector
+- `rust-toolchain.toml` → `toolchain.channel` only
+- `rust-toolchain` → selector
+- all other approved descriptors → fingerprint only
 
-- [ ] **Step 2: Write failing descriptor-fingerprint/privacy tests**
-
-Create `package.json` containing:
-
-```json
-{
-  "engines": {"node": ">=22.13.0"},
-  "scripts": {"secret": "do-not-store-this"},
-  "privateField": "do-not-store-this-either"
-}
-```
-
-Assert the stored descriptor state contains `path`, `size`, `sha256`, and `requirements.node == ">=22.13.0"`, while `secret`, `privateField`, and the full file contents do not appear in `repr(state)`.
-
-Add safe parser tests for `.nvmrc`, `.node-version`, `.python-version`, `[project].requires-python` in `pyproject.toml`, `rust-toolchain`, and `toolchain.channel` in `rust-toolchain.toml`. All other allowlisted files are fingerprint-only.
-
-- [ ] **Step 3: Run tests and verify RED**
+- [ ] **Step 3: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_project_provenance -v
 ```
 
-- [ ] **Step 4: Implement coverage-aware project collection, project env inventory, and allowlist fingerprints**
+- [ ] **Step 4: Implement streaming SHA-256 fingerprints, bounded parsers, and project environment collection.** Never persist dependency graphs or full manifest/lockfile content.
 
-Use `hashlib.sha256` streaming reads for file fingerprints. Parser code may read only allowlisted descriptor files and must return only allowlisted requirement fields. No dependency graph or arbitrary manifest field is persisted.
-
-- [ ] **Step 5: Run tests and verify GREEN**
+- [ ] **Step 5: Verify GREEN and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_project_provenance -v
-```
-
-- [ ] **Step 6: Commit**
-
-```bash
 git add src/statememory/project_scan.py src/statememory/project_environment_scan.py \
   src/statememory/project_descriptors.py tests/test_project_provenance.py
 git commit -m "feat: capture project environment provenance"
 ```
 
-### Task 6: Lifecycle removals and volatile-field-safe observation
+### Task 6: Coverage-safe lifecycle removals and volatile fields
 
 **Files:**
 - Modify: `src/statememory/database.py`
@@ -355,138 +298,92 @@ git commit -m "feat: capture project environment provenance"
 - Create: `tests/test_provenance_lifecycle.py`
 
 **Interfaces:**
-- Produces: `list_observed_states(database_path, *, state_type: str) -> list[tuple[str, dict[str, object]]]`.
-- Produces: `delete_observed_state(database_path, *, state_type: str, subject: str) -> None`.
-- Extend: `record_observation(..., ignored_fields: tuple[str, ...] = ())`.
-- Produces: `record_removal(...) -> ObservationResult`.
-- Produces coverage-aware reconciliation helpers that receive authoritative current subjects and only remove prior subjects when the owning collector is complete.
+- `list_observed_states(database_path, *, state_type) -> list[tuple[str, dict[str, object]]]`
+- `delete_observed_state(database_path, *, state_type, subject) -> None`
+- Extend `record_observation(..., ignored_fields: tuple[str, ...] = ())`.
+- `record_removal(...) -> ObservationResult`
 
-- [ ] **Step 1: Write failing volatile-field test**
+- [ ] **Step 1: Write failing volatile-field test.** First runtime state has `active_on_path=False`; second is identical except `True`. First creates discovery event; second updates current state but creates no lifecycle event.
 
-```python
-def test_active_on_path_change_updates_current_state_without_history_event():
-    # first state active_on_path=False, second True; all installation fields identical
-    # assert first creates event, second creates no event, current state becomes True
-```
+- [ ] **Step 2: Write failing removal tests.** A complete authoritative disappearance creates exactly one `*_removed` event with prior state in `before_state`, `after_state=None`, deletes current state, and does not repeat. `complete=False` leaves prior state and creates no removal. Cover runtime, project, project environment, and project-owned `.venv` removal.
 
-- [ ] **Step 2: Write failing removal tests**
-
-Test successful authoritative disappearance creates exactly one `runtime_removed` event with previous state in `before_state`, `after_state is None`, and removes current state. A repeated absent scan creates no second removal.
-
-Test `complete=False` produces no removal event and leaves current state intact.
-
-Add project and `project_environment` equivalents, including the case where a genuinely disappeared project removes its project-owned `.venv` once.
-
-- [ ] **Step 3: Run tests and verify RED**
+- [ ] **Step 3: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_provenance_lifecycle -v
 ```
 
-- [ ] **Step 4: Implement current-state enumeration/deletion, ignored-field comparison, and coverage-gated removal reconciliation**
+- [ ] **Step 4: Implement ignored-field comparison and lifecycle reconciliation.** When only ignored presentation fields differ, update `observed_states` without an event.
 
-`record_observation()` must compare event-bearing copies with ignored fields removed; when only ignored presentation fields differ, update `observed_states` without writing an event.
-
-- [ ] **Step 5: Run tests and verify GREEN**
-
-```bash
-PYTHONPATH=src python3 -m unittest tests.test_provenance_lifecycle -v
-```
-
-- [ ] **Step 6: Run schema/event regressions**
+- [ ] **Step 5: Verify GREEN plus schema regressions and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest \
-  tests.test_database tests.test_events tests.test_history tests.test_live_observation -v
-```
+  tests.test_provenance_lifecycle tests.test_database tests.test_events \
+  tests.test_history tests.test_live_observation -v
 
-Expected: existing schema-v2 history remains readable and unchanged by migration logic.
-
-- [ ] **Step 7: Commit**
-
-```bash
 git add src/statememory/database.py src/statememory/observer.py \
   src/statememory/lifecycle.py tests/test_provenance_lifecycle.py
 git commit -m "feat: record coverage-safe provenance removals"
 ```
 
-### Task 7: Integrate provenance collectors into one scan
+### Task 7: Integrate provenance into `statememory scan`
 
 **Files:**
 - Modify: `src/statememory/scanner.py`
 - Modify: `src/statememory/cli.py`
 - Create: `tests/test_provenance_scan.py`
 - Modify: `tests/test_scan_cli.py`
+- Modify: `tests/test_systemd_install.py` only if a regression assertion is needed; systemd production unit behavior should not change.
 
 **Interfaces:**
-- Extend `ScanResult` backward-compatibly with provenance counts and a simple collector-coverage mapping.
-- `run_scan(...)` accepts parsed provenance configuration and optional injected collector functions/results for deterministic tests.
-- Existing JSON keys `changes`, `dry_run`, `generated_files`, `projects`, and `runtimes` remain present.
+- Extend `ScanResult` backward-compatibly with provenance/coverage counts.
+- Existing CLI JSON keys remain: `changes`, `dry_run`, `generated_files`, `projects`, `runtimes`.
+- Add bounded `coverage`/provenance counts without removing existing keys.
 
-- [ ] **Step 1: Write failing integrated scan tests**
+- [ ] **Step 1: Write failing integration tests.** Workspace: one project, one `.venv`, one descriptor, one fake nvm Node not on PATH. First real scan records states; second unchanged scan records zero changes. Then simulate incomplete nvm coverage and assert no false removal; simulate unavailable projects root and assert no mass project/environment removal.
 
-Create a temp workspace with one project, one `.venv`, one fake nvm Node installation, one descriptor, and no managed tool on PATH. Assert the real scan records the installation/environment states and the second unchanged scan records zero changes.
+- [ ] **Step 2: Write failing dry-run test.** Dry-run returns discovery counts/coverage but creates no DB, events, observed state, or generated directory.
 
-Create an incomplete nvm collector result after a first successful scan and assert no nvm removal event is emitted.
-
-Create an unavailable projects-root scan result and assert no project/project-environment removals are emitted.
-
-- [ ] **Step 2: Write failing dry-run coverage test**
-
-`scan --dry-run` must perform collection and return project/runtime/provenance/coverage counts while leaving both database and generated root absent.
-
-- [ ] **Step 3: Run tests and verify RED**
+- [ ] **Step 3: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest tests.test_provenance_scan tests.test_scan_cli -v
 ```
 
-- [ ] **Step 4: Implement scanner orchestration**
-
-Sequence:
+- [ ] **Step 4: Implement orchestration in this order.**
 
 ```text
-parse config
+load provenance config
 collect projects with coverage
 collect PATH runtimes
-collect nvm / uv / rustup
-collect project-local envs
+collect nvm / uv / rustup runtimes
+collect project-local Python environments
 fingerprint project descriptors
 reconcile runtime evidence
 if dry-run: return counts/coverage only
 initialize database
-record new/changed project/runtime/environment state
+record new/changed states
 reconcile removals only for complete authoritative namespaces
-query daily/recent history
+query history
 render generated views
-return backward-compatible ScanResult
+return backward-compatible result
 ```
 
-Do not add manager-specific environment lines to the systemd unit; the collectors themselves must find standard manager roots.
+Do not add nvm/uv/rustup PATH settings to systemd; standard manager-root discovery belongs in collectors.
 
-- [ ] **Step 5: Run tests and verify GREEN**
-
-```bash
-PYTHONPATH=src python3 -m unittest tests.test_provenance_scan tests.test_scan_cli -v
-```
-
-- [ ] **Step 6: Run systemd regression**
+- [ ] **Step 5: Verify GREEN plus systemd regression and commit.**
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_systemd_install -v
-```
+PYTHONPATH=src python3 -m unittest \
+  tests.test_provenance_scan tests.test_scan_cli tests.test_systemd_install -v
 
-Expected: the service still calls `/usr/bin/python3 -m statememory.cli scan`, uses no `sudo`, and contains no nvm/uv/rustup-specific PATH manipulation.
-
-- [ ] **Step 7: Commit**
-
-```bash
 git add src/statememory/scanner.py src/statememory/cli.py \
-  tests/test_provenance_scan.py tests/test_scan_cli.py
+  tests/test_provenance_scan.py tests/test_scan_cli.py tests/test_systemd_install.py
 git commit -m "feat: integrate provenance into workstation scans"
 ```
 
-### Task 8: System Provenance and linked detail views
+### Task 8: `System Provenance.md` and cross-linked details
 
 **Files:**
 - Create: `src/statememory/provenance_views.py`
@@ -499,22 +396,14 @@ git commit -m "feat: integrate provenance into workstation scans"
 
 **Interfaces:**
 - Produces: `render_system_provenance(...) -> tuple[Path, ...]`.
-- Adds generated page: `Generated/Systems/System Provenance.md`.
-- Adds bounded recent lifecycle query support in `history.py` using a fixed caller-supplied event-type tuple.
+- New page: `Generated/Systems/System Provenance.md`.
+- Runtime detail filenames must distinguish multiple installations of the same logical runtime; use human-safe identity components plus a short stable SHA-256 suffix only when needed to prevent collisions.
 
-- [ ] **Step 1: Write failing provenance-view tests**
+- [ ] **Step 1: Write failing view tests.** Render system Python, two nvm Nodes, one uv Python, one rustup toolchain, one project `.venv`, and descriptor state. Require collector coverage, manager/scope/install-root data, and clickable project/runtime links.
 
-Render representative states for system Python, two nvm Nodes, one uv Python, one rustup toolchain, one project `.venv`, and one project descriptor set. Assert the page contains collector coverage, manager/scope/install-root information, links to Setup History, runtime details, and project details.
+- [ ] **Step 2: Write failing navigation tests.** Require Workstation → System Provenance, Setup History ↔ System Provenance, System Provenance → project/runtime details, and project detail → its environment/provenance information. Two Node installations must produce distinct detail pages.
 
-Assert Kubuntu Workstation links to System Provenance and Setup History links back to System Provenance.
-
-Assert project detail pages show an Environment/Provenance section with descriptor names/digests/requirements and project-owned environments.
-
-- [ ] **Step 2: Write failing multiple-runtime-instance navigation test**
-
-Two Node installations of the same logical kind must get distinct generated runtime detail files and distinct clickable links without filename collision. Use a stable filename derived from human-safe identity components plus a short SHA-256 suffix when necessary.
-
-- [ ] **Step 3: Run tests and verify RED**
+- [ ] **Step 3: Verify RED.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest \
@@ -522,21 +411,15 @@ PYTHONPATH=src python3 -m unittest \
   tests.test_generated_markdown_safety -v
 ```
 
-- [ ] **Step 4: Implement provenance rendering and cross-links**
+- [ ] **Step 4: Implement views.** Keep Workstation compact; detailed runtime-manager/project-environment inventory belongs on System Provenance. Setup History remains the APT reconstruction view. Every aliased table link must call `wikilink(..., table=True)`.
 
-Use `wikilink(..., table=True)` for every aliased table-cell link and normal `wikilink()` elsewhere. Keep Kubuntu Workstation compact; detailed manager/environment inventory belongs on System Provenance. Keep Setup History as the existing reconstructed APT view rather than duplicating package history.
-
-- [ ] **Step 5: Run tests and verify GREEN**
+- [ ] **Step 5: Verify GREEN and commit.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest \
   tests.test_provenance_views tests.test_obsidian_navigation \
   tests.test_generated_markdown_safety -v
-```
 
-- [ ] **Step 6: Commit**
-
-```bash
 git add src/statememory/provenance_views.py src/statememory/renderers.py \
   src/statememory/project_metadata_views.py src/statememory/history.py \
   tests/test_provenance_views.py tests/test_obsidian_navigation.py \
@@ -544,21 +427,15 @@ git add src/statememory/provenance_views.py src/statememory/renderers.py \
 git commit -m "feat: render linked system provenance views"
 ```
 
-### Task 9: Documentation, full regression, and real-Kubuntu acceptance
+### Task 9: Documentation and real-Kubuntu acceptance gate
 
 **Files:**
 - Modify: `README.md`
-- Modify: `docs/superpowers/specs/2026-08-18-system-provenance-v0.1-design.md` only if implementation discovered a clarified behavior that does not change approved scope.
-- Test: complete `tests/` suite.
+- Test: all tests under `tests/`.
 
-**Interfaces:**
-- Documents optional `provenance` config, standard manager-root discovery, lifecycle semantics, privacy boundaries, and the System Provenance Obsidian page.
+- [ ] **Step 1: Document implemented provenance behavior.** Cover nvm/uv/rustup discovery without shell sourcing, `.venv` tracking, descriptor fingerprints, first-observed timing semantics, coverage-gated removals, optional root overrides, and `Generated/Systems/System Provenance.md`.
 
-- [ ] **Step 1: Update README with the implemented provenance behavior**
-
-Document that standard nvm/uv/rustup roots are discovered without shell-profile sourcing, project `.venv`/`venv` environments are tracked, allowlisted project descriptors are fingerprinted, removals require complete collector coverage, and live discovery timestamps mean “first observed,” not authoritative install time.
-
-- [ ] **Step 2: Run Python syntax compilation**
+- [ ] **Step 2: Compile all Python.**
 
 ```bash
 PYTHONPATH=src python3 -m compileall -q src tests
@@ -566,23 +443,23 @@ PYTHONPATH=src python3 -m compileall -q src tests
 
 Expected: exit status 0.
 
-- [ ] **Step 3: Run the complete test suite**
+- [ ] **Step 3: Run the complete suite.**
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-Expected: all tests pass. Do not claim a pass unless this command actually reports success on the checkout being verified.
+Do not claim success unless this command actually passes on the verified checkout.
 
-- [ ] **Step 4: Verify dry-run remains write-free**
+- [ ] **Step 4: Verify dry-run.**
 
 ```bash
 PYTHONPATH=src python3 -m statememory.cli scan --dry-run
 ```
 
-Expected: JSON reports project/runtime/provenance counts and collector coverage; no database/history/generated-file mutation occurs.
+Expected: counts/coverage are reported with no persistent mutation.
 
-- [ ] **Step 5: On the real Kubuntu workstation, pull and run one live scan before installing Node**
+- [ ] **Step 5: Real Kubuntu acceptance before Node installation.**
 
 ```bash
 cd ~/Projects/logiclab-statememory
@@ -592,26 +469,24 @@ PYTHONPATH=src python3 -m statememory.cli scan --dry-run
 PYTHONPATH=src python3 -m statememory.cli scan
 ```
 
-Acceptance on the real workstation:
+Acceptance criteria:
 
 ```text
-- existing APT and observed history remains intact
-- Git, GitHub CLI, and system Python remain represented
-- absent nvm/uv/rustup managers report complete/not-installed rather than errors
-- no false runtime/project removals appear
-- Kubuntu Workstation runtime table links render as clickable labels, not raw [[...]] fragments
-- Project Dashboard/category table links remain correct
-- System Provenance.md exists and links to Workstation, Setup History, projects, and runtime details
-- a second unchanged live scan creates zero meaningful-change events
+existing APT and live history remain intact
+Git, GitHub CLI, and system Python remain represented
+absent nvm/uv/rustup report complete/not-installed rather than errors
+no false removals occur
+Kubuntu Workstation runtime-table links render as clickable labels
+Project Dashboard/category table links remain clickable
+System Provenance.md exists and cross-links Workstation, Setup History, projects, and runtimes
+second unchanged live scan creates zero meaningful-change events
 ```
 
-- [ ] **Step 6: Commit documentation after verification**
+- [ ] **Step 6: Commit documentation.**
 
 ```bash
 git add README.md
 git commit -m "docs: document System Provenance v0.1"
 ```
 
-- [ ] **Step 7: Stop before Node/nvm installation**
-
-Do not install nvm or Node as part of this plan. The workstation runtime installation phase begins only after the user confirms the real-Kubuntu suite and provenance scan are healthy.
+- [ ] **Step 7: Stop before installing nvm/Node.** Runtime installation begins only after the user confirms the real-Kubuntu tests and provenance scan are healthy.
