@@ -13,8 +13,19 @@ class SystemdInstallTests(unittest.TestCase):
         repo = Path('/home/dad/Projects/logiclab-statememory')
         units = render_user_units(repo_root=repo, interval_minutes=15)
 
+        observer = units['logiclab-statememory-observer.service']
         service = units['logiclab-statememory-scan.service']
         timer = units['logiclab-statememory-scan.timer']
+
+        self.assertIn('WorkingDirectory=/home/dad/Projects/logiclab-statememory', observer)
+        self.assertIn('Environment=PYTHONPATH=/home/dad/Projects/logiclab-statememory/src', observer)
+        self.assertIn('ExecStart=/usr/bin/python3 -m statememory.cli observe', observer)
+        self.assertIn('Type=simple', observer)
+        self.assertIn('Restart=on-failure', observer)
+        self.assertIn('RestartSec=5', observer)
+        self.assertIn('StartLimitIntervalSec=60', observer)
+        self.assertIn('StartLimitBurst=5', observer)
+        self.assertIn('WantedBy=default.target', observer)
 
         self.assertIn('WorkingDirectory=/home/dad/Projects/logiclab-statememory', service)
         self.assertIn('Environment=PYTHONPATH=/home/dad/Projects/logiclab-statememory/src', service)
@@ -23,7 +34,8 @@ class SystemdInstallTests(unittest.TestCase):
         self.assertIn('OnActiveSec=1min', timer)
         self.assertIn('OnUnitInactiveSec=15min', timer)
         self.assertIn('WantedBy=timers.target', timer)
-        self.assertNotIn('sudo', service + timer)
+        self.assertNotIn('sudo', observer + service + timer)
+        self.assertNotIn('systemctl', observer + service + timer)
 
     def test_dry_run_does_not_write_user_units(self):
         with tempfile.TemporaryDirectory() as td:
@@ -34,10 +46,10 @@ class SystemdInstallTests(unittest.TestCase):
                 interval_minutes=15,
                 dry_run=True,
             )
-            self.assertEqual(len(written), 2)
+            self.assertEqual(len(written), 3)
             self.assertFalse(unit_dir.exists())
 
-    def test_install_writes_only_two_user_units(self):
+    def test_install_writes_only_three_user_units(self):
         with tempfile.TemporaryDirectory() as td:
             unit_dir = Path(td) / 'systemd' / 'user'
             written = install_user_units(
@@ -47,6 +59,7 @@ class SystemdInstallTests(unittest.TestCase):
                 dry_run=False,
             )
             self.assertEqual({p.name for p in written}, {
+                'logiclab-statememory-observer.service',
                 'logiclab-statememory-scan.service',
                 'logiclab-statememory-scan.timer',
             })
@@ -67,7 +80,7 @@ class SystemdInstallTests(unittest.TestCase):
             payload = json.loads(output.getvalue())
             self.assertTrue(payload['dry_run'])
             self.assertEqual(payload['interval_minutes'], 15)
-            self.assertEqual(len(payload['files']), 2)
+            self.assertEqual(len(payload['files']), 3)
             self.assertFalse(unit_dir.exists())
 
 
