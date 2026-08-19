@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from statememory.config import ObserverConfig
 from statememory.linux_inotify import DEFAULT_WATCH_MASK, LinuxInotify
@@ -139,11 +139,13 @@ class ResidentObserver:
         *,
         inotify_factory: Callable[[], LinuxInotify] = LinuxInotify,
         delay_ms: int = 250,
+        event_publisher: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.config = config
         self._factory = inotify_factory
         self._queue = DebouncedCollectorQueue(delay_ms)
         self._watcher: LinuxInotify | None = None
+        self._event_publisher = event_publisher
 
     def run(self, stop_event) -> None:
         try:
@@ -158,18 +160,30 @@ class ResidentObserver:
                     observed_at = datetime.now().astimezone().isoformat(
                         timespec="seconds"
                     )
-                    run_targeted_observation(
-                        self.config.database_path,
-                        key,
-                        self.config,
-                        observed_at,
-                    )
+                    self._process_collector(key, observed_at)
                     if key == "projects":
                         self._rebuild_watches()
         finally:
             if self._watcher is not None:
                 self._watcher.close()
                 self._watcher = None
+
+    def _process_collector(self, key: str, observed_at: str) -> list[int]:
+        event_ids = run_targeted_observation(
+            self.config.database_path,
+            key,
+            self.config,
+            observed_at,
+        )
+        if self._event_publisher is not None and event_ids:
+            from statememory.live_server import publish_event_ids
+
+            publish_event_ids(
+                self.config.database_path,
+                event_ids,
+                self._event_publisher,
+            )
+        return event_ids
 
     def _rebuild_watches(self) -> None:
         if self._watcher is not None:
