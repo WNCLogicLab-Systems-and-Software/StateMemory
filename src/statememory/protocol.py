@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import re
@@ -31,6 +32,66 @@ class ProtocolValidationError(ValueError):
     def __init__(self, code: str, message: str | None = None):
         self.code = code
         super().__init__(message or code)
+
+
+@dataclass(frozen=True)
+class ValidatedBearEvent:
+    event_id: str
+    origin: str
+    occurred_at: str
+    category: str
+    event_type: str
+    subject: str
+    details: dict[str, Any]
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "protocol": "bear-provenance",
+            "schema_version": 1,
+            "event_id": self.event_id,
+            "origin": self.origin,
+            "occurred_at": self.occurred_at,
+            "category": self.category,
+            "event_type": self.event_type,
+            "subject": self.subject,
+            "details": dict(self.details),
+        }
+
+
+_FORBIDDEN_DETAIL_KEYS = frozenset({
+    "password", "token", "api_key", "authorization", "cookie",
+    "private_key", "prompt", "response", "stdout", "stderr",
+    "transcript", "clipboard", "environment", "env", "secret",
+})
+
+# event_type -> (category, required fields, optional fields)
+_BEAR_EVENT_SCHEMAS: dict[str, tuple[str, dict[str, str], dict[str, str]]] = {
+    "runtime.started": ("runtime", {}, {"build_version": "text", "instance_id": "text"}),
+    "runtime.stopped": ("runtime", {}, {"reason_code": "reason"}),
+    "runtime.recovered": ("runtime", {"recovery_mode": "text"}, {"reason_code": "reason"}),
+    "runtime.failed": ("runtime", {"reason_code": "reason"}, {}),
+    "service.health_changed": ("service-health", {"service": "text", "previous_status": "text", "status": "text"}, {}),
+    "profile.activated": ("operating-profile", {"previous_profile": "text", "profile": "text", "activation": "text"}, {"reason_codes": "text_list"}),
+    "profile.autonomy_changed": ("operating-profile", {"mode": "text"}, {}),
+    "profile.lock_changed": ("operating-profile", {"locked": "bool"}, {"profile": "text", "expires_at_unix_seconds": "int"}),
+    "resource.budget_proposed": ("resource-authority", {"hardware_changed": "bool"}, {}),
+    "resource.budget_approved": ("resource-authority", {"overridden_resources": "int"}, {}),
+    "resource.budget_rejected": ("resource-authority", {"reason_code": "reason"}, {}),
+    "resource.authority_changed": ("resource-authority", {"resource": "text", "change": "text"}, {"value": "int"}),
+    "hardware.profile_approved": ("hardware-profile", {}, {"fingerprint": "text"}),
+    "capability.available": ("capability", {"capability_id": "text", "name": "text", "owner": "text"}, {}),
+    "capability.approved": ("capability", {"requester": "text", "capability_id": "text", "grant_id": "text"}, {}),
+    "capability.revoked": ("capability", {"requester": "text", "capability_id": "text", "grant_id": "text"}, {}),
+    "model.loaded": ("model", {"model": "text"}, {"provider": "text"}),
+    "model.unloaded": ("model", {"model": "text"}, {"provider": "text"}),
+    "project.identity_approved": ("project", {"project_id": "text"}, {}),
+    "project_memory.approved": ("project-memory", {"project_id": "text", "memory_id": "text", "kind": "text"}, {}),
+    "project_memory.rejected": ("project-memory", {"project_id": "text", "kind": "text"}, {}),
+    "project_memory.superseded": ("project-memory", {"project_id": "text", "previous_memory_id": "text", "memory_id": "text"}, {}),
+    "project_memory.forgotten": ("project-memory", {"project_id": "text", "memory_id": "text"}, {}),
+    "configuration.migrated": ("configuration", {"component": "text", "from_version": "int", "to_version": "int"}, {}),
+    "performance.baseline_recorded": ("performance", {"name": "text"}, {"cpu_millis": "int", "rss_kib": "int", "duration_seconds": "int"}),
+}
 
 
 def canonical_json_bytes(value: object) -> bytes:
@@ -141,40 +202,82 @@ def validate_live_event(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def validate_bear_provenance(event: dict[str, Any]) -> dict[str, Any]:
-    """Validate the common BEAR provenance envelope; Task 5 tightens per-event details."""
+def validate_bear_provenance(event: dict[str, Any]) -> ValidatedBearEvent:
+    """Validate and normalize one allowlisted BEAR provenance event."""
     _require_mapping(event, "bear_provenance")
     if len(canonical_json_bytes(event)) > MAX_BEAR_PROVENANCE_BYTES:
         raise ProtocolValidationError("bear_provenance_too_large")
     _require_protocol(event, "bear-provenance")
     _require_schema1(event)
     for field in (
-        "event_id",
-        "origin",
-        "occurred_at",
-        "category",
-        "event_type",
-        "subject",
-        "details",
+        "event_id", "origin", "occurred_at", "category",
+        "event_type", "subject", "details",
     ):
         _require_field(event, field)
     if event["origin"] != "bear":
         raise ProtocolValidationError("invalid_origin")
-    _bounded_text(event["event_id"], "event_id", MAX_TEXT_BYTES)
-    _rfc3339(event["occurred_at"], "occurred_at")
-    _bounded_text(event["category"], "category", MAX_TEXT_BYTES)
-    _bounded_text(event["event_type"], "event_type", MAX_TEXT_BYTES)
-    _bounded_text(event["subject"], "subject", MAX_SUBJECT_BYTES)
-    details = _require_mapping(event["details"], "details")
-    if len(details) > 24:
-        raise ProtocolValidationError("too_many_detail_fields")
-    for key, value in details.items():
-        _bounded_text(key, "detail_key", MAX_TEXT_BYTES)
-        if isinstance(value, str):
-            _bounded_text(value, key, MAX_PATH_BYTES)
-        elif value is not None and not isinstance(value, (bool, int)):
-            raise ProtocolValidationError("invalid_detail_value")
-    return event
+
+    event_id = _bounded_text(event["event_id"], "event_id", MAX_TEXT_BYTES)
+    occurred_at = _rfc3339(event["occurred_at"], "occurred_at")
+    category = _bounded_text(event["category"], "category", MAX_TEXT_BYTES)
+    event_type = _bounded_text(event["event_type"], "event_type", MAX_TEXT_BYTES)
+    subject = _bounded_text(event["subject"], "subject", MAX_SUBJECT_BYTES)
+
+    schema = _BEAR_EVENT_SCHEMAS.get(event_type)
+    if schema is None:
+        raise ProtocolValidationError("unsupported_bear_event_type")
+    expected_category, required, optional = schema
+    if category != expected_category:
+        raise ProtocolValidationError("invalid_bear_category")
+
+    raw_details = _require_mapping(event["details"], "details")
+    normalized_keys = {_normalize_field_name(key) for key in raw_details}
+    if normalized_keys & _FORBIDDEN_DETAIL_KEYS:
+        raise ProtocolValidationError("forbidden_field")
+    allowed = set(required) | set(optional)
+    if set(raw_details) - allowed:
+        raise ProtocolValidationError("unknown_detail_field")
+    missing = set(required) - set(raw_details)
+    if missing:
+        raise ProtocolValidationError("missing_detail_field")
+
+    normalized: dict[str, Any] = {}
+    field_types = {**required, **optional}
+    for key, value in raw_details.items():
+        normalized[key] = _validate_detail_value(key, value, field_types[key])
+
+    return ValidatedBearEvent(
+        event_id=event_id,
+        origin="bear",
+        occurred_at=occurred_at,
+        category=category,
+        event_type=event_type,
+        subject=subject,
+        details=normalized,
+    )
+
+
+def _normalize_field_name(value: object) -> str:
+    text = str(value).strip().lower().replace("-", "_")
+    return text
+
+
+def _validate_detail_value(field: str, value: object, kind: str) -> Any:
+    if kind == "text":
+        return _bounded_text(value, field, MAX_TEXT_BYTES)
+    if kind == "reason":
+        return _bounded_text(value, field, MAX_REASON_CODE_BYTES)
+    if kind == "int":
+        return _nonnegative_int(value, field)
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise ProtocolValidationError("invalid_detail_value", field)
+        return value
+    if kind == "text_list":
+        if not isinstance(value, list) or len(value) > 16:
+            raise ProtocolValidationError("invalid_detail_value", field)
+        return [_bounded_text(item, field, MAX_REASON_CODE_BYTES) for item in value]
+    raise ProtocolValidationError("invalid_detail_schema", field)
 
 
 def _validate_evidence_record(
