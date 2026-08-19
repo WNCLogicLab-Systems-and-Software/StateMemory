@@ -86,7 +86,9 @@ def persist_periodic_scan_coverage(
             coverage_status = "unavailable"
         elif complete:
             coverage_status = "healthy"
-        elif status_text is not None and "unavailable" in status_text:
+        elif status_text is not None and (
+            "unavailable" in status_text or "not-readable" in status_text
+        ):
             coverage_status = "unavailable"
         else:
             coverage_status = "degraded"
