@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Iterable
 
 from statememory.provenance import CollectorResult
@@ -14,10 +16,6 @@ def runtime_identity_key(state: dict[str, object]) -> tuple[str, str, str, str]:
     project = str(state.get("project") or "")
     real_path = str(state.get("real_path") or state.get("executable_path") or "")
     install_root = str(state.get("install_root") or "")
-
-    # System runtimes are installation-identical by their canonical executable.
-    # Managed/project runtimes are installation-identical by the manager-owned
-    # root so a venv never collapses into its base interpreter.
     anchor = real_path if manager == "system" else (install_root or real_path)
     return kind, manager, anchor, project
 
@@ -29,6 +27,25 @@ def runtime_subject(state: dict[str, object]) -> str:
     if project:
         subject += f" (project {project})"
     return subject
+
+
+def runtime_detail_filename(
+    state: dict[str, object],
+    *,
+    duplicate_name_count: int,
+) -> str:
+    """Return a human-safe detail filename unique to one installation identity."""
+    name = str(state.get("name") or state.get("kind") or "runtime")
+    if duplicate_name_count <= 1:
+        return _safe_filename(name)
+
+    manager = str(state.get("manager") or "path")
+    project = str(state.get("project") or "")
+    toolchain = str(state.get("toolchain") or "")
+    qualifier = project or toolchain or manager
+    identity = "\0".join(runtime_identity_key(state)).encode("utf-8")
+    suffix = hashlib.sha256(identity).hexdigest()[:8]
+    return _safe_filename(f"{name} — {qualifier} — {suffix}")
 
 
 def reconcile_runtime_evidence(
@@ -52,11 +69,14 @@ def reconcile_runtime_evidence(
         if existing is None:
             reconciled[key] = state
             continue
-
-        # Keep manager-owned provenance as the authoritative installation record
-        # while carrying only the volatile activation fact from PATH evidence.
         existing["active_on_path"] = True
         if not existing.get("version") and state.get("version"):
             existing["version"] = state["version"]
 
     return sorted(reconciled.values(), key=runtime_subject)
+
+
+def _safe_filename(value: str) -> str:
+    cleaned = re.sub(r"[<>:\"/\\|?*]", "-", value)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().strip(".")
+    return cleaned or "runtime"
