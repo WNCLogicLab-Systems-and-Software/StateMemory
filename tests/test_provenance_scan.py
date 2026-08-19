@@ -8,6 +8,7 @@ from statememory.database import get_observed_state, list_observed_states
 from statememory.history import list_events
 from statememory.provenance import CollectorResult, ProvenanceConfig
 from statememory.runtime_identity import runtime_subject
+from statememory.runtime_scan import RuntimeSpec
 from statememory.scanner import run_scan
 
 
@@ -79,6 +80,7 @@ class ProvenanceScanTests(unittest.TestCase):
         self.assertEqual(len(events), 4)
         self.assertTrue(first.coverage["nvm"]["complete"])
         self.assertTrue(first.coverage["projects"]["complete"])
+        self.assertTrue(first.coverage["project-descriptors"]["complete"])
 
     def test_incomplete_nvm_collection_does_not_remove_prior_runtime(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -126,6 +128,62 @@ class ProvenanceScanTests(unittest.TestCase):
         self.assertFalse(result.coverage["nvm"]["complete"])
         self.assertNotIn("runtime_removed", {event["event_type"] for event in events})
 
+    def test_incomplete_descriptor_collection_does_not_remove_prior_environment_state(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            projects, _project, nvm_root = self._workspace(root)
+            database = root / "state/statememory.db"
+            generated = root / "Generated"
+            config = ProvenanceConfig(
+                nvm_root=nvm_root,
+                uv_enabled=False,
+                rustup_enabled=False,
+            )
+            run_scan(
+                database_path=database,
+                projects_root=projects,
+                generated_root=generated,
+                observed_at="2026-08-18T23:00:00-04:00",
+                runtime_specs=(),
+                provenance_config=config,
+            )
+
+            with patch(
+                "statememory.scanner.collect_project_descriptors",
+                return_value=CollectorResult(
+                    "project-descriptors",
+                    False,
+                    (),
+                    "descriptor-read-failed",
+                ),
+            ):
+                result = run_scan(
+                    database_path=database,
+                    projects_root=projects,
+                    generated_root=generated,
+                    observed_at="2026-08-18T23:15:00-04:00",
+                    runtime_specs=(),
+                    provenance_config=config,
+                )
+
+            current = get_observed_state(
+                database,
+                state_type="project_environment",
+                subject="demo",
+            )
+            events = list_events(database, limit=20)
+
+        self.assertIsNotNone(current)
+        self.assertFalse(result.coverage["project-descriptors"]["complete"])
+        self.assertEqual(
+            result.coverage["project-descriptors"]["status"],
+            "descriptor-read-failed",
+        )
+        self.assertNotIn(
+            "project_environment_removed",
+            {event["event_type"] for event in events},
+        )
+
     def test_unavailable_projects_root_does_not_mass_remove_project_state(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -171,6 +229,64 @@ class ProvenanceScanTests(unittest.TestCase):
         event_types = {event["event_type"] for event in events}
         self.assertNotIn("project_removed", event_types)
         self.assertNotIn("project_environment_removed", event_types)
+
+    def test_path_deactivation_is_not_runtime_removal_until_executable_disappears(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            projects = root / "Projects"
+            projects.mkdir()
+            bin_dir = root / "bin"
+            executable = bin_dir / "demo-runtime"
+            _write_executable(executable, "Demo Runtime 1.2.3")
+            database = root / "state/statememory.db"
+            generated = root / "Generated"
+            specs = (RuntimeSpec("demo", ("demo-runtime",), ("--version",)),)
+
+            run_scan(
+                database_path=database,
+                projects_root=projects,
+                generated_root=generated,
+                observed_at="2026-08-18T23:00:00-04:00",
+                runtime_search_path=str(bin_dir),
+                runtime_specs=specs,
+            )
+            stored = list_observed_states(database, state_type="runtime")
+            self.assertEqual(len(stored), 1)
+            subject = stored[0][0]
+
+            deactivated = run_scan(
+                database_path=database,
+                projects_root=projects,
+                generated_root=generated,
+                observed_at="2026-08-18T23:15:00-04:00",
+                runtime_search_path="",
+                runtime_specs=specs,
+            )
+            inactive = get_observed_state(database, state_type="runtime", subject=subject)
+            events_after_deactivation = list_events(database, limit=10)
+
+            executable.unlink()
+            removed = run_scan(
+                database_path=database,
+                projects_root=projects,
+                generated_root=generated,
+                observed_at="2026-08-18T23:30:00-04:00",
+                runtime_search_path="",
+                runtime_specs=specs,
+            )
+            current = get_observed_state(database, state_type="runtime", subject=subject)
+            events_after_removal = list_events(database, limit=10)
+
+        self.assertEqual(deactivated.changes, 0)
+        self.assertIsNotNone(inactive)
+        self.assertFalse(inactive["active_on_path"])
+        self.assertEqual(
+            [event["event_type"] for event in events_after_deactivation],
+            ["runtime_discovered"],
+        )
+        self.assertEqual(removed.changes, 1)
+        self.assertIsNone(current)
+        self.assertEqual(events_after_removal[0]["event_type"], "runtime_removed")
 
     def test_dry_run_reports_provenance_without_writing(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
