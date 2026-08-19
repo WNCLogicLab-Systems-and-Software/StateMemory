@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import subprocess
 import tempfile
@@ -170,6 +171,34 @@ class RuntimeScannerTests(unittest.TestCase):
             self.assertEqual(state["executable_path"], str(executable))
             self.assertEqual(state["real_path"], str(executable.resolve()))
             self.assertEqual(state["scope"], "custom")
+
+    def test_scan_runtimes_deduplicates_path_aliases_to_same_real_executable(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            first_bin = root / "first-bin"
+            second_bin = root / "second-bin"
+            first_bin.mkdir()
+            second_bin.mkdir()
+            executable = root / "demo-runtime-real"
+            executable.write_text(
+                "#!/bin/sh\necho 'Demo Runtime 1.2.3'\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            (first_bin / "demo-runtime").symlink_to(executable)
+            (second_bin / "demo-runtime").symlink_to(executable)
+
+            runtimes = scan_runtimes(
+                specs=(RuntimeSpec("demo", ("demo-runtime",), ("--version",)),),
+                search_path=os.pathsep.join((str(first_bin), str(second_bin))),
+            )
+
+            self.assertEqual(len(runtimes), 1)
+            self.assertEqual(
+                runtimes[0]["executable_path"],
+                str(first_bin / "demo-runtime"),
+            )
+            self.assertEqual(runtimes[0]["real_path"], str(executable.resolve()))
 
 
 class ObservationTests(unittest.TestCase):
