@@ -28,6 +28,23 @@ def render_project_metadata_views(
         organization = metadata_for_project(str(project["name"]), metadata)
         grouped[organization["category"]].append(project)
 
+    expected_category_paths = {
+        _category_path(root, category)
+        for category in grouped
+    }
+    expected_detail_paths = {
+        root / "Projects" / "Details" / f"{project['name']}.md"
+        for project in projects
+    }
+    _prune_stale_markdown(
+        root / "Projects" / "Categories",
+        expected_category_paths,
+    )
+    _prune_stale_markdown(
+        root / "Projects" / "Details",
+        expected_detail_paths,
+    )
+
     generated: list[Path] = []
     _atomic_write(
         dashboard_path,
@@ -260,6 +277,16 @@ def _category_filename(category: str) -> str:
     value = re.sub(r"[<>:\"|?*]", "-", value)
     value = re.sub(r"\s+", " ", value).strip().strip(".")
     return value or "Uncategorized"
+
+
+def _prune_stale_markdown(directory: Path, expected_paths: set[Path]) -> None:
+    """Remove only obsolete StateMemory-owned markdown files in a generated folder."""
+    if not directory.exists():
+        return
+    expected = {path.resolve() for path in expected_paths}
+    for path in directory.glob("*.md"):
+        if path.resolve() not in expected:
+            path.unlink()
 
 
 def _atomic_write(path: Path, content: str) -> None:
