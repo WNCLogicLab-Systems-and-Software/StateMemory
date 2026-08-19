@@ -18,21 +18,16 @@ class DatabaseInitializationTests(unittest.TestCase):
                 schema_version = connection.execute(
                     "SELECT version FROM schema_version"
                 ).fetchone()
-
                 tables = {
                     row[0]
                     for row in connection.execute(
-                        """
-                        SELECT name
-                        FROM sqlite_master
-                        WHERE type = 'table'
-                        """
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
                     )
                 }
             finally:
                 connection.close()
 
-            self.assertEqual(schema_version, (2,))
+            self.assertEqual(schema_version, (3,))
             self.assertTrue(
                 {
                     "schema_version",
@@ -41,6 +36,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                     "projects",
                     "snapshots",
                     "observed_states",
+                    "collector_coverage",
                 }.issubset(tables)
             )
 
@@ -54,9 +50,7 @@ class DatabaseInitializationTests(unittest.TestCase):
             try:
                 columns = {
                     row[1]
-                    for row in connection.execute(
-                        "PRAGMA table_info(events)"
-                    )
+                    for row in connection.execute("PRAGMA table_info(events)")
                 }
             finally:
                 connection.close()
@@ -76,6 +70,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                     "after_state",
                     "details",
                     "event_key",
+                    "source_event_id",
                 }.issubset(columns)
             )
 
