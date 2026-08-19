@@ -27,6 +27,23 @@ class ExternalEventPersistResult:
     inserted: bool
 
 
+@dataclass(frozen=True)
+class EventRecord:
+    id: int
+    occurred_at: str
+    recorded_at: str
+    event_type: str
+    category: str
+    subject: str
+    source: str
+    observation_type: str
+    confidence: str
+    before_state: dict[str, Any] | None
+    after_state: dict[str, Any] | None
+    details: dict[str, Any] | None
+    source_event_id: str | None
+
+
 def initialize_database(database_path: Path) -> None:
     """Create or migrate the StateMemory database without losing history."""
     database_path = Path(database_path)
@@ -302,6 +319,41 @@ def current_revision(database_path: Path) -> int:
     return 0 if row is None else int(row[0])
 
 
+def get_event_by_id(database_path: Path, event_id: int) -> EventRecord:
+    """Return one durable event row decoded for bounded wire projection."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        row = connection.execute(
+            """
+            SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                   source, observation_type, confidence, before_state, after_state,
+                   details, source_event_id
+            FROM events
+            WHERE id = ?
+            """,
+            (event_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        raise KeyError(f"StateMemory event {event_id} does not exist")
+    return EventRecord(
+        id=int(row[0]),
+        occurred_at=str(row[1]),
+        recorded_at=str(row[2]),
+        event_type=str(row[3]),
+        category=str(row[4]),
+        subject=str(row[5]),
+        source=str(row[6]),
+        observation_type=str(row[7]),
+        confidence=str(row[8]),
+        before_state=_decode_json(row[9]),
+        after_state=_decode_json(row[10]),
+        details=_decode_json(row[11]),
+        source_event_id=None if row[12] is None else str(row[12]),
+    )
+
+
 def event_id_for_key(database_path: Path, event_key: str) -> int | None:
     """Return the durable ID for an event key when it already exists."""
     connection = sqlite3.connect(Path(database_path))
@@ -521,3 +573,12 @@ def _encode_json(value: dict[str, Any] | None) -> str | None:
     if value is None:
         return None
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _decode_json(value: str | None) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    decoded = json.loads(value)
+    if not isinstance(decoded, dict):
+        raise RuntimeError("StateMemory event JSON field is not an object")
+    return decoded
