@@ -41,11 +41,12 @@ def scan_runtimes(
     for spec in specs:
         for executable in spec.executables:
             for path in _find_executables(executable, path_value):
-                key = (spec.name, str(path))
+                real_path = str(path.resolve())
+                key = (spec.name, real_path)
                 if key in seen:
                     continue
                 seen.add(key)
-                states.append(_runtime_state(spec, path))
+                states.append(_runtime_state(spec, path, real_path=real_path))
 
     return sorted(
         states,
@@ -64,7 +65,12 @@ def _find_executables(name: str, search_path: str) -> list[Path]:
     return found
 
 
-def _runtime_state(spec: RuntimeSpec, path: Path) -> dict[str, object]:
+def _runtime_state(
+    spec: RuntimeSpec,
+    path: Path,
+    *,
+    real_path: str | None = None,
+) -> dict[str, object]:
     completed = subprocess.run(
         [str(path), *spec.version_args],
         capture_output=True,
@@ -77,7 +83,7 @@ def _runtime_state(spec: RuntimeSpec, path: Path) -> dict[str, object]:
     return {
         "name": spec.name,
         "executable_path": str(path),
-        "real_path": str(path.resolve()),
+        "real_path": real_path or str(path.resolve()),
         "version": version,
         "scope": _scope_for_path(path),
         "provenance_hint": _provenance_for_path(path),
