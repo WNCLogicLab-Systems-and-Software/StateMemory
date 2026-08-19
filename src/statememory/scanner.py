@@ -6,11 +6,23 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from statememory.database import initialize_database, prune_runtime_alias_states
-from statememory.history import list_events_for_date
+from statememory.history import (
+    list_events_by_types,
+    list_events_for_date,
+    summarize_history,
+)
 from statememory.observer import record_observation
 from statememory.project_scan import scan_projects
 from statememory.renderers import render_generated_views
 from statememory.runtime_scan import DEFAULT_RUNTIME_SPECS, RuntimeSpec, scan_runtimes
+
+
+_SETUP_EVENT_TYPES = (
+    "software_installed",
+    "software_upgraded",
+    "software_removed",
+    "software_purged",
+)
 
 
 @dataclass(frozen=True)
@@ -98,12 +110,20 @@ def run_scan(
         database_path,
         local_date=observed_at[:10],
     )
+    history_summary = summarize_history(database_path)
+    recent_setup_events = list_events_by_types(
+        database_path,
+        event_types=_SETUP_EVENT_TYPES,
+        limit=20,
+    )
     generated = render_generated_views(
         Path(generated_root),
         observed_at=observed_at,
         projects=projects,
         runtimes=runtimes,
         daily_events=daily_events,
+        history_summary=history_summary,
+        recent_setup_events=recent_setup_events,
     )
     return ScanResult(
         projects=len(projects),
