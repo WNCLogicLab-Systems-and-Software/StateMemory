@@ -76,19 +76,21 @@ class ScanOrchestrationTests(unittest.TestCase):
             workstation = generated_root / "Systems" / "Kubuntu Workstation.md"
             runtime_detail = generated_root / "Systems" / "Runtimes" / "demo.md"
             setup_history = generated_root / "Systems" / "Setup History.md"
+            system_provenance = generated_root / "Systems" / "System Provenance.md"
             today = generated_root / "Daily" / "Today.md"
             dated = generated_root / "Daily" / "2026-08-18.md"
 
             self.assertEqual(first.changes, 2)
             self.assertEqual(second.changes, 0)
-            self.assertEqual(first.generated_files, 7)
-            self.assertEqual(second.generated_files, 7)
+            self.assertEqual(first.generated_files, 8)
+            self.assertEqual(second.generated_files, 8)
             for path in (
                 dashboard,
                 project_detail,
                 workstation,
                 runtime_detail,
                 setup_history,
+                system_provenance,
                 today,
                 dated,
             ):
@@ -98,6 +100,7 @@ class ScanOrchestrationTests(unittest.TestCase):
             workstation_text = workstation.read_text(encoding="utf-8")
             today_text = today.read_text(encoding="utf-8")
             setup_text = setup_history.read_text(encoding="utf-8")
+            provenance_text = system_provenance.read_text(encoding="utf-8")
 
             self.assertIn(
                 "[[Generated/Projects/Details/plain-project\\|plain-project]]",
@@ -107,6 +110,8 @@ class ScanOrchestrationTests(unittest.TestCase):
                 "[[Generated/Systems/Runtimes/demo\\|demo]]",
                 workstation_text,
             )
+            self.assertIn("[[Generated/Systems/System Provenance|System Provenance]]", workstation_text)
+            self.assertIn("[[Generated/Systems/System Provenance|System Provenance]]", setup_text)
             self.assertIn("Tuesday, August 18, 2026", today_text)
             self.assertIn("Live changes observed: **2**", today_text)
             self.assertIn("Active projects: **1**", today_text)
@@ -127,6 +132,8 @@ class ScanOrchestrationTests(unittest.TestCase):
             self.assertIn("Installed: **2**", setup_text)
             self.assertIn("today-package", setup_text)
             self.assertIn("old-package", setup_text)
+            self.assertIn("# 🧬 System Provenance", provenance_text)
+            self.assertIn("Setup History", provenance_text)
             self.assertIn(
                 "[[Generated/Daily/Today|Today]]",
                 project_detail.read_text(encoding="utf-8"),
