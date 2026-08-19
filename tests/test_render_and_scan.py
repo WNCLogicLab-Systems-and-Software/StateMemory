@@ -100,11 +100,11 @@ class ScanOrchestrationTests(unittest.TestCase):
             setup_text = setup_history.read_text(encoding="utf-8")
 
             self.assertIn(
-                "[[Generated/Projects/Details/plain-project|plain-project]]",
+                "[[Generated/Projects/Details/plain-project\\|plain-project]]",
                 dashboard_text,
             )
             self.assertIn(
-                "[[Generated/Systems/Runtimes/demo|demo]]",
+                "[[Generated/Systems/Runtimes/demo\\|demo]]",
                 workstation_text,
             )
             self.assertIn("Tuesday, August 18, 2026", today_text)
