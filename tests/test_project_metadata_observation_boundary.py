@@ -25,6 +25,11 @@ class ProjectMetadataObservationBoundaryTests(unittest.TestCase):
                     "demo": {"category": "Tools", "status": "active"}
                 },
             )
+            tools_category = (
+                generated_root / "Projects" / "Categories" / "Tools.md"
+            )
+            self.assertTrue(tools_category.exists())
+
             second = run_scan(
                 database_path=database_path,
                 projects_root=projects_root,
@@ -44,6 +49,7 @@ class ProjectMetadataObservationBoundaryTests(unittest.TestCase):
             self.assertIn("## Business", text)
             self.assertIn("paused", text)
             self.assertNotIn("## Tools", text)
+            self.assertFalse(tools_category.exists())
 
 
 if __name__ == "__main__":
