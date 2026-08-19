@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from statememory.obsidian import wikilink
 from statememory.project_metadata import metadata_for_project
 
 
@@ -112,7 +113,7 @@ def _dashboard_markdown(
             [
                 f"## {category}",
                 "",
-                f"[[{_category_link_target(category)}|Open {category} →]]",
+                wikilink(_category_link_target(category), f"Open {category} →"),
                 "",
                 "| Project | Status | Type | Branch | Commit | Worktree |",
                 "|---|---|---|---|---|---|",
@@ -172,8 +173,8 @@ def _project_detail_markdown(
         f"# 🛠 {name}",
         "",
         "[[Generated/Projects/Dashboard|← Projects]] · "
-        f"[[{_category_link_target(category)}|{category}]] · "
-        "[[Generated/Daily/Today|Today]]",
+        + wikilink(_category_link_target(category), category)
+        + " · [[Generated/Daily/Today|Today]]",
         "",
         "> [!summary] Project",
         f"> Category: **{category}**",
@@ -224,7 +225,7 @@ def _project_table_row(project: dict[str, object], status: str) -> str:
         commit = commit[:10]
     worktree = "dirty" if git.get("dirty") else "clean"
     name = str(project["name"])
-    link = f"[[Generated/Projects/Details/{name}\\|{name}]]"
+    link = wikilink(f"Generated/Projects/Details/{name}", name, table=True)
     return (
         f"| {link} | {status} | {_types(project)} | {branch} | "
         f"{commit} | {worktree} |"
