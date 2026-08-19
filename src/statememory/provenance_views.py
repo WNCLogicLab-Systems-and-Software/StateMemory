@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from statememory.generated_cleanup import prune_generated_detail_views
 from statememory.obsidian import wikilink
 from statememory.runtime_identity import runtime_detail_filename
 
@@ -133,6 +134,11 @@ def render_system_provenance(
         ]
     )
     _atomic_write(path, "\n".join(lines) + "\n")
+    prune_generated_detail_views(
+        root,
+        projects=projects,
+        runtimes=runtimes,
+    )
     return (path,)
 
 
