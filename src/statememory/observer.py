@@ -24,8 +24,9 @@ def record_observation(
     first_event_type: str,
     changed_event_type: str,
     source: str = "statememory-scan",
+    ignored_fields: tuple[str, ...] = (),
 ) -> ObservationResult:
-    """Record an observed event only when state is new or meaningfully changed."""
+    """Record an event only when non-volatile observed state meaningfully changes."""
     previous = get_observed_state(
         database_path,
         state_type=state_type,
@@ -34,8 +35,20 @@ def record_observation(
     if previous == state:
         return ObservationResult(changed=False, event_id=None)
 
+    if previous is not None and _comparable(previous, ignored_fields) == _comparable(
+        state, ignored_fields
+    ):
+        put_observed_state(
+            database_path,
+            state_type=state_type,
+            subject=subject,
+            observed_at=observed_at,
+            state=state,
+        )
+        return ObservationResult(changed=False, event_id=None)
+
     event_type = first_event_type if previous is None else changed_event_type
-    changed_fields = _changed_fields(previous, state)
+    changed_fields = _changed_fields(previous, state, ignored_fields=ignored_fields)
     event_id = record_event(
         database_path,
         occurred_at=observed_at,
@@ -60,11 +73,23 @@ def record_observation(
     return ObservationResult(changed=True, event_id=event_id)
 
 
+def _comparable(state: dict[str, Any], ignored_fields: tuple[str, ...]) -> dict[str, Any]:
+    ignored = set(ignored_fields)
+    return {key: value for key, value in state.items() if key not in ignored}
+
+
 def _changed_fields(
     before: dict[str, Any] | None,
     after: dict[str, Any],
+    *,
+    ignored_fields: tuple[str, ...] = (),
 ) -> list[str]:
+    ignored = set(ignored_fields)
     if before is None:
-        return sorted(after)
+        return sorted(key for key in after if key not in ignored)
     keys = set(before) | set(after)
-    return sorted(key for key in keys if before.get(key) != after.get(key))
+    return sorted(
+        key
+        for key in keys
+        if key not in ignored and before.get(key) != after.get(key)
+    )
