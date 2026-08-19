@@ -337,21 +337,31 @@ def get_event_by_id(database_path: Path, event_id: int) -> EventRecord:
         connection.close()
     if row is None:
         raise KeyError(f"StateMemory event {event_id} does not exist")
-    return EventRecord(
-        id=int(row[0]),
-        occurred_at=str(row[1]),
-        recorded_at=str(row[2]),
-        event_type=str(row[3]),
-        category=str(row[4]),
-        subject=str(row[5]),
-        source=str(row[6]),
-        observation_type=str(row[7]),
-        confidence=str(row[8]),
-        before_state=_decode_json(row[9]),
-        after_state=_decode_json(row[10]),
-        details=_decode_json(row[11]),
-        source_event_id=None if row[12] is None else str(row[12]),
-    )
+    return _event_record_from_row(row)
+
+
+def get_event_by_source_event_id(
+    database_path: Path,
+    *,
+    source: str,
+    source_event_id: str,
+) -> EventRecord | None:
+    """Return an imported event by its validated upstream identity."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        row = connection.execute(
+            """
+            SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                   source, observation_type, confidence, before_state, after_state,
+                   details, source_event_id
+            FROM events
+            WHERE source = ? AND source_event_id = ?
+            """,
+            (source, source_event_id),
+        ).fetchone()
+    finally:
+        connection.close()
+    return None if row is None else _event_record_from_row(row)
 
 
 def event_id_for_key(database_path: Path, event_key: str) -> int | None:
@@ -567,6 +577,24 @@ def prune_runtime_alias_states(
         return len(stale_subjects)
     finally:
         connection.close()
+
+
+def _event_record_from_row(row: tuple[Any, ...]) -> EventRecord:
+    return EventRecord(
+        id=int(row[0]),
+        occurred_at=str(row[1]),
+        recorded_at=str(row[2]),
+        event_type=str(row[3]),
+        category=str(row[4]),
+        subject=str(row[5]),
+        source=str(row[6]),
+        observation_type=str(row[7]),
+        confidence=str(row[8]),
+        before_state=_decode_json(row[9]),
+        after_state=_decode_json(row[10]),
+        details=_decode_json(row[11]),
+        source_event_id=None if row[12] is None else str(row[12]),
+    )
 
 
 def _encode_json(value: dict[str, Any] | None) -> str | None:
