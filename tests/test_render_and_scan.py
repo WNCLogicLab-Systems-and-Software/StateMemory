@@ -72,33 +72,69 @@ class ScanOrchestrationTests(unittest.TestCase):
             )
 
             dashboard = generated_root / "Projects" / "Dashboard.md"
+            project_detail = generated_root / "Projects" / "Details" / "plain-project.md"
             workstation = generated_root / "Systems" / "Kubuntu Workstation.md"
+            runtime_detail = generated_root / "Systems" / "Runtimes" / "demo.md"
+            setup_history = generated_root / "Systems" / "Setup History.md"
             today = generated_root / "Daily" / "Today.md"
             dated = generated_root / "Daily" / "2026-08-18.md"
+
             self.assertEqual(first.changes, 2)
             self.assertEqual(second.changes, 0)
-            self.assertEqual(first.generated_files, 4)
-            self.assertEqual(second.generated_files, 4)
-            self.assertTrue(dashboard.exists())
-            self.assertTrue(workstation.exists())
-            self.assertTrue(today.exists())
-            self.assertTrue(dated.exists())
-            self.assertIn("plain-project", dashboard.read_text(encoding="utf-8"))
-            self.assertIn("Demo 9.0", workstation.read_text(encoding="utf-8"))
+            self.assertEqual(first.generated_files, 7)
+            self.assertEqual(second.generated_files, 7)
+            for path in (
+                dashboard,
+                project_detail,
+                workstation,
+                runtime_detail,
+                setup_history,
+                today,
+                dated,
+            ):
+                self.assertTrue(path.exists())
 
+            dashboard_text = dashboard.read_text(encoding="utf-8")
+            workstation_text = workstation.read_text(encoding="utf-8")
             today_text = today.read_text(encoding="utf-8")
+            setup_text = setup_history.read_text(encoding="utf-8")
+
+            self.assertIn(
+                "[[Generated/Projects/Details/plain-project|plain-project]]",
+                dashboard_text,
+            )
+            self.assertIn(
+                "[[Generated/Systems/Runtimes/demo|demo]]",
+                workstation_text,
+            )
             self.assertIn("Tuesday, August 18, 2026", today_text)
-            self.assertIn("Projects visible: **1**", today_text)
-            self.assertIn("Development runtimes: **1**", today_text)
-            self.assertIn("Meaningful events today: **3**", today_text)
-            self.assertIn("Directly observed: **2**", today_text)
-            self.assertIn("Reconstructed: **1**", today_text)
-            self.assertIn("Software installed: **1**", today_text)
-            self.assertIn("plain-project", today_text)
+            self.assertIn("Live changes observed: **2**", today_text)
+            self.assertIn("Active projects: **1**", today_text)
+            self.assertIn(
+                "[[Generated/Projects/Details/plain-project|plain-project]]",
+                today_text,
+            )
             self.assertIn("Demo 9.0", today_text)
-            self.assertIn("today-package", today_text)
+            self.assertIn(
+                "[[Generated/Systems/Setup History|Open full setup history →]]",
+                today_text,
+            )
             self.assertNotIn("old-package", today_text)
+            self.assertNotIn("today-package", today_text)
             self.assertEqual(dated.read_text(encoding="utf-8"), today_text)
+
+            self.assertIn("Reconstructed events: **2**", setup_text)
+            self.assertIn("Installed: **2**", setup_text)
+            self.assertIn("today-package", setup_text)
+            self.assertIn("old-package", setup_text)
+            self.assertIn(
+                "[[Generated/Daily/Today|Today]]",
+                project_detail.read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "[[Generated/Systems/Kubuntu Workstation|Workstation]]",
+                runtime_detail.read_text(encoding="utf-8"),
+            )
             self.assertFalse(
                 (root / "Knowledge" / "LogicLab" / "Home.md").exists()
             )
