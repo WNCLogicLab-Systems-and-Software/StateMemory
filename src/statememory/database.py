@@ -250,6 +250,39 @@ def put_observed_state(
         connection.close()
 
 
+def prune_runtime_alias_states(
+    database_path: Path,
+    *,
+    canonical_subjects: dict[tuple[str, str], str],
+) -> int:
+    """Delete only stale runtime current-state aliases for known real executables."""
+    connection = sqlite3.connect(Path(database_path))
+    try:
+        rows = connection.execute(
+            """
+            SELECT subject, state_json
+            FROM observed_states
+            WHERE state_type = 'runtime'
+            """
+        ).fetchall()
+        stale_subjects: list[str] = []
+        for subject, state_json in rows:
+            state = json.loads(state_json)
+            key = (str(state.get("name", "")), str(state.get("real_path", "")))
+            canonical_subject = canonical_subjects.get(key)
+            if canonical_subject is not None and subject != canonical_subject:
+                stale_subjects.append(str(subject))
+
+        connection.executemany(
+            "DELETE FROM observed_states WHERE state_type = 'runtime' AND subject = ?",
+            [(subject,) for subject in stale_subjects],
+        )
+        connection.commit()
+        return len(stale_subjects)
+    finally:
+        connection.close()
+
+
 def _encode_json(value: dict[str, Any] | None) -> str | None:
     if value is None:
         return None
