@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
@@ -78,10 +79,10 @@ def _fingerprint_project_environment(
     for relative_path in _DESCRIPTOR_PATHS:
         path = project_path / relative_path
         try:
-            exists = path.is_file()
-        except OSError:
-            raise
-        if not exists:
+            metadata = path.stat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(metadata.st_mode):
             continue
 
         descriptor = _fingerprint(path, relative_path)
@@ -156,7 +157,8 @@ def _requirements(path: Path, relative_path: str, size: int) -> dict[str, str]:
 def _bounded_requirement(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    first_line = value.splitlines()[0].strip() if value.splitlines() else ""
+    lines = value.splitlines()
+    first_line = lines[0].strip() if lines else ""
     if not first_line:
         return None
     printable = "".join(character for character in first_line if character.isprintable())
