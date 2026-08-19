@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,26 +19,46 @@ _MANIFESTS = (
 )
 
 
-def scan_projects(projects_root: Path) -> list[dict[str, object]]:
-    """Observe one level of project directories without reading source contents."""
-    root = Path(projects_root).expanduser()
-    if not root.exists():
-        return []
+@dataclass(frozen=True)
+class ProjectScanResult:
+    """Project observations plus whether absence is authoritative."""
 
-    projects: list[dict[str, object]] = []
-    for path in sorted(
-        (item for item in root.iterdir() if item.is_dir()),
-        key=lambda p: p.name.lower(),
-    ):
-        projects.append(
-            {
-                "name": path.name,
-                "path": str(path),
-                "types": _detect_types(path),
-                "git": _git_state(path),
-            }
+    complete: bool
+    projects: tuple[dict[str, object], ...]
+    status: str | None = None
+
+
+def collect_projects(projects_root: Path) -> ProjectScanResult:
+    """Observe one project-directory level and report root coverage."""
+    root = Path(projects_root).expanduser()
+    if not root.exists() or not root.is_dir():
+        return ProjectScanResult(False, (), "root-unavailable")
+    if not os.access(root, os.R_OK | os.X_OK):
+        return ProjectScanResult(False, (), "root-unavailable")
+
+    try:
+        paths = sorted(
+            (item for item in root.iterdir() if item.is_dir()),
+            key=lambda path: path.name.casefold(),
         )
-    return projects
+    except OSError:
+        return ProjectScanResult(False, (), "root-unavailable")
+
+    projects = tuple(
+        {
+            "name": path.name,
+            "path": str(path),
+            "types": _detect_types(path),
+            "git": _git_state(path),
+        }
+        for path in paths
+    )
+    return ProjectScanResult(True, projects)
+
+
+def scan_projects(projects_root: Path) -> list[dict[str, object]]:
+    """Compatibility wrapper returning only currently visible projects."""
+    return list(collect_projects(projects_root).projects)
 
 
 def _detect_types(path: Path) -> list[str]:
