@@ -224,7 +224,7 @@ def _project_table_row(project: dict[str, object], status: str) -> str:
         commit = commit[:10]
     worktree = "dirty" if git.get("dirty") else "clean"
     name = str(project["name"])
-    link = f"[[Generated/Projects/Details/{name}|{name}]]"
+    link = f"[[Generated/Projects/Details/{name}\\|{name}]]"
     return (
         f"| {link} | {status} | {_types(project)} | {branch} | "
         f"{commit} | {worktree} |"
