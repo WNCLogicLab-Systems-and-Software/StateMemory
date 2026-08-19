@@ -26,6 +26,7 @@ from statememory.project_environment_scan import collect_project_python_environm
 from statememory.project_metadata_views import render_project_metadata_views
 from statememory.project_scan import collect_projects
 from statememory.provenance import CollectorResult, ProvenanceConfig
+from statememory.provenance_views import render_system_provenance
 from statememory.renderers import render_generated_views
 from statememory.runtime_identity import reconcile_runtime_evidence, runtime_subject
 from statememory.runtime_scan import DEFAULT_RUNTIME_SPECS, RuntimeSpec, scan_runtimes
@@ -38,6 +39,18 @@ _SETUP_EVENT_TYPES = (
     "software_upgraded",
     "software_removed",
     "software_purged",
+)
+
+_PROVENANCE_EVENT_TYPES = (
+    "runtime_discovered",
+    "runtime_state_changed",
+    "runtime_removed",
+    "project_discovered",
+    "project_state_changed",
+    "project_removed",
+    "project_environment_discovered",
+    "project_environment_changed",
+    "project_environment_removed",
 )
 
 
@@ -168,10 +181,8 @@ def run_scan(
         )
         changes += int(result.changed)
 
-    runtime_subjects: set[str] = set()
     for runtime in runtimes:
         subject = runtime_subject(runtime)
-        runtime_subjects.add(subject)
         _migrate_legacy_runtime_current_state(
             database_path,
             runtime=runtime,
@@ -299,6 +310,11 @@ def run_scan(
         event_types=_SETUP_EVENT_TYPES,
         limit=20,
     )
+    recent_provenance_events = list_events_by_types(
+        database_path,
+        event_types=_PROVENANCE_EVENT_TYPES,
+        limit=30,
+    )
     generated_paths = set(
         render_generated_views(
             Path(generated_root),
@@ -308,6 +324,7 @@ def run_scan(
             daily_events=daily_events,
             history_summary=history_summary,
             recent_setup_events=recent_setup_events,
+            project_environment_states=descriptor_states,
         )
     )
 
@@ -319,8 +336,22 @@ def run_scan(
                 projects=projects,
                 metadata=project_metadata,
                 daily_events=daily_events,
+                runtimes=runtimes,
+                project_environment_states=descriptor_states,
             )
         )
+
+    generated_paths.update(
+        render_system_provenance(
+            Path(generated_root),
+            observed_at=observed_at,
+            runtimes=runtimes,
+            projects=projects,
+            project_environment_states=descriptor_states,
+            coverage=coverage,
+            recent_events=recent_provenance_events,
+        )
+    )
 
     return ScanResult(
         projects=len(projects),
