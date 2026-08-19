@@ -61,3 +61,29 @@ PYTHONPATH=src python3 -m statememory.cli scan
 ```
 
 A real scan updates StateMemory's current observed state and regenerates only the approved Obsidian files under `Generated/Projects/` and `Generated/Systems/`.
+
+## User-level automatic scans
+
+The repository contains the approved user-level systemd service and timer under `systemd/user/`. The installer writes only those two files to `~/.config/systemd/user/`; it does not call `systemctl`, use `sudo`, or enable anything automatically.
+
+Preview installation destinations without writing:
+
+```bash
+PYTHONPATH=src python3 -m statememory.systemd_install --dry-run
+```
+
+Install the two user unit files:
+
+```bash
+PYTHONPATH=src python3 -m statememory.systemd_install
+```
+
+After inspecting the installed files, activate login and 15-minute scans explicitly:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable logiclab-statememory-scan.service
+systemctl --user enable --now logiclab-statememory-scan.timer
+```
+
+The oneshot service runs the same observation-only `statememory.cli scan` command used manually. The enabled service runs when the user session starts, while the timer starts one minute after activation and then runs again 15 minutes after each completed scan.
