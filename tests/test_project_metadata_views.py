@@ -58,10 +58,19 @@ class ProjectMetadataViewTests(unittest.TestCase):
             self.assertTrue(dashboard.exists())
             self.assertTrue(core.exists())
             self.assertTrue(business.exists())
-            self.assertIn("## Core / Systems", dashboard.read_text(encoding="utf-8"))
-            self.assertIn("## Business", dashboard.read_text(encoding="utf-8"))
-            self.assertIn("active", dashboard.read_text(encoding="utf-8"))
-            self.assertIn("maintenance", dashboard.read_text(encoding="utf-8"))
+            dashboard_text = dashboard.read_text(encoding="utf-8")
+            self.assertIn("## Core / Systems", dashboard_text)
+            self.assertIn("## Business", dashboard_text)
+            self.assertIn("active", dashboard_text)
+            self.assertIn("maintenance", dashboard_text)
+            self.assertIn(
+                "[[Generated/Projects/Details/WorkbenchOS\\|WorkbenchOS]]",
+                dashboard_text,
+            )
+            self.assertNotIn(
+                "[[Generated/Projects/Details/WorkbenchOS|WorkbenchOS]]",
+                dashboard_text,
+            )
             self.assertIn("Category: **Core / Systems**", workbench.read_text(encoding="utf-8"))
             self.assertIn("Status: **active**", workbench.read_text(encoding="utf-8"))
             self.assertIn("WorkbenchOS", core.read_text(encoding="utf-8"))
