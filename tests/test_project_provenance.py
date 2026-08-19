@@ -3,8 +3,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from statememory.project_descriptors import fingerprint_project_environment
+from statememory.project_descriptors import (
+    collect_project_descriptors,
+    fingerprint_project_environment,
+)
 from statememory.project_environment_scan import collect_project_python_environments
 from statememory.project_scan import collect_projects, scan_projects
 
@@ -138,6 +142,41 @@ class ProjectProvenanceTests(unittest.TestCase):
         self.assertNotIn("must-not-persist", stored)
         self.assertNotIn("do-not-store", stored)
         self.assertNotIn("lockfile-content", stored)
+
+    def test_descriptor_collector_marks_read_failure_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            project = Path(temporary_directory) / "demo"
+            project.mkdir()
+            (project / "package.json").write_text("{}", encoding="utf-8")
+
+            with patch(
+                "statememory.project_descriptors._fingerprint",
+                side_effect=OSError("secret filesystem diagnostic"),
+            ):
+                result = collect_project_descriptors([_project(project)])
+
+        self.assertFalse(result.complete)
+        self.assertEqual(result.states, ())
+        self.assertEqual(result.status, "descriptor-read-failed")
+        self.assertNotIn("secret filesystem diagnostic", repr(result))
+
+    def test_requirement_values_are_bounded_and_single_line(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            project = Path(temporary_directory) / "demo"
+            project.mkdir()
+            oversized = ">=" + ("9" * 600) + "\nignore-this-line"
+            (project / "package.json").write_text(
+                json.dumps({"engines": {"node": oversized}}),
+                encoding="utf-8",
+            )
+
+            state = fingerprint_project_environment(_project(project))
+
+        self.assertIsNotNone(state)
+        value = state["descriptors"][0]["requirements"]["node"]
+        self.assertLessEqual(len(value), 240)
+        self.assertNotIn("\n", value)
+        self.assertNotIn("ignore-this-line", value)
 
 
 if __name__ == "__main__":
