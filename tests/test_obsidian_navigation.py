@@ -92,7 +92,11 @@ class ObsidianNavigationTests(unittest.TestCase):
             )
             self.assertIn("Live changes observed: **2**", today_text)
             self.assertIn(
-                "[[Generated/Projects/Details/demo-project|demo-project]]",
+                "[[Generated/Projects/Details/demo-project|demo-project details]]",
+                today_text,
+            )
+            self.assertIn(
+                "[[Generated/Systems/Runtimes/python3|python3 runtime details]]",
                 today_text,
             )
             self.assertIn(
