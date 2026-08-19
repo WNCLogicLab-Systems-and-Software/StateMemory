@@ -1,9 +1,11 @@
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from statememory.config import load_provenance_config
 from statememory.provenance import CollectorResult, provenance_config_from_mapping
 
 
@@ -87,6 +89,30 @@ class ProvenanceConfigTests(unittest.TestCase):
         self.assertEqual(result.collector_id, "path")
         with self.assertRaises(AttributeError):
             result.complete = False
+
+    def test_main_config_loader_returns_provenance_config(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "projects_root": "~/Projects",
+                        "provenance": {
+                            "runtime_managers": {
+                                "nvm": {"enabled": False}
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            provenance = load_provenance_config(path)
+
+        self.assertFalse(provenance.nvm_enabled)
+        self.assertTrue(provenance.uv_enabled)
+        self.assertTrue(provenance.rustup_enabled)
 
 
 if __name__ == "__main__":
