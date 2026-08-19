@@ -72,3 +72,49 @@ def test_approved_watch_paths_are_bounded_and_skip_source_tree(tmp_path):
     assert project / "src" not in watched
     assert config.generated_root not in watched
     assert config.export_root not in watched
+
+
+def test_resident_observer_publishes_durable_event_after_targeted_refresh(tmp_path, monkeypatch):
+    import statememory.resident_observer as resident
+    from statememory.database import initialize_database, record_event
+
+    config = make_config(tmp_path)
+    initialize_database(config.database_path)
+    event_id = record_event(
+        config.database_path,
+        occurred_at="2026-08-19T19:00:01Z",
+        recorded_at="2026-08-19T19:00:01Z",
+        event_type="project_discovered",
+        category="project",
+        subject="WorkbenchOS",
+        source="statememory-live",
+        observation_type="observed",
+        confidence="direct",
+        after_state={
+            "name": "WorkbenchOS",
+            "path": str(config.projects_root / "WorkbenchOS"),
+            "types": ["rust"],
+            "git": {
+                "is_repo": True,
+                "branch": "main",
+                "head": "a" * 40,
+                "last_commit_at": "2026-08-19T19:00:01Z",
+                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "dirty": False,
+            },
+        },
+    )
+    order = []
+
+    def targeted(*args, **kwargs):
+        order.append("targeted-and-snapshot-complete")
+        return [event_id]
+
+    monkeypatch.setattr(resident, "run_targeted_observation", targeted)
+    observer = resident.ResidentObserver(
+        config,
+        event_publisher=lambda event: order.append(f"published:{event['event_id']}"),
+    )
+
+    assert observer._process_collector("projects", "2026-08-19T19:00:01Z") == [event_id]
+    assert order == ["targeted-and-snapshot-complete", f"published:sm-{event_id}"]
