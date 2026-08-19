@@ -60,7 +60,20 @@ Run one observation pass:
 PYTHONPATH=src python3 -m statememory.cli scan
 ```
 
-A real scan updates StateMemory's current observed state and regenerates only the approved Obsidian files under `Generated/Projects/` and `Generated/Systems/`.
+A real scan updates StateMemory's current observed state and regenerates only approved files under `Generated/`:
+
+- `Generated/Projects/Dashboard.md`
+- `Generated/Systems/Kubuntu Workstation.md`
+- `Generated/Daily/Today.md`
+- `Generated/Daily/YYYY-MM-DD.md`
+
+The daily view is derived only from StateMemory's existing event database plus the current bounded project/runtime observations. It shows complete daily counts, current project/runtime context, up to 20 recent directly observed changes, and up to 12 reconstructed install/remove/purge highlights rather than dumping hundreds of package events into the dashboard.
+
+StateMemory does not rewrite `Home.md`. To surface the live daily view in Obsidian, add this embed wherever you want it:
+
+```markdown
+![[Generated/Daily/Today]]
+```
 
 ## User-level automatic scans
 
