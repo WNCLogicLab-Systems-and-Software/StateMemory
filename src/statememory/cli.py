@@ -17,6 +17,7 @@ from statememory.project_metadata import (
     DEFAULT_PROJECT_METADATA_PATH,
     load_project_metadata,
 )
+from statememory.provenance import provenance_config_from_mapping
 from statememory.scanner import run_scan
 
 
@@ -145,6 +146,7 @@ def _run_history(arguments: argparse.Namespace) -> int:
 
 def _run_scan(arguments: argparse.Namespace) -> int:
     config = load_config(arguments.config)
+    provenance_config = provenance_config_from_mapping(config)
     database_path = Path(arguments.database or DEFAULT_DATABASE_PATH).expanduser()
     projects_root = _configured_path(
         arguments.projects_root,
@@ -176,13 +178,17 @@ def _run_scan(arguments: argparse.Namespace) -> int:
         observed_at=observed_at,
         dry_run=arguments.dry_run,
         project_metadata=project_metadata,
+        provenance_config=provenance_config,
     )
     print(
         json.dumps(
             {
                 "changes": result.changes,
+                "coverage": result.coverage,
                 "dry_run": result.dry_run,
                 "generated_files": result.generated_files,
+                "project_descriptors": result.project_descriptors,
+                "project_environments": result.project_environments,
                 "projects": result.projects,
                 "runtimes": result.runtimes,
             },
