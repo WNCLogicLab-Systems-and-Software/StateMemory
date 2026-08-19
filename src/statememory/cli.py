@@ -11,6 +11,7 @@ import threading
 
 from statememory.apt_history import parse_apt_history
 from statememory.apt_logs import discover_apt_history_logs, read_apt_history_files
+from statememory.bear_views import render_bear_views_safely
 from statememory.config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_DATABASE_PATH,
@@ -199,13 +200,20 @@ def _run_scan(arguments: argparse.Namespace) -> int:
         project_metadata=project_metadata,
         provenance_config=provenance_config,
     )
+    bear_generated_paths = ()
+    if not arguments.dry_run:
+        bear_generated_paths = render_bear_views_safely(
+            generated_root,
+            database_path,
+            observed_at=observed_at,
+        )
     print(
         json.dumps(
             {
                 "changes": result.changes,
                 "coverage": result.coverage,
                 "dry_run": result.dry_run,
-                "generated_files": result.generated_files,
+                "generated_files": result.generated_files + len(bear_generated_paths),
                 "project_descriptors": result.project_descriptors,
                 "project_environments": result.project_environments,
                 "projects": result.projects,
