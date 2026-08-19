@@ -31,6 +31,10 @@ from statememory.renderers import render_generated_views
 from statememory.runtime_identity import reconcile_runtime_evidence, runtime_subject
 from statememory.runtime_scan import DEFAULT_RUNTIME_SPECS, RuntimeSpec, scan_runtimes
 from statememory.rustup_scan import collect_rustup_toolchains
+from statememory.snapshot_export import (
+    persist_periodic_scan_coverage,
+    publish_current_snapshot,
+)
 from statememory.uv_scan import collect_uv_pythons
 
 
@@ -361,6 +365,17 @@ def run_scan(
             coverage=coverage,
             recent_events=recent_provenance_events,
         )
+    )
+
+    persist_periodic_scan_coverage(
+        database_path,
+        coverage,
+        observed_at=observed_at,
+    )
+    publish_current_snapshot(
+        database_path,
+        database_path.parent / "export" / "current-v1.json",
+        generated_at=observed_at,
     )
 
     return ScanResult(
