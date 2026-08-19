@@ -11,7 +11,7 @@ The system must answer, from local evidence:
 - what manages it;
 - which project owns it, when applicable;
 - whether it is currently active on PATH or merely installed;
-- when it first appeared, changed, or disappeared;
+- when StateMemory first observed it, changed it, or observed it disappear;
 - which bounded project environment descriptors changed alongside it;
 - whether a scan had enough coverage to make a trustworthy removal determination.
 
@@ -25,6 +25,14 @@ Collectors may inspect bounded filesystem locations, known manifests, Git metada
 
 No collector may source shell startup files or execute an interactive/login shell to discover state.
 
+## Time and evidence semantics
+
+A live discovery timestamp means **first observed by StateMemory**, not necessarily the true installation time.
+
+StateMemory may claim an earlier occurrence time only when a separate reconstruction source supports it, such as existing APT history reconstruction. Filesystem mtimes are not treated as authoritative installation timestamps.
+
+This distinction must remain visible in the event model through the existing `observation_type`, `source`, and `confidence` fields.
+
 ## Relationship to existing StateMemory
 
 System Provenance extends the existing live-observation pipeline rather than creating a parallel inventory database.
@@ -34,6 +42,8 @@ Existing event history remains authoritative and must be preserved. The existing
 Schema version 2 is sufficient for v0.1 unless implementation proves a schema change is necessary. New structured attributes live in existing JSON state payloads. If implementation discovers that a schema change is required, it must stop and introduce an explicit migration rather than silently changing table semantics.
 
 The existing one-shot `statememory scan` command and user-level systemd timer remain the entry point. The systemd service must not be taught manager-specific PATH values; collectors must be capable of finding supported managed runtimes independently of an interactive shell.
+
+The existing reconstructed APT package history remains the package-provenance source. System Provenance links to and summarizes that evidence rather than duplicating a second APT inventory subsystem.
 
 ## Provenance collector architecture
 
@@ -56,7 +66,7 @@ This collector boundary is intentionally extensible so later adapters such as Ol
 
 ### 1. PATH runtime collector
 
-Retain the existing bounded PATH scan for known executable names:
+Retain the existing bounded PATH scan and extend its known executable set to cover the workstation tooling expected during the next setup phase:
 
 - Git
 - Python 3
@@ -64,11 +74,13 @@ Retain the existing bounded PATH scan for known executable names:
 - npm
 - rustc
 - Cargo
+- rustup
+- uv
 - GitHub CLI
 - Ollama
 - Godot
 
-It records the executable instance actually visible to the scan process and provides the baseline for `active_on_path` reconciliation.
+It records the executable instance actually visible to the scan process and provides the baseline for PATH-activation reconciliation.
 
 PATH observation is no longer the sole source of installed runtime truth.
 
@@ -143,8 +155,9 @@ A stable normalized runtime state contains at least:
 - `install_root`: installation/environment/toolchain root when known;
 - `executable_path`: executable used for observation;
 - `real_path`: resolved executable target when available;
-- `project`: owning project name when applicable;
-- `active_on_path`: boolean derived from reconciliation with PATH observations.
+- `project`: owning project name when applicable.
+
+PATH activation is derived scan context rather than installation identity. A current rendered/runtime view may show `active_on_path`, but that volatile flag **must not participate in the meaningful-change comparison used to create lifecycle events**. Switching shells, logging in again, or changing manager selection must not create fake installation-change history when the installed runtime itself is unchanged.
 
 Identity rules must avoid two opposite errors:
 
@@ -157,7 +170,7 @@ Existing historical runtime events are not rewritten. Current-state alias migrat
 
 ## Project environment provenance
 
-For each discovered project, StateMemory fingerprints only an allowlist of environment/dependency descriptors when present:
+For each discovered project, StateMemory fingerprints only an allowlist of environment/dependency descriptors when present.
 
 ### Node
 
@@ -244,6 +257,8 @@ For projects, the project-root scan must itself complete successfully before pro
 
 For project environments, both the project scan and project-environment collector must have sufficient coverage before absence can become a removal event.
 
+If an entire project disappears after a successful project scan, StateMemory may record the project, its project-environment state, and its project-owned runtime environments as removed. Each removal represents a distinct previously observed subject and must occur only once.
+
 ## Coverage and failure semantics
 
 A scan has per-collector coverage, not one global pass/fail flag.
@@ -270,14 +285,17 @@ The following may produce meaningful change events:
 - runtime installation disappears after authoritative successful coverage;
 - project appears, changes Git state, or disappears;
 - project descriptor fingerprint set changes;
-- project local environment appears, changes, or disappears.
+- project-local environment appears, changes, or disappears.
 
 The following do not, by themselves, produce events:
 
 - generated Markdown timestamps;
 - collector ordering;
 - equivalent executable aliases;
-- a managed runtime becoming visible/invisible on PATH when its installation is otherwise unchanged, unless `active_on_path` is intentionally part of its normalized state and the resulting activation change is considered useful. For v0.1, PATH activation changes are stored as current state but should be normalized to avoid repetitive shell/session noise in the systemd observer.
+- PATH activation/deactivation of an otherwise unchanged managed runtime;
+- shell/session selection changes that do not alter installed provenance.
+
+Volatile presentation fields such as `active_on_path` must be excluded from event-bearing equality/hashing even when displayed in current generated views.
 
 ## Privacy and security boundary
 
@@ -340,6 +358,7 @@ Add one StateMemory-owned page:
 It summarizes:
 
 - collector coverage;
+- links to existing reconstructed package Setup History;
 - system PATH-visible runtimes;
 - all discovered nvm Node installations;
 - all discovered uv-managed Python installations;
@@ -350,6 +369,8 @@ It summarizes:
 - links to runtime and project detail pages.
 
 Existing `Generated/Systems/Kubuntu Workstation.md` should link to System Provenance rather than becoming a giant inventory dump.
+
+Existing `Generated/Systems/Setup History.md` remains the human-readable APT reconstruction view and should link back to System Provenance.
 
 Existing runtime detail pages must be able to represent multiple installation instances of one logical runtime. Existing project detail pages gain a bounded Environment/Provenance section showing descriptor fingerprints/requirements and project-owned environments.
 
@@ -369,13 +390,14 @@ System Provenance v0.1 is designed to make future diagnosis possible without pre
 
 A human or future read-only BEAR client should be able to determine facts such as:
 
-- which Node versions existed and which manager installed them;
+- which Node versions StateMemory observed and which manager owned them;
 - which Python interpreter a project-local environment was based around;
 - whether a Rust toolchain existed independently of the rustup proxy;
 - when an environment descriptor or lockfile changed;
 - which Git commit was current around that change;
 - whether a runtime later disappeared;
-- whether apparent absence was trustworthy or caused by incomplete collector coverage.
+- whether apparent absence was trustworthy or caused by incomplete collector coverage;
+- which package-install evidence came from reconstructed APT history versus direct live observation.
 
 It does not promise byte-for-byte workstation restoration. It establishes the provenance ledger needed for later reconstruction tooling.
 
@@ -405,7 +427,7 @@ Implementation follows TDD.
 
 Tests must cover at least:
 
-1. PATH runtime behavior remains compatible.
+1. PATH runtime behavior remains compatible and includes `uv`/`rustup` when present.
 2. nvm discovers multiple installed Node versions while none is on PATH.
 3. uv discovers multiple managed Python interpreters while uv is not on PATH.
 4. rustup distinguishes proxy executables from installed toolchains.
@@ -413,14 +435,16 @@ Tests must cover at least:
 6. duplicate PATH/manager evidence reconciles to one installation state.
 7. project descriptor digests are deterministic and contents are not stored.
 8. unchanged scans create no events.
-9. successful disappearance creates exactly one removal event and removes current state.
-10. incomplete collector coverage never creates false removal events.
-11. unavailable `projects_root` never removes every project.
-12. metadata/current-state migration does not rewrite historical events.
-13. dry-run performs no writes.
-14. generated System Provenance view shows collector coverage and multiple runtime instances.
-15. project detail views link project-owned environments/provenance.
-16. existing production schema version 2 data remains readable and migrates safely if any implementation migration becomes necessary.
+9. PATH activation changes alone create no runtime lifecycle event.
+10. successful disappearance creates exactly one removal event and removes current state.
+11. incomplete collector coverage never creates false removal events.
+12. unavailable `projects_root` never removes every project.
+13. metadata/current-state migration does not rewrite historical events.
+14. dry-run performs no writes.
+15. generated System Provenance view shows collector coverage and multiple runtime instances.
+16. project detail views link project-owned environments/provenance.
+17. existing production schema version 2 data remains readable and migrates safely if any implementation migration becomes necessary.
+18. direct discoveries are labeled as observed rather than claiming an unsupported historical install time.
 
 ## Acceptance criteria
 
@@ -432,13 +456,14 @@ System Provenance v0.1 is complete when:
 - project environment descriptors are fingerprinted without storing arbitrary contents;
 - meaningful runtime/project/environment removals are durably logged;
 - collector failure cannot manufacture removal history;
+- PATH/session volatility does not manufacture installation-change history;
 - unchanged scans remain quiet;
-- Obsidian exposes a useful System Provenance page linked to projects and runtimes;
+- Obsidian exposes a useful System Provenance page linked to projects, runtimes, and Setup History;
 - all tests pass on the real Kubuntu checkout before any Node/nvm installation begins.
 
 ## Primary implementation references
 
-The implementation should verify manager defaults against primary documentation at implementation time rather than relying on shell-profile assumptions:
+The implementation must verify manager defaults against primary documentation at implementation time rather than relying on shell-profile assumptions:
 
 - nvm README: `NVM_DIR`, per-user/per-shell behavior, and standard installation layout.
 - uv official CLI/storage documentation: `UV_PYTHON_INSTALL_DIR`, `XDG_DATA_HOME`, and the default managed Python directory.
