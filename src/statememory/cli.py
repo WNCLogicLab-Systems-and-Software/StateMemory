@@ -6,10 +6,17 @@ import argparse
 import json
 from datetime import datetime
 from pathlib import Path
+import signal
+import threading
 
 from statememory.apt_history import parse_apt_history
 from statememory.apt_logs import discover_apt_history_logs, read_apt_history_files
-from statememory.config import DEFAULT_CONFIG_PATH, DEFAULT_DATABASE_PATH, load_config
+from statememory.config import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_DATABASE_PATH,
+    load_config,
+    observer_config_from_mapping,
+)
 from statememory.database import initialize_database
 from statememory.history import summarize_history
 from statememory.importer import import_event_candidates
@@ -18,6 +25,7 @@ from statememory.project_metadata import (
     load_project_metadata,
 )
 from statememory.provenance import provenance_config_from_mapping
+from statememory.resident_service import run_resident_service
 from statememory.scanner import run_scan
 
 
@@ -31,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_history(arguments)
     if arguments.command == "scan":
         return _run_scan(arguments)
+    if arguments.command == "observe":
+        return _run_observe(arguments)
 
     parser.error(f"unsupported command: {arguments.command}")
     return 2
@@ -68,6 +78,15 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--project-metadata", type=Path)
     scan.add_argument("--observed-at")
     scan.add_argument("--dry-run", action="store_true")
+
+    observe = subparsers.add_parser(
+        "observe",
+        help="run the local-only resident StateMemory observer",
+    )
+    observe.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    observe.add_argument("--database", type=Path)
+    observe.add_argument("--projects-root", type=Path)
+    observe.add_argument("--generated-root", type=Path)
 
     return parser
 
@@ -195,6 +214,40 @@ def _run_scan(arguments: argparse.Namespace) -> int:
             sort_keys=True,
         )
     )
+    return 0
+
+
+def _run_observe(arguments: argparse.Namespace) -> int:
+    config = load_config(arguments.config)
+    observer_config = observer_config_from_mapping(
+        config,
+        database_path=arguments.database,
+        projects_root=arguments.projects_root,
+        generated_root=arguments.generated_root,
+    )
+    stop_event = threading.Event()
+    previous_sigterm = None
+
+    def request_stop(_signum, _frame) -> None:
+        stop_event.set()
+
+    try:
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, request_stop)
+    except ValueError:
+        # Tests or embedded callers may invoke the CLI outside the main thread.
+        previous_sigterm = None
+
+    try:
+        run_resident_service(observer_config, stop_event=stop_event)
+    except KeyboardInterrupt:
+        stop_event.set()
+    finally:
+        if previous_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_sigterm)
+            except ValueError:
+                pass
     return 0
 
 
