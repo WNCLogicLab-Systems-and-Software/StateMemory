@@ -13,8 +13,10 @@ def prune_generated_detail_views(
     *,
     projects: list[dict[str, object]],
     runtimes: list[dict[str, object]],
+    prune_projects: bool = True,
+    prune_runtimes: bool = True,
 ) -> tuple[Path, ...]:
-    """Remove stale project/runtime detail Markdown beneath Generated only."""
+    """Remove stale generated details only for authoritative namespaces."""
     root = Path(generated_root).expanduser()
     duplicate_names = Counter(
         str(runtime.get("name") or runtime.get("kind") or "runtime")
@@ -28,14 +30,27 @@ def prune_generated_detail_views(
         root
         / "Systems"
         / "Runtimes"
-        / f"{runtime_detail_filename(runtime, duplicate_name_count=duplicate_names[str(runtime.get('name') or runtime.get('kind') or 'runtime')])}.md"
+        / (
+            runtime_detail_filename(
+                runtime,
+                duplicate_name_count=duplicate_names[
+                    str(runtime.get("name") or runtime.get("kind") or "runtime")
+                ],
+            )
+            + ".md"
+        )
         for runtime in runtimes
     }
 
-    removed = [
-        *_prune_markdown(root / "Projects" / "Details", expected_projects),
-        *_prune_markdown(root / "Systems" / "Runtimes", expected_runtimes),
-    ]
+    removed: list[Path] = []
+    if prune_projects:
+        removed.extend(
+            _prune_markdown(root / "Projects" / "Details", expected_projects)
+        )
+    if prune_runtimes:
+        removed.extend(
+            _prune_markdown(root / "Systems" / "Runtimes", expected_runtimes)
+        )
     return tuple(removed)
 
 
