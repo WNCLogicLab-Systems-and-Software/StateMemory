@@ -338,7 +338,7 @@ def run_scan(
         )
     )
 
-    if project_metadata is not None:
+    if project_metadata is not None and project_result.complete:
         generated_paths.update(
             render_project_metadata_views(
                 Path(generated_root),
