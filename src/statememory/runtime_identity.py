@@ -16,7 +16,16 @@ def runtime_identity_key(state: dict[str, object]) -> tuple[str, str, str, str]:
     project = str(state.get("project") or "")
     real_path = str(state.get("real_path") or state.get("executable_path") or "")
     install_root = str(state.get("install_root") or "")
-    anchor = real_path if manager == "system" else (install_root or real_path)
+
+    # System/fallback PATH evidence represents the resolved executable itself,
+    # so equivalent wrappers remain one installation. Manager/project runtimes
+    # are installation-identical by their manager-owned root, keeping a venv
+    # distinct from the interpreter it ultimately resolves to.
+    anchor = (
+        real_path
+        if manager in {"system", "path", "snap"}
+        else (install_root or real_path)
+    )
     return kind, manager, anchor, project
 
 
@@ -69,6 +78,9 @@ def reconcile_runtime_evidence(
         if existing is None:
             reconciled[key] = state
             continue
+
+        # Keep manager-owned provenance as the authoritative installation record
+        # while carrying only the volatile activation fact from PATH evidence.
         existing["active_on_path"] = True
         if not existing.get("version") and state.get("version"):
             existing["version"] = state["version"]
