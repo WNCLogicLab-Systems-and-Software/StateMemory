@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from statememory.generated_cleanup import prune_generated_detail_views
 from statememory.renderers import render_generated_views
 
 
@@ -69,17 +70,25 @@ class GeneratedDetailCleanupTests(unittest.TestCase):
             self.assertTrue(old_project.exists())
             self.assertTrue(old_runtime.exists())
 
+            current_projects = [_project("new-project")]
+            current_runtimes = [_runtime(), _runtime(project="new-project")]
             render_generated_views(
                 root,
                 observed_at="2026-08-18T23:15:00-04:00",
-                projects=[_project("new-project")],
-                runtimes=[_runtime(), _runtime(project="new-project")],
+                projects=current_projects,
+                runtimes=current_runtimes,
                 daily_events=[],
+            )
+            removed = prune_generated_detail_views(
+                root,
+                projects=current_projects,
+                runtimes=current_runtimes,
             )
 
             runtime_notes = sorted((root / "Systems" / "Runtimes").glob("*.md"))
             project_notes = sorted((root / "Projects" / "Details").glob("*.md"))
 
+        self.assertEqual({path.name for path in removed}, {"old-project.md", "python3.md"})
         self.assertFalse(old_project.exists())
         self.assertFalse(old_runtime.exists())
         self.assertEqual([path.name for path in project_notes], ["new-project.md"])
