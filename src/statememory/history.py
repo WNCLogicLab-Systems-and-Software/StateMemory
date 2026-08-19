@@ -75,6 +75,35 @@ def list_events_for_date(
     return [_event_from_row(row) for row in rows]
 
 
+def list_events_by_types(
+    database_path: Path,
+    *,
+    event_types: tuple[str, ...],
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Return newest events whose event_type is in a bounded caller-supplied set."""
+    if not event_types or limit <= 0:
+        return []
+
+    placeholders = ", ".join("?" for _ in event_types)
+    connection = sqlite3.connect(Path(database_path))
+    connection.row_factory = sqlite3.Row
+    try:
+        rows = connection.execute(
+            f"""
+            SELECT {_EVENT_COLUMNS}
+            FROM events
+            WHERE event_type IN ({placeholders})
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT ?
+            """,
+            (*event_types, limit),
+        ).fetchall()
+    finally:
+        connection.close()
+    return [_event_from_row(row) for row in rows]
+
+
 def summarize_history(database_path: Path) -> dict[str, Any]:
     """Return aggregate history counts without exposing event payload contents."""
     connection = sqlite3.connect(Path(database_path))
