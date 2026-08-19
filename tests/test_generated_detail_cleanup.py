@@ -88,12 +88,17 @@ class GeneratedDetailCleanupTests(unittest.TestCase):
             runtime_notes = sorted((root / "Systems" / "Runtimes").glob("*.md"))
             project_notes = sorted((root / "Projects" / "Details").glob("*.md"))
 
-        self.assertEqual({path.name for path in removed}, {"old-project.md", "python3.md"})
-        self.assertFalse(old_project.exists())
-        self.assertFalse(old_runtime.exists())
-        self.assertEqual([path.name for path in project_notes], ["new-project.md"])
-        self.assertEqual(len(runtime_notes), 2)
-        self.assertTrue(all(path.name.startswith("python3 —") for path in runtime_notes))
+            self.assertEqual(
+                {path.name for path in removed},
+                {"old-project.md", "python3.md"},
+            )
+            self.assertFalse(old_project.exists())
+            self.assertFalse(old_runtime.exists())
+            self.assertEqual([path.name for path in project_notes], ["new-project.md"])
+            self.assertEqual(len(runtime_notes), 2)
+            self.assertTrue(
+                all(path.name.startswith("python3 —") for path in runtime_notes)
+            )
 
     def test_incomplete_coverage_can_preserve_prior_detail_notes(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -116,9 +121,9 @@ class GeneratedDetailCleanupTests(unittest.TestCase):
                 prune_runtimes=False,
             )
 
-        self.assertEqual(removed, ())
-        self.assertTrue(project_note.exists())
-        self.assertTrue(runtime_note.exists())
+            self.assertEqual(removed, ())
+            self.assertTrue(project_note.exists())
+            self.assertTrue(runtime_note.exists())
 
 
 if __name__ == "__main__":
