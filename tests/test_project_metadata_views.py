@@ -1,0 +1,72 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from statememory.project_metadata_views import render_project_metadata_views
+
+
+class ProjectMetadataViewTests(unittest.TestCase):
+    def test_dashboard_groups_projects_and_creates_category_hubs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "Generated"
+            projects = [
+                {
+                    "name": "WorkbenchOS",
+                    "path": "/home/test/Projects/WorkbenchOS",
+                    "types": ["rust"],
+                    "git": {
+                        "is_repo": True,
+                        "branch": "master",
+                        "head": "abcdef1234567890",
+                        "last_commit_at": "2026-08-18T20:00:00-04:00",
+                        "remote": "https://github.com/example/WorkbenchOS.git",
+                        "dirty": False,
+                    },
+                },
+                {
+                    "name": "WNCLogicLab",
+                    "path": "/home/test/Projects/WNCLogicLab",
+                    "types": ["node"],
+                    "git": {
+                        "is_repo": True,
+                        "branch": "master",
+                        "head": "1234567890abcdef",
+                        "last_commit_at": "2026-08-18T20:05:00-04:00",
+                        "remote": "https://github.com/example/WNCLogicLab.git",
+                        "dirty": False,
+                    },
+                },
+            ]
+            metadata = {
+                "WorkbenchOS": {"category": "Core / Systems", "status": "active"},
+                "WNCLogicLab": {"category": "Business", "status": "maintenance"},
+            }
+
+            paths = render_project_metadata_views(
+                root,
+                observed_at="2026-08-18T22:00:00-04:00",
+                projects=projects,
+                metadata=metadata,
+                daily_events=[],
+            )
+
+            dashboard = root / "Projects" / "Dashboard.md"
+            core = root / "Projects" / "Categories" / "Core - Systems.md"
+            business = root / "Projects" / "Categories" / "Business.md"
+            workbench = root / "Projects" / "Details" / "WorkbenchOS.md"
+
+            self.assertTrue(dashboard.exists())
+            self.assertTrue(core.exists())
+            self.assertTrue(business.exists())
+            self.assertIn("## Core / Systems", dashboard.read_text(encoding="utf-8"))
+            self.assertIn("## Business", dashboard.read_text(encoding="utf-8"))
+            self.assertIn("active", dashboard.read_text(encoding="utf-8"))
+            self.assertIn("maintenance", dashboard.read_text(encoding="utf-8"))
+            self.assertIn("Category: **Core / Systems**", workbench.read_text(encoding="utf-8"))
+            self.assertIn("Status: **active**", workbench.read_text(encoding="utf-8"))
+            self.assertIn("WorkbenchOS", core.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(paths), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
