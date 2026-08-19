@@ -43,11 +43,18 @@ def render_generated_views(
 
     duplicate_runtime_names = Counter(str(runtime["name"]) for runtime in runtimes)
     project_links = {
-        str(project["name"]): _project_detail_link(project)
+        str(project["name"]): _project_detail_link(
+            project,
+            label=f"{project['name']} details",
+        )
         for project in projects
     }
     runtime_links = {
-        _runtime_identity(runtime): _runtime_detail_link(runtime, duplicate_runtime_names)
+        _runtime_identity(runtime): _runtime_detail_link(
+            runtime,
+            duplicate_runtime_names,
+            label=f"{runtime['name']} runtime details",
+        )
         for runtime in runtimes
     }
 
@@ -181,7 +188,9 @@ def _daily_markdown(
 ) -> str:
     scan_time = datetime.fromisoformat(observed_at)
     title = f"{scan_time.strftime('%A, %B')} {scan_time.day}, {scan_time.year}"
-    observed_events = [event for event in events if event.get("observation_type") == "observed"]
+    observed_events = _dedupe_display_events(
+        [event for event in events if event.get("observation_type") == "observed"]
+    )
     today_reconstructed = [event for event in events if event.get("observation_type") == "reconstructed"]
     today_event_counts = Counter(str(event.get("event_type") or "") for event in today_reconstructed)
     full_event_counts = history_summary.get("event_types", {})
@@ -375,6 +384,7 @@ def _runtime_detail_markdown(
         state = event.get("after_state")
         if isinstance(state, dict) and str(state.get("real_path") or "") == real_path:
             runtime_events.append(event)
+    runtime_events = _dedupe_display_events(runtime_events)
     if runtime_events:
         for event in reversed(runtime_events[-10:]):
             lines.append(_event_summary(event))
@@ -397,6 +407,43 @@ def _project_summary(project: dict[str, object], *, linked: bool = False) -> str
         commit = commit[:10]
     worktree = "dirty" if git.get("dirty") else "clean"
     return f"- {name} — {types}; `{branch}` @ `{commit}`; {worktree}"
+
+
+def _dedupe_display_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse only display-equivalent runtime alias events; preserve stored history."""
+    result: list[dict[str, Any]] = []
+    seen_runtime_events: set[tuple[str, str, str, str, str]] = set()
+
+    for event in events:
+        event_type = str(event.get("event_type") or "")
+        if not event_type.startswith("runtime_"):
+            result.append(event)
+            continue
+
+        state = event.get("after_state")
+        if not isinstance(state, dict):
+            result.append(event)
+            continue
+
+        name = str(state.get("name") or "")
+        real_path = str(state.get("real_path") or "")
+        if not name or not real_path:
+            result.append(event)
+            continue
+
+        key = (
+            event_type,
+            str(event.get("occurred_at") or ""),
+            name,
+            real_path,
+            str(state.get("version") or ""),
+        )
+        if key in seen_runtime_events:
+            continue
+        seen_runtime_events.add(key)
+        result.append(event)
+
+    return result
 
 
 def _event_summary(
@@ -488,9 +535,13 @@ def _project_detail_path(root: Path, project: dict[str, object]) -> Path:
     return root / "Projects" / "Details" / f"{project['name']}.md"
 
 
-def _project_detail_link(project: dict[str, object]) -> str:
+def _project_detail_link(
+    project: dict[str, object],
+    *,
+    label: str | None = None,
+) -> str:
     name = str(project["name"])
-    return f"[[Generated/Projects/Details/{name}|{name}]]"
+    return f"[[Generated/Projects/Details/{name}|{label or name}]]"
 
 
 def _runtime_identity(runtime: dict[str, object]) -> tuple[str, str]:
@@ -513,12 +564,17 @@ def _runtime_detail_path(
     return root / "Systems" / "Runtimes" / f"{_runtime_detail_filename(runtime, duplicate_names)}.md"
 
 
-def _runtime_detail_link(runtime: dict[str, object], duplicate_names: Counter[str]) -> str:
+def _runtime_detail_link(
+    runtime: dict[str, object],
+    duplicate_names: Counter[str],
+    *,
+    label: str | None = None,
+) -> str:
     filename = _runtime_detail_filename(runtime, duplicate_names)
-    label = str(runtime["name"])
-    if duplicate_names[label] > 1:
-        label = f"{label} — {runtime['real_path']}"
-    return f"[[Generated/Systems/Runtimes/{filename}|{label}]]"
+    default_label = str(runtime["name"])
+    if duplicate_names[default_label] > 1:
+        default_label = f"{default_label} — {runtime['real_path']}"
+    return f"[[Generated/Systems/Runtimes/{filename}|{label or default_label}]]"
 
 
 def _history_summary_from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
