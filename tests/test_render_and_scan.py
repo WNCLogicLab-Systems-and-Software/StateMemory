@@ -48,12 +48,28 @@ class ScanOrchestrationTests(unittest.TestCase):
 
             dashboard = generated_root / "Projects" / "Dashboard.md"
             workstation = generated_root / "Systems" / "Kubuntu Workstation.md"
+            today = generated_root / "Daily" / "Today.md"
+            dated = generated_root / "Daily" / "2026-08-18.md"
             self.assertEqual(first.changes, 2)
             self.assertEqual(second.changes, 0)
+            self.assertEqual(first.generated_files, 4)
+            self.assertEqual(second.generated_files, 4)
             self.assertTrue(dashboard.exists())
             self.assertTrue(workstation.exists())
+            self.assertTrue(today.exists())
+            self.assertTrue(dated.exists())
             self.assertIn("plain-project", dashboard.read_text(encoding="utf-8"))
             self.assertIn("Demo 9.0", workstation.read_text(encoding="utf-8"))
+
+            today_text = today.read_text(encoding="utf-8")
+            self.assertIn("Tuesday, August 18, 2026", today_text)
+            self.assertIn("Projects visible: **1**", today_text)
+            self.assertIn("Development runtimes: **1**", today_text)
+            self.assertIn("Meaningful events today: **2**", today_text)
+            self.assertIn("Directly observed: **2**", today_text)
+            self.assertIn("plain-project", today_text)
+            self.assertIn("Demo 9.0", today_text)
+            self.assertEqual(dated.read_text(encoding="utf-8"), today_text)
             self.assertFalse(
                 (root / "Knowledge" / "LogicLab" / "Home.md").exists()
             )
