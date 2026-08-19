@@ -13,6 +13,10 @@ from statememory.config import DEFAULT_CONFIG_PATH, DEFAULT_DATABASE_PATH, load_
 from statememory.database import initialize_database
 from statememory.history import summarize_history
 from statememory.importer import import_event_candidates
+from statememory.project_metadata import (
+    DEFAULT_PROJECT_METADATA_PATH,
+    load_project_metadata,
+)
 from statememory.scanner import run_scan
 
 
@@ -60,6 +64,7 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--database", type=Path)
     scan.add_argument("--projects-root", type=Path)
     scan.add_argument("--generated-root", type=Path)
+    scan.add_argument("--project-metadata", type=Path)
     scan.add_argument("--observed-at")
     scan.add_argument("--dry-run", action="store_true")
 
@@ -151,6 +156,16 @@ def _run_scan(arguments: argparse.Namespace) -> int:
         config.get("generated_root"),
         "~/Knowledge/LogicLab/Generated",
     )
+    project_metadata_path = _configured_path(
+        arguments.project_metadata,
+        config.get("project_metadata_path"),
+        str(DEFAULT_PROJECT_METADATA_PATH),
+    )
+    project_metadata = (
+        load_project_metadata(project_metadata_path)
+        if project_metadata_path.exists()
+        else None
+    )
     observed_at = arguments.observed_at or datetime.now().astimezone().isoformat(
         timespec="seconds"
     )
@@ -160,6 +175,7 @@ def _run_scan(arguments: argparse.Namespace) -> int:
         generated_root=generated_root,
         observed_at=observed_at,
         dry_run=arguments.dry_run,
+        project_metadata=project_metadata,
     )
     print(
         json.dumps(
