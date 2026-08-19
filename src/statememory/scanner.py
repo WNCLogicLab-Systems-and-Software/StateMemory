@@ -18,10 +18,10 @@ from statememory.history import (
     list_events_for_date,
     summarize_history,
 )
-from statememory.lifecycle import reconcile_removals
+from statememory.lifecycle import record_removal, reconcile_removals
 from statememory.nvm_scan import collect_nvm
 from statememory.observer import record_observation
-from statememory.project_descriptors import fingerprint_project_environment
+from statememory.project_descriptors import collect_project_descriptors
 from statememory.project_environment_scan import collect_project_python_environments
 from statememory.project_metadata_views import render_project_metadata_views
 from statememory.project_scan import collect_projects
@@ -121,14 +121,15 @@ def run_scan(
                 "disabled",
             )
         )
-        descriptor_states = (
-            [
-                state
-                for project in projects
-                if (state := fingerprint_project_environment(project)) is not None
-            ]
+        descriptor_result = (
+            collect_project_descriptors(projects)
             if config.project_descriptors
-            else []
+            else CollectorResult(
+                "project-descriptors",
+                True,
+                (),
+                "disabled",
+            )
         )
     else:
         manager_results = []
@@ -138,8 +139,14 @@ def run_scan(
             (),
             "disabled",
         )
-        descriptor_states = []
+        descriptor_result = CollectorResult(
+            "project-descriptors",
+            True,
+            (),
+            "disabled",
+        )
 
+    descriptor_states = list(descriptor_result.states)
     runtimes = reconcile_runtime_evidence(
         path_runtimes,
         [*manager_results, project_environment_result],
@@ -149,7 +156,7 @@ def run_scan(
         project_result_status=project_result.status,
         manager_results=manager_results,
         project_environment_result=project_environment_result,
-        project_descriptors_enabled=provenance_enabled and config.project_descriptors,
+        project_descriptor_result=descriptor_result,
     )
 
     if dry_run:
@@ -234,6 +241,8 @@ def run_scan(
         provenance_enabled
         and config.project_descriptors
         and project_result.complete
+        and descriptor_result.complete
+        and descriptor_result.status != "disabled"
     )
     changes += len(
         reconcile_removals(
@@ -248,18 +257,19 @@ def run_scan(
     )
 
     current_by_source = _runtime_subjects_by_source(runtimes)
-    changes += len(
-        reconcile_removals(
-            database_path,
-            state_type="runtime",
-            current_subjects=current_by_source.get("path", set()),
-            complete=True,
-            observed_at=observed_at,
-            category="software",
-            removed_event_type="runtime_removed",
-            state_filter=lambda _subject, state: _runtime_owned_by(state, "path"),
-        )
+    path_results, retained_path_states = _reconcile_path_runtime_absence(
+        database_path,
+        current_subjects=current_by_source.get("path", set()),
+        observed_at=observed_at,
     )
+    changes += len(path_results)
+    if retained_path_states:
+        existing_subjects = {runtime_subject(runtime) for runtime in runtimes}
+        for state in retained_path_states:
+            if runtime_subject(state) not in existing_subjects:
+                runtimes.append(state)
+        runtimes.sort(key=runtime_subject)
+        current_by_source = _runtime_subjects_by_source(runtimes)
 
     for manager_result in manager_results:
         authoritative = manager_result.complete and manager_result.status != "disabled"
@@ -371,7 +381,7 @@ def _coverage(
     project_result_status: str | None,
     manager_results: list[CollectorResult],
     project_environment_result: CollectorResult,
-    project_descriptors_enabled: bool,
+    project_descriptor_result: CollectorResult,
 ) -> dict[str, dict[str, object]]:
     result: dict[str, dict[str, object]] = {
         "projects": {
@@ -386,12 +396,29 @@ def _coverage(
             "status": collector.status,
         }
     result[project_environment_result.collector_id] = {
-        "complete": project_environment_result.complete,
-        "status": project_environment_result.status,
+        "complete": project_environment_result.complete and project_result_complete,
+        "status": (
+            project_result_status
+            if not project_result_complete
+            else project_environment_result.status
+        ),
     }
-    result["project-descriptors"] = {
-        "complete": project_result_complete if project_descriptors_enabled else True,
-        "status": None if project_descriptors_enabled else "disabled",
+    descriptor_disabled = project_descriptor_result.status == "disabled"
+    result[project_descriptor_result.collector_id] = {
+        "complete": (
+            True
+            if descriptor_disabled
+            else project_descriptor_result.complete and project_result_complete
+        ),
+        "status": (
+            "disabled"
+            if descriptor_disabled
+            else (
+                project_result_status
+                if not project_result_complete
+                else project_descriptor_result.status
+            )
+        ),
     }
     return result
 
@@ -404,6 +431,62 @@ def _runtime_subjects_by_source(
         source = str(runtime.get("source") or "path")
         result.setdefault(source, set()).add(runtime_subject(runtime))
     return result
+
+
+def _reconcile_path_runtime_absence(
+    database_path: Path,
+    *,
+    current_subjects: set[str],
+    observed_at: str,
+) -> tuple[list[object], list[dict[str, Any]]]:
+    """Distinguish PATH deactivation from disappearance of the executable itself."""
+    removals: list[object] = []
+    retained: list[dict[str, Any]] = []
+
+    for subject, state in list_observed_states(database_path, state_type="runtime"):
+        if not _runtime_owned_by(state, "path") or subject in current_subjects:
+            continue
+
+        existence = _runtime_executable_exists(state)
+        if existence is not False:
+            inactive = dict(state)
+            inactive["active_on_path"] = False
+            put_observed_state(
+                database_path,
+                state_type="runtime",
+                subject=subject,
+                observed_at=observed_at,
+                state=inactive,
+            )
+            retained.append(inactive)
+            continue
+
+        removals.append(
+            record_removal(
+                database_path,
+                state_type="runtime",
+                subject=subject,
+                previous_state=state,
+                observed_at=observed_at,
+                category="software",
+                removed_event_type="runtime_removed",
+            )
+        )
+
+    return removals, retained
+
+
+def _runtime_executable_exists(state: dict[str, Any]) -> bool | None:
+    raw_path = state.get("real_path") or state.get("executable_path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return None
+    try:
+        Path(raw_path).stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    return True
 
 
 def _runtime_owned_by(state: dict[str, Any], source: str) -> bool:
