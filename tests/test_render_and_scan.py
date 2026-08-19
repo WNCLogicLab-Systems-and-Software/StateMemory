@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from statememory.database import initialize_database, record_event
 from statememory.scanner import run_scan
 
 
@@ -17,6 +18,30 @@ class ScanOrchestrationTests(unittest.TestCase):
             (projects_root / "plain-project" / "package.json").write_text(
                 "{}",
                 encoding="utf-8",
+            )
+
+            initialize_database(database_path)
+            record_event(
+                database_path,
+                occurred_at="2026-08-17T12:00:00-04:00",
+                recorded_at="2026-08-18T18:00:00-04:00",
+                event_type="software_installed",
+                category="software",
+                subject="old-package",
+                source="apt-history",
+                observation_type="reconstructed",
+                confidence="high",
+            )
+            record_event(
+                database_path,
+                occurred_at="2026-08-18T12:00:00-04:00",
+                recorded_at="2026-08-18T18:00:00-04:00",
+                event_type="software_installed",
+                category="software",
+                subject="today-package",
+                source="apt-history",
+                observation_type="reconstructed",
+                confidence="high",
             )
 
             runtime_bin = root / "bin"
@@ -65,10 +90,14 @@ class ScanOrchestrationTests(unittest.TestCase):
             self.assertIn("Tuesday, August 18, 2026", today_text)
             self.assertIn("Projects visible: **1**", today_text)
             self.assertIn("Development runtimes: **1**", today_text)
-            self.assertIn("Meaningful events today: **2**", today_text)
+            self.assertIn("Meaningful events today: **3**", today_text)
             self.assertIn("Directly observed: **2**", today_text)
+            self.assertIn("Reconstructed: **1**", today_text)
+            self.assertIn("Software installed: **1**", today_text)
             self.assertIn("plain-project", today_text)
             self.assertIn("Demo 9.0", today_text)
+            self.assertIn("today-package", today_text)
+            self.assertNotIn("old-package", today_text)
             self.assertEqual(dated.read_text(encoding="utf-8"), today_text)
             self.assertFalse(
                 (root / "Knowledge" / "LogicLab" / "Home.md").exists()
