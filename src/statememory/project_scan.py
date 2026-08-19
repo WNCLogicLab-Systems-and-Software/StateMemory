@@ -122,7 +122,5 @@ def _sanitize_remote(remote: str) -> str | None:
         hostname = parsed.hostname or ""
         if parsed.port is not None:
             hostname = f"{hostname}:{parsed.port}"
-        return urlunsplit(
-            (parsed.scheme, hostname, parsed.path, parsed.query, parsed.fragment)
-        )
+        return urlunsplit((parsed.scheme, hostname, parsed.path, "", ""))
     return remote
