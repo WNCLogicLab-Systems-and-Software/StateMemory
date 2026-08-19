@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from statememory.obsidian import wikilink
+
 _SETUP_EVENT_TYPES = {
     "software_installed",
     "software_upgraded",
@@ -129,7 +131,7 @@ def _project_markdown(observed_at: str, projects: list[dict[str, object]]) -> st
             commit = commit[:10]
         lines.append(
             "| {name} | {types} | {is_git} | {branch} | {commit} | {worktree} |".format(
-                name=_project_detail_link(project),
+                name=_project_detail_link(project, table=True),
                 types=types,
                 is_git="yes" if git.get("is_repo") else "no",
                 branch=git.get("branch") or "—",
@@ -164,7 +166,7 @@ def _runtime_markdown(
     for runtime in runtimes:
         lines.append(
             "| {name} | {version} | `{path}` | {scope} | {provenance} |".format(
-                name=_runtime_detail_link(runtime, duplicate_runtime_names),
+                name=_runtime_detail_link(runtime, duplicate_runtime_names, table=True),
                 version=runtime.get("version") or "—",
                 path=runtime["executable_path"],
                 scope=runtime["scope"],
@@ -539,9 +541,14 @@ def _project_detail_link(
     project: dict[str, object],
     *,
     label: str | None = None,
+    table: bool = False,
 ) -> str:
     name = str(project["name"])
-    return f"[[Generated/Projects/Details/{name}|{label or name}]]"
+    return wikilink(
+        f"Generated/Projects/Details/{name}",
+        label or name,
+        table=table,
+    )
 
 
 def _runtime_identity(runtime: dict[str, object]) -> tuple[str, str]:
@@ -569,12 +576,17 @@ def _runtime_detail_link(
     duplicate_names: Counter[str],
     *,
     label: str | None = None,
+    table: bool = False,
 ) -> str:
     filename = _runtime_detail_filename(runtime, duplicate_names)
     default_label = str(runtime["name"])
     if duplicate_names[default_label] > 1:
         default_label = f"{default_label} — {runtime['real_path']}"
-    return f"[[Generated/Systems/Runtimes/{filename}|{label or default_label}]]"
+    return wikilink(
+        f"Generated/Systems/Runtimes/{filename}",
+        label or default_label,
+        table=table,
+    )
 
 
 def _history_summary_from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
