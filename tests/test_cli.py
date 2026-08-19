@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from statememory.cli import main
@@ -88,6 +89,61 @@ class ReconstructionCliTests(unittest.TestCase):
             self.assertEqual(second["duplicates"], 1)
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0]["subject"], "obsidian")
+
+
+class ScanRegenerationCliTests(unittest.TestCase):
+    def test_real_scan_regenerates_bear_views_as_backstop(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            config_path = root / "config.json"
+            config_path.write_text("{}", encoding="utf-8")
+            database_path = root / "state" / "statememory.db"
+            projects_root = root / "Projects"
+            generated_root = root / "Generated"
+            result = SimpleNamespace(
+                changes=0,
+                coverage={},
+                dry_run=False,
+                generated_files=5,
+                project_descriptors=0,
+                project_environments=0,
+                projects=0,
+                runtimes=0,
+            )
+
+            output = io.StringIO()
+            with (
+                patch("statememory.cli.run_scan", return_value=result),
+                patch(
+                    "statememory.cli.render_bear_views_safely",
+                    return_value=tuple(generated_root / f"bear-{index}.md" for index in range(8)),
+                ) as render_bear,
+                redirect_stdout(output),
+            ):
+                exit_code = main(
+                    [
+                        "scan",
+                        "--config",
+                        str(config_path),
+                        "--database",
+                        str(database_path),
+                        "--projects-root",
+                        str(projects_root),
+                        "--generated-root",
+                        str(generated_root),
+                        "--observed-at",
+                        "2026-08-19T19:00:00Z",
+                    ]
+                )
+
+            self.assertEqual(exit_code, 0)
+            render_bear.assert_called_once_with(
+                generated_root,
+                database_path,
+                observed_at="2026-08-19T19:00:00Z",
+            )
+            payload = json.loads(output.getvalue())
+            self.assertEqual(payload["generated_files"], 13)
 
 
 class ResidentObserverCliTests(unittest.TestCase):
