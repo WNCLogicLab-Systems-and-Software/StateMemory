@@ -102,11 +102,7 @@ def _runtime_state(
 
 
 def _kind_for_name(name: str) -> str:
-    return {
-        "python3": "python",
-        "rustc": "rust",
-        "cargo": "rust",
-    }.get(name, name)
+    return {"python3": "python"}.get(name, name)
 
 
 def _scope_for_path(path: Path) -> str:
