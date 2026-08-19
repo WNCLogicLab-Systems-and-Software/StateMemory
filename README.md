@@ -46,7 +46,7 @@ Explicit overrides such as `--database`, `--apt-log`, `--apt-dir`, `--utc-offset
 
 ## Live workstation observation
 
-StateMemory can now observe project/Git state under the configured `projects_root` and development-runtime instances visible on PATH. It stores only new or changed state, so an unchanged scan produces no history event. Git status filenames and arbitrary project contents are not persisted.
+StateMemory observes project/Git state under the configured `projects_root` and development-runtime instances visible on PATH. It stores only new or changed state, so an unchanged scan produces no history event. Git status filenames and arbitrary project contents are not persisted.
 
 Preview a scan without creating state or generated files:
 
@@ -60,20 +60,36 @@ Run one observation pass:
 PYTHONPATH=src python3 -m statememory.cli scan
 ```
 
-A real scan updates StateMemory's current observed state and regenerates only approved files under `Generated/`:
-
-- `Generated/Projects/Dashboard.md`
-- `Generated/Systems/Kubuntu Workstation.md`
-- `Generated/Daily/Today.md`
-- `Generated/Daily/YYYY-MM-DD.md`
-
-The daily view is derived only from StateMemory's existing event database plus the current bounded project/runtime observations. It shows complete daily counts, current project/runtime context, up to 20 recent directly observed changes, and up to 12 reconstructed install/remove/purge highlights rather than dumping hundreds of package events into the dashboard.
+A real scan updates StateMemory's current observed state and regenerates only approved files under `Generated/`, including the project dashboard/detail notes, workstation/runtime notes, setup history, and daily views.
 
 StateMemory does not rewrite `Home.md`. To surface the live daily view in Obsidian, add this embed wherever you want it:
 
 ```markdown
 ![[Generated/Daily/Today]]
 ```
+
+## Human-owned project organization
+
+Project meaning is not inferred from source contents. Categories and workflow status live in a separate human-owned file:
+
+```text
+~/.config/logiclab/statememory/projects.json
+```
+
+An initial metadata file for the current workstation projects is included at `config/projects.initial.json`. Activate it once with:
+
+```bash
+mkdir -p ~/.config/logiclab/statememory
+cp config/projects.initial.json ~/.config/logiclab/statememory/projects.json
+```
+
+The supported statuses are `active`, `paused`, `maintenance`, `cold`, and `archived`. Categories are free-form human labels such as `Core / Systems`, `Business`, `Tools`, `Science / Research`, and `Games / Interactive`.
+
+When this file exists, StateMemory uses it only to organize generated Obsidian views. Changing a category or status does **not** create a `project_state_changed` event because organizational metadata is deliberately kept outside the observed machine state.
+
+The generated project workspace adds category hubs under `Generated/Projects/Categories/`, groups the Dashboard by category, and shows category/status on each clickable project detail page. Obsolete generated category/detail notes are pruned only inside StateMemory-owned `Generated/Projects/Categories/` and `Generated/Projects/Details/`.
+
+Use `--project-metadata PATH` for an alternate metadata file, or set `project_metadata_path` in the main StateMemory config.
 
 ## User-level automatic scans
 
