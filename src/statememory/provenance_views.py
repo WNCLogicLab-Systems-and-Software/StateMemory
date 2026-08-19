@@ -138,6 +138,8 @@ def render_system_provenance(
         root,
         projects=projects,
         runtimes=runtimes,
+        prune_projects=_collector_authoritative(coverage, "projects"),
+        prune_runtimes=_runtime_cleanup_authoritative(coverage),
     )
     return (path,)
 
@@ -187,6 +189,31 @@ def project_provenance_lines(
     else:
         lines.append("- No project-owned runtime environment observed.")
     return lines
+
+
+def _collector_authoritative(
+    coverage: dict[str, dict[str, object]],
+    collector_id: str,
+) -> bool:
+    state = coverage.get(collector_id)
+    return bool(
+        isinstance(state, dict)
+        and state.get("complete") is True
+        and state.get("status") != "disabled"
+    )
+
+
+def _runtime_cleanup_authoritative(
+    coverage: dict[str, dict[str, object]],
+) -> bool:
+    required = (
+        "path",
+        "nvm",
+        "uv",
+        "rustup",
+        "project-python-environments",
+    )
+    return all(_collector_authoritative(coverage, collector_id) for collector_id in required)
 
 
 def _requirements_summary(descriptors: object) -> str:
