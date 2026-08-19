@@ -180,3 +180,17 @@ def test_periodic_scan_coverage_preserves_live_mode_and_last_success(tmp_path):
     assert by_id["path"].last_success_at == "2026-08-19T19:00:00Z"
     assert by_id["project-descriptors"].coverage_status == "unavailable"
     assert by_id["project-descriptors"].reason_code == "disabled"
+
+
+def test_not_readable_periodic_collector_is_unavailable(tmp_path):
+    from statememory.database import list_collector_coverage
+
+    database_path = tmp_path / "statememory.db"
+    initialize_database(database_path)
+    persist_periodic_scan_coverage(
+        database_path,
+        {"nvm": {"complete": False, "status": "not-readable"}},
+        observed_at="2026-08-19T19:00:00Z",
+    )
+    record = list_collector_coverage(database_path)[0]
+    assert record.coverage_status == "unavailable"
