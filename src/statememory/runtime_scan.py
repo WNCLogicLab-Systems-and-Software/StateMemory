@@ -22,6 +22,8 @@ DEFAULT_RUNTIME_SPECS = (
     RuntimeSpec("npm", ("npm",)),
     RuntimeSpec("rustc", ("rustc",)),
     RuntimeSpec("cargo", ("cargo",)),
+    RuntimeSpec("rustup", ("rustup",)),
+    RuntimeSpec("uv", ("uv",)),
     RuntimeSpec("github-cli", ("gh",)),
     RuntimeSpec("ollama", ("ollama",)),
     RuntimeSpec("godot", ("godot4", "godot")),
@@ -80,14 +82,31 @@ def _runtime_state(
     )
     output = completed.stdout.strip() or completed.stderr.strip()
     version = output.splitlines()[0].strip() if output else None
+    resolved = real_path or str(path.resolve())
+    provenance_hint = _provenance_for_path(path)
+    manager = _manager_for_path(path, provenance_hint)
     return {
+        "kind": _kind_for_name(spec.name),
         "name": spec.name,
         "executable_path": str(path),
-        "real_path": real_path or str(path.resolve()),
+        "real_path": resolved,
         "version": version,
+        "manager": manager,
         "scope": _scope_for_path(path),
-        "provenance_hint": _provenance_for_path(path),
+        "source": "path",
+        "install_root": _install_root(path, resolved, manager),
+        "project": None,
+        "active_on_path": True,
+        "provenance_hint": provenance_hint,
     }
+
+
+def _kind_for_name(name: str) -> str:
+    return {
+        "python3": "python",
+        "rustc": "rust",
+        "cargo": "rust",
+    }.get(name, name)
 
 
 def _scope_for_path(path: Path) -> str:
@@ -113,3 +132,30 @@ def _provenance_for_path(path: Path) -> str:
     if text.startswith("/usr/") or text.startswith("/bin/") or text.startswith("/sbin/"):
         return "system-path"
     return "path"
+
+
+def _manager_for_path(path: Path, provenance_hint: str) -> str:
+    if provenance_hint == "system-path":
+        return "system"
+    if provenance_hint == "nvm":
+        return "nvm"
+    if provenance_hint == "uv":
+        return "uv"
+    if provenance_hint == "rustup-or-cargo":
+        return "rustup"
+    if provenance_hint == "snap":
+        return "snap"
+    return "path"
+
+
+def _install_root(path: Path, real_path: str, manager: str) -> str:
+    if manager == "system":
+        resolved = Path(real_path)
+        if str(resolved).startswith("/usr/"):
+            return "/usr"
+        return resolved.anchor or "/"
+    if manager in {"nvm", "uv"}:
+        return str(path.parent.parent)
+    if manager == "rustup" and "/.cargo/bin/" in str(path):
+        return str(path.parent.parent)
+    return str(path.parent)
