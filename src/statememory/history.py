@@ -9,6 +9,22 @@ from pathlib import Path
 from typing import Any
 
 
+_EVENT_COLUMNS = """
+    id,
+    occurred_at,
+    recorded_at,
+    event_type,
+    category,
+    subject,
+    source,
+    observation_type,
+    confidence,
+    before_state,
+    after_state,
+    details
+"""
+
+
 def list_events(
     database_path: Path,
     *,
@@ -20,20 +36,8 @@ def list_events(
 
     try:
         rows = connection.execute(
-            """
-            SELECT
-                id,
-                occurred_at,
-                recorded_at,
-                event_type,
-                category,
-                subject,
-                source,
-                observation_type,
-                confidence,
-                before_state,
-                after_state,
-                details
+            f"""
+            SELECT {_EVENT_COLUMNS}
             FROM events
             ORDER BY occurred_at DESC, id DESC
             LIMIT ?
@@ -43,23 +47,32 @@ def list_events(
     finally:
         connection.close()
 
-    return [
-        {
-            "id": row["id"],
-            "occurred_at": row["occurred_at"],
-            "recorded_at": row["recorded_at"],
-            "event_type": row["event_type"],
-            "category": row["category"],
-            "subject": row["subject"],
-            "source": row["source"],
-            "observation_type": row["observation_type"],
-            "confidence": row["confidence"],
-            "before_state": _decode_json(row["before_state"]),
-            "after_state": _decode_json(row["after_state"]),
-            "details": _decode_json(row["details"]),
-        }
-        for row in rows
-    ]
+    return [_event_from_row(row) for row in rows]
+
+
+def list_events_for_date(
+    database_path: Path,
+    *,
+    local_date: str,
+) -> list[dict[str, Any]]:
+    """Return events for one stored local ISO date in chronological order."""
+    connection = sqlite3.connect(Path(database_path))
+    connection.row_factory = sqlite3.Row
+
+    try:
+        rows = connection.execute(
+            f"""
+            SELECT {_EVENT_COLUMNS}
+            FROM events
+            WHERE substr(occurred_at, 1, 10) = ?
+            ORDER BY occurred_at ASC, id ASC
+            """,
+            (local_date,),
+        ).fetchall()
+    finally:
+        connection.close()
+
+    return [_event_from_row(row) for row in rows]
 
 
 def summarize_history(database_path: Path) -> dict[str, Any]:
@@ -83,6 +96,23 @@ def summarize_history(database_path: Path) -> dict[str, Any]:
         "observation_types": dict(Counter(row[3] for row in rows)),
         "categories": dict(Counter(row[2] for row in rows)),
         "event_types": dict(Counter(row[1] for row in rows)),
+    }
+
+
+def _event_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "occurred_at": row["occurred_at"],
+        "recorded_at": row["recorded_at"],
+        "event_type": row["event_type"],
+        "category": row["category"],
+        "subject": row["subject"],
+        "source": row["source"],
+        "observation_type": row["observation_type"],
+        "confidence": row["confidence"],
+        "before_state": _decode_json(row["before_state"]),
+        "after_state": _decode_json(row["after_state"]),
+        "details": _decode_json(row["details"]),
     }
 
 
