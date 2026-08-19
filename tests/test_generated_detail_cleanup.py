@@ -95,6 +95,31 @@ class GeneratedDetailCleanupTests(unittest.TestCase):
         self.assertEqual(len(runtime_notes), 2)
         self.assertTrue(all(path.name.startswith("python3 —") for path in runtime_notes))
 
+    def test_incomplete_coverage_can_preserve_prior_detail_notes(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "Generated"
+            render_generated_views(
+                root,
+                observed_at="2026-08-18T23:00:00-04:00",
+                projects=[_project("known-project")],
+                runtimes=[_runtime()],
+                daily_events=[],
+            )
+            project_note = root / "Projects" / "Details" / "known-project.md"
+            runtime_note = root / "Systems" / "Runtimes" / "python3.md"
+
+            removed = prune_generated_detail_views(
+                root,
+                projects=[],
+                runtimes=[],
+                prune_projects=False,
+                prune_runtimes=False,
+            )
+
+        self.assertEqual(removed, ())
+        self.assertTrue(project_note.exists())
+        self.assertTrue(runtime_note.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
