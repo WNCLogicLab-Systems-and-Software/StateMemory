@@ -123,7 +123,15 @@ def publish_current_snapshot(
         raise ProtocolValidationError("snapshot_too_large")
 
     export_path = Path(export_path)
+
+    if export_path.parent.is_symlink():
+        raise RuntimeError("StateMemory export directory must not be a symlink")
+
     export_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    if export_path.parent.stat().st_uid != os.geteuid():
+        raise RuntimeError("StateMemory export directory is not owned by the current user")
+
     export_path.parent.chmod(0o700)
     temporary_path: Path | None = None
     try:

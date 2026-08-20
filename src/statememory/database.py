@@ -48,10 +48,23 @@ class EventRecord:
 def initialize_database(database_path: Path) -> None:
     """Create or migrate the StateMemory database without losing history."""
     database_path = Path(database_path)
+
+    if database_path.parent.is_symlink():
+        raise RuntimeError("StateMemory database directory must not be a symlink")
+
     database_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    if database_path.parent.stat().st_uid != os.geteuid():
+        raise RuntimeError("StateMemory database directory is not owned by the current user")
+
     database_path.parent.chmod(0o700)
 
+    if database_path.is_symlink():
+        raise RuntimeError("StateMemory database path must not be a symlink")
+
     if database_path.exists():
+        if database_path.stat().st_uid != os.geteuid():
+            raise RuntimeError("StateMemory database is not owned by the current user")
         database_path.chmod(0o600)
     else:
         descriptor = os.open(

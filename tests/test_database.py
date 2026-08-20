@@ -3,6 +3,7 @@ import sqlite3
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from statememory.database import initialize_database
@@ -67,6 +68,66 @@ class DatabaseInitializationTests(unittest.TestCase):
 
             with self.assertRaisesRegex(RuntimeError, "symlink"):
                 initialize_database(database_path)
+
+    def test_initialize_database_rejects_symlinked_state_directory(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            real_state_dir = root / "real-state"
+            state_dir = root / "state"
+            database_path = state_dir / "statememory.db"
+
+            real_state_dir.mkdir()
+            state_dir.symlink_to(real_state_dir, target_is_directory=True)
+
+            with self.assertRaisesRegex(RuntimeError, "symlink"):
+                initialize_database(database_path)
+
+            self.assertFalse((real_state_dir / "statememory.db").exists())
+
+    def test_initialize_database_rejects_state_directory_owned_by_other_user(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_dir = Path(temporary_directory) / "state"
+            database_path = state_dir / "statememory.db"
+            state_dir.mkdir()
+
+            foreign_uid = os.geteuid() + 1
+
+            with patch(
+                "statememory.database.os.geteuid",
+                return_value=foreign_uid,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "owned"):
+                    initialize_database(database_path)
+
+            self.assertFalse(database_path.exists())
+
+    def test_initialize_database_rejects_database_owned_by_other_user(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_dir = Path(temporary_directory) / "state"
+            database_path = state_dir / "statememory.db"
+
+            state_dir.mkdir()
+            sqlite3.connect(database_path).close()
+
+            foreign_uid = os.geteuid() + 1
+            real_stat = Path.stat
+
+            def fake_stat(path, *args, **kwargs):
+                result = real_stat(path, *args, **kwargs)
+                if Path(path) == database_path:
+                    values = list(result)
+                    values[4] = foreign_uid
+                    return os.stat_result(values)
+                return result
+
+            with patch.object(
+                Path,
+                "stat",
+                autospec=True,
+                side_effect=fake_stat,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "owned"):
+                    initialize_database(database_path)
 
     def test_events_table_contains_history_and_provenance_fields(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
