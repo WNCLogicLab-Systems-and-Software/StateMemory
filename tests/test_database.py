@@ -1,4 +1,6 @@
+import os
 import sqlite3
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,6 +41,20 @@ class DatabaseInitializationTests(unittest.TestCase):
                     "collector_coverage",
                 }.issubset(tables)
             )
+
+    def test_initialize_database_enforces_private_persistent_permissions(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_dir = Path(temporary_directory) / "state"
+            database_path = state_dir / "statememory.db"
+
+            previous_umask = os.umask(0)
+            try:
+                initialize_database(database_path)
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(stat.S_IMODE(state_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(database_path.stat().st_mode), 0o600)
 
     def test_events_table_contains_history_and_provenance_fields(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
