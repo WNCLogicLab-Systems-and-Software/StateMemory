@@ -130,68 +130,123 @@ class ProjectScannerTests(unittest.TestCase):
                 ],
                 check=True,
             )
+            (project / "file.txt").write_text("two", encoding="utf-8")
 
-            events = scan_projects(root, observed_at="2026-08-18T12:00:00-04:00")
+            projects = scan_projects(root)
 
-            project_events = [
-                event for event in events if event.event_type == "project_discovered"
-            ]
-            git_events = [
-                event for event in events if event.event_type == "git_state_observed"
-            ]
-            self.assertEqual(len(project_events), 1)
-            self.assertEqual(len(git_events), 1)
-            self.assertNotIn("file.txt", str(project_events[0].after_state))
-            self.assertNotIn("secret@example.com", str(git_events[0].after_state))
+            self.assertEqual(len(projects), 1)
+            state = projects[0]
+            self.assertEqual(state["name"], "demo")
+            self.assertEqual(state["types"], ["python"])
+            self.assertTrue(state["git"]["is_repo"])
+            self.assertTrue(state["git"]["dirty"])
+            self.assertEqual(
+                state["git"]["remote"],
+                "https://example.com/acme/demo.git",
+            )
+            self.assertNotIn("file.txt", repr(state))
 
 
 class RuntimeScannerTests(unittest.TestCase):
-    def test_scan_runtimes_records_only_allowlisted_version_output(self):
+    def test_scan_runtimes_records_path_version_scope_and_real_path(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            fake_runtime = root / "fake-runtime"
-            fake_runtime.write_text("#!/bin/sh\necho 'fake 1.2.3'\n", encoding="utf-8")
-            fake_runtime.chmod(0o755)
+            bin_dir = Path(temporary_directory) / "bin"
+            bin_dir.mkdir()
+            executable = bin_dir / "demo-runtime"
+            executable.write_text(
+                "#!/bin/sh\necho 'Demo Runtime 1.2.3'\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
 
-            events = scan_runtimes(
-                [RuntimeSpec("fake", str(fake_runtime), ["--version"])],
-                observed_at="2026-08-18T12:00:00-04:00",
+            runtimes = scan_runtimes(
+                specs=(RuntimeSpec("demo", ("demo-runtime",), ("--version",)),),
+                search_path=str(bin_dir),
             )
 
-            self.assertEqual(len(events), 1)
-            self.assertEqual(events[0].event_type, "runtime_observed")
-            self.assertEqual(events[0].after_state["version"], "fake 1.2.3")
+            self.assertEqual(len(runtimes), 1)
+            state = runtimes[0]
+            self.assertEqual(state["name"], "demo")
+            self.assertEqual(state["version"], "Demo Runtime 1.2.3")
+            self.assertEqual(state["executable_path"], str(executable))
+            self.assertEqual(state["real_path"], str(executable.resolve()))
+            self.assertEqual(state["scope"], "custom")
+
+    def test_scan_runtimes_deduplicates_path_aliases_to_same_real_executable(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            first_bin = root / "first-bin"
+            second_bin = root / "second-bin"
+            first_bin.mkdir()
+            second_bin.mkdir()
+            executable = root / "demo-runtime-real"
+            executable.write_text(
+                "#!/bin/sh\necho 'Demo Runtime 1.2.3'\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            (first_bin / "demo-runtime").symlink_to(executable)
+            (second_bin / "demo-runtime").symlink_to(executable)
+
+            runtimes = scan_runtimes(
+                specs=(RuntimeSpec("demo", ("demo-runtime",), ("--version",)),),
+                search_path=os.pathsep.join((str(first_bin), str(second_bin))),
+            )
+
+            self.assertEqual(len(runtimes), 1)
+            self.assertEqual(
+                runtimes[0]["executable_path"],
+                str(first_bin / "demo-runtime"),
+            )
+            self.assertEqual(runtimes[0]["real_path"], str(executable.resolve()))
 
 
-class ObservationPersistenceTests(unittest.TestCase):
-    def test_record_observation_deduplicates_unchanged_state(self):
+class ObservationTests(unittest.TestCase):
+    def test_unchanged_observation_creates_no_history_noise(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             database_path = Path(temporary_directory) / "statememory.db"
             initialize_database(database_path)
+            state = {"branch": "development", "head": "abc", "dirty": False}
 
             first = record_observation(
                 database_path,
-                state_type="runtime",
-                subject="python",
-                state={"version": "Python 3.13.7"},
-                observed_at="2026-08-18T12:00:00-04:00",
-                source="runtime-scan",
-                confidence="high",
+                state_type="project",
+                subject="demo",
+                state=state,
+                observed_at="2026-08-18T19:00:00-04:00",
+                category="project",
+                first_event_type="project_discovered",
+                changed_event_type="project_state_changed",
             )
             second = record_observation(
                 database_path,
-                state_type="runtime",
-                subject="python",
-                state={"version": "Python 3.13.7"},
-                observed_at="2026-08-18T12:10:00-04:00",
-                source="runtime-scan",
-                confidence="high",
+                state_type="project",
+                subject="demo",
+                state=state,
+                observed_at="2026-08-18T19:15:00-04:00",
+                category="project",
+                first_event_type="project_discovered",
+                changed_event_type="project_state_changed",
+            )
+            changed = record_observation(
+                database_path,
+                state_type="project",
+                subject="demo",
+                state={"branch": "development", "head": "def", "dirty": False},
+                observed_at="2026-08-18T19:30:00-04:00",
+                category="project",
+                first_event_type="project_discovered",
+                changed_event_type="project_state_changed",
             )
 
-            self.assertIsNotNone(first)
-            self.assertIsNone(second)
             events = list_events(database_path, limit=10)
-            self.assertEqual(len(events), 1)
+            self.assertTrue(first.changed)
+            self.assertFalse(second.changed)
+            self.assertTrue(changed.changed)
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[0]["event_type"], "project_state_changed")
+            self.assertEqual(events[0]["observation_type"], "observed")
+            self.assertEqual(events[1]["event_type"], "project_discovered")
 
 
 if __name__ == "__main__":
