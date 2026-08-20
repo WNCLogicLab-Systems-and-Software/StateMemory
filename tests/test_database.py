@@ -56,6 +56,18 @@ class DatabaseInitializationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(state_dir.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(database_path.stat().st_mode), 0o600)
 
+    def test_initialize_database_rejects_existing_database_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            target_path = root / "elsewhere.db"
+            database_path = root / "statememory.db"
+
+            sqlite3.connect(target_path).close()
+            database_path.symlink_to(target_path)
+
+            with self.assertRaisesRegex(RuntimeError, "symlink"):
+                initialize_database(database_path)
+
     def test_events_table_contains_history_and_provenance_fields(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             database_path = Path(temporary_directory) / "statememory.db"
