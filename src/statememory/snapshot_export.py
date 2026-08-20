@@ -123,7 +123,8 @@ def publish_current_snapshot(
         raise ProtocolValidationError("snapshot_too_large")
 
     export_path = Path(export_path)
-    export_path.parent.mkdir(parents=True, exist_ok=True)
+    export_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    export_path.parent.chmod(0o700)
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -139,6 +140,7 @@ def publish_current_snapshot(
             os.fsync(handle.fileno())
         os.replace(temporary_path, export_path)
         temporary_path = None
+        export_path.chmod(0o600)
         return export_path
     finally:
         if temporary_path is not None:

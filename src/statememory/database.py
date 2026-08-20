@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,19 @@ class EventRecord:
 def initialize_database(database_path: Path) -> None:
     """Create or migrate the StateMemory database without losing history."""
     database_path = Path(database_path)
-    database_path.parent.mkdir(parents=True, exist_ok=True)
+    database_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    database_path.parent.chmod(0o700)
+
+    if database_path.exists():
+        database_path.chmod(0o600)
+    else:
+        descriptor = os.open(
+            database_path,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o600,
+        )
+        os.close(descriptor)
+
     connection = sqlite3.connect(database_path)
 
     try:

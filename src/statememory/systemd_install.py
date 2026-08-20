@@ -18,8 +18,8 @@ def render_user_units(*, repo_root: Path, interval_minutes: int = 15) -> dict[st
     if interval_minutes < 1:
         raise ValueError("interval_minutes must be at least 1")
 
-    observer = f"""[Unit]\nDescription=LogicLab StateMemory resident observer\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\nType=simple\nWorkingDirectory={root}\nEnvironment=PYTHONPATH={root / 'src'}\nExecStart=/usr/bin/python3 -m statememory.cli observe\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"""
-    service = f"""[Unit]\nDescription=LogicLab StateMemory workstation observation scan\n\n[Service]\nType=oneshot\nWorkingDirectory={root}\nEnvironment=PYTHONPATH={root / 'src'}\nExecStart=/usr/bin/python3 -m statememory.cli scan\n\n[Install]\nWantedBy=default.target\n"""
+    observer = f"""[Unit]\nDescription=LogicLab StateMemory resident observer\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\nType=simple\nWorkingDirectory={root}\nEnvironment=PYTHONPATH={root / 'src'}\nExecStart=/usr/bin/python3 -m statememory.cli observe\nUMask=0077\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"""
+    service = f"""[Unit]\nDescription=LogicLab StateMemory workstation observation scan\n\n[Service]\nType=oneshot\nWorkingDirectory={root}\nEnvironment=PYTHONPATH={root / 'src'}\nExecStart=/usr/bin/python3 -m statememory.cli scan\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"""
     timer = f"""[Unit]\nDescription=Run LogicLab StateMemory every {interval_minutes} minutes\n\n[Timer]\nOnActiveSec=1min\nOnUnitInactiveSec={interval_minutes}min\nUnit={SERVICE_NAME}\n\n[Install]\nWantedBy=timers.target\n"""
     return {
         OBSERVER_SERVICE_NAME: observer,

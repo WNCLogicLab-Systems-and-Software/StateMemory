@@ -6,6 +6,7 @@ Type=oneshot
 WorkingDirectory=/home/dad/Projects/logiclab-statememory
 Environment=PYTHONPATH=/home/dad/Projects/logiclab-statememory/src
 ExecStart=/usr/bin/python3 -m statememory.cli scan
+UMask=0077
 
 [Install]
 WantedBy=default.target
