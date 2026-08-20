@@ -84,7 +84,7 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 connection.close()
 
-            self.assertEqual(version, 2)
+            self.assertEqual(version, 3)
             self.assertEqual(event_count, 1)
             self.assertEqual(state_table, ("observed_states",))
 

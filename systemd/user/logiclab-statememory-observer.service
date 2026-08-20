@@ -1,0 +1,16 @@
+[Unit]
+Description=LogicLab StateMemory resident observer
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/dad/Projects/logiclab-statememory
+Environment=PYTHONPATH=/home/dad/Projects/logiclab-statememory/src
+ExecStart=/usr/bin/python3 -m statememory.cli observe
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
