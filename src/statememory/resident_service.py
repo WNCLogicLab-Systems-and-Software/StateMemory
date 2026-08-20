@@ -11,10 +11,16 @@ import threading
 from statememory.bear_ingest import BearProvenanceServer
 from statememory.bear_views import render_bear_views_safely
 from statememory.config import ObserverConfig
-from statememory.database import initialize_database
+from statememory.coverage import CoverageRecord
+from statememory.database import (
+    initialize_database,
+    list_collector_coverage,
+    put_collector_coverage,
+)
 from statememory.live_server import LiveEventServer
 from statememory.resident_observer import ResidentObserver
 from statememory.snapshot_export import publish_current_snapshot
+from statememory.targeted_observation import run_targeted_observation
 
 
 DEFAULT_RENDER_POLL_SECONDS = 1.0
@@ -43,10 +49,38 @@ def run_resident_service(
     export_path = config.export_root / "current-v1.json"
 
     initialize_database(config.database_path)
+    startup_observed_at = _utc_now()
+    startup_collectors = ["projects"]
+    if config.provenance.project_descriptors:
+        startup_collectors.append("project-descriptors")
+    if config.provenance.project_environments_enabled:
+        startup_collectors.append("project-python-environments")
+    if config.provenance.nvm_enabled:
+        startup_collectors.append("nvm")
+    if config.provenance.uv_enabled:
+        startup_collectors.append("uv")
+    if config.provenance.rustup_enabled:
+        startup_collectors.append("rustup")
+
+    for collector_key in startup_collectors:
+        try:
+            run_targeted_observation(
+                config.database_path,
+                collector_key,
+                config,
+                startup_observed_at,
+            )
+        except Exception:
+            _mark_startup_reconciliation_failed(
+                config.database_path,
+                collector_key,
+            )
+            continue
+
     publish_current_snapshot(
         config.database_path,
         export_path,
-        generated_at=_utc_now(),
+        generated_at=startup_observed_at,
     )
     render_bear_views_safely(
         config.generated_root,
@@ -79,6 +113,33 @@ def run_resident_service(
         live_server.close()
         if render_thread is not None and render_thread is not threading.current_thread():
             render_thread.join(timeout=max(1.0, render_poll_seconds * 2))
+
+
+
+def _mark_startup_reconciliation_failed(
+    database_path: Path,
+    collector_key: str,
+) -> None:
+    existing = {
+        record.collector_id: record
+        for record in list_collector_coverage(database_path)
+    }
+    previous = existing.get(collector_key)
+
+    put_collector_coverage(
+        database_path,
+        CoverageRecord(
+            collector_id=collector_key,
+            delivery_mode="live_watched",
+            coverage_status="degraded",
+            last_success_at=(
+                previous.last_success_at
+                if previous is not None
+                else None
+            ),
+            reason_code="startup-reconciliation-failed",
+        ),
+    )
 
 
 def _render_bear_changes(
