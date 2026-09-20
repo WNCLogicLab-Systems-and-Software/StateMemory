@@ -4,9 +4,14 @@
 //! V1 remains the behavioral reference until explicit parity and promotion gates pass.
 
 pub mod bear_ingest;
+pub mod config;
 pub mod coverage;
 pub mod ipc;
+pub mod lifecycle;
+pub mod linux_inotify;
+pub mod observation;
 pub mod protocol;
+pub mod resident_observer;
 pub mod snapshot;
 pub mod storage;
 
