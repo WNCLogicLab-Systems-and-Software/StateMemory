@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **Active while GitHub Actions capacity is unavailable**
+Status: **V1 parity locally verified; new V2 work continues in offline-verification mode**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -15,6 +15,18 @@ During offline-verification mode:
 5. No V2-only Core/Desktop/Gaming expansion should be treated as production-ready until the accumulated local bundle passes.
 6. The active V1 user service must not be switched to Rust.
 7. GitHub-hosted CI is manual-only to avoid consuming unavailable/limited Actions capacity.
+
+## Locally verified parity baseline
+
+Commit `f36fbcf` completed the full local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=19 FAIL=0 SKIP=0
+```
+
+Verified locally on Kubuntu/Linux with Rust 1.93.1 and Python 3.13.15. The run covered the current Rust test suite, Clippy with warnings denied, V1 regression, scan/snapshot behavior, APT reconstruction/idempotency, history, deployment dry-run, and V1↔V2 shadow snapshot parity.
+
+This closes the accumulated V1-parity verification debt for that commit. New Phase 3+ work creates new verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -33,92 +45,92 @@ Everything listed below must therefore be considered **implemented but awaiting 
 
 ### Rust compile/tooling
 
-- [ ] `cargo fmt --check`
-- [ ] `cargo check --locked`
-- [ ] `cargo test --locked`
-- [ ] `cargo build --locked`
-- [ ] `cargo clippy --locked --all-targets -- -D warnings` when Clippy is available
+- [x] `cargo fmt --check`
+- [x] `cargo check --locked`
+- [x] `cargo test --locked`
+- [x] `cargo build --locked`
+- [x] `cargo clippy --locked --all-targets -- -D warnings` when Clippy is available
 
 ### Contract and persistence
 
-- [ ] V1 schema-v3 database initialization/migration tests pass
-- [ ] deterministic event identity remains idempotent
-- [ ] observed-state and coverage round trips pass
-- [ ] BEAR source-event duplicate handling passes
-- [ ] reused BEAR event ID with changed payload is rejected
-- [ ] secret-prone BEAR fields never persist
-- [ ] snapshot/live/BEAR protocol fixture tests pass
-- [ ] `current-v1.json` remains bounded and V1-valid
-- [ ] private filesystem permissions remain correct
+- [x] V1 schema-v3 database initialization/migration tests pass
+- [x] deterministic event identity remains idempotent
+- [x] observed-state and coverage round trips pass
+- [x] BEAR source-event duplicate handling passes
+- [x] reused BEAR event ID with changed payload is rejected
+- [x] secret-prone BEAR fields never persist
+- [x] snapshot/live/BEAR protocol fixture tests pass
+- [x] `current-v1.json` remains bounded and V1-valid
+- [x] private filesystem permissions remain correct
 
 ### Runtime/developer collectors
 
-- [ ] PATH runtime inventory tests pass
-- [ ] runtime aliases deduplicate by resolved executable
-- [ ] nvm inventory discovers multiple installed Node versions
-- [ ] uv Python inventory passes
-- [ ] rustup toolchain inventory passes
-- [ ] failed version probes retain only sanitized status
-- [ ] project-local Python environments remain distinct from base Python
-- [ ] stable runtime identity/reconciliation tests pass
-- [ ] PATH deactivation does not fabricate uninstall/removal history
-- [ ] project descriptor fingerprint tests pass
-- [ ] bounded runtime requirements extraction passes
-- [ ] targeted refresh works for projects, descriptors, project venvs, nvm, uv and rustup
+- [x] PATH runtime inventory tests pass
+- [x] runtime aliases deduplicate by resolved executable
+- [x] nvm inventory discovers multiple installed Node versions
+- [x] uv Python inventory passes
+- [x] rustup toolchain inventory passes
+- [x] failed version probes retain only sanitized status
+- [x] project-local Python environments remain distinct from base Python
+- [x] stable runtime identity/reconciliation tests pass
+- [x] PATH deactivation does not fabricate uninstall/removal history
+- [x] project descriptor fingerprint tests pass
+- [x] bounded runtime requirements extraction passes
+- [x] targeted refresh works for projects, descriptors, project venvs, nvm, uv and rustup
 
 ### APT/package history
 
-- [ ] rotated APT log ordering passes
-- [ ] plain/gzip APT history reading passes
-- [ ] install/upgrade/remove/purge parser tests pass
-- [ ] reconstructed import is idempotent
-- [ ] history cutoff filtering passes
-- [ ] dry-run creates no database
-- [ ] repeated real import reports duplicate rather than adding another event
+- [x] rotated APT log ordering passes
+- [x] plain/gzip APT history reading passes
+- [x] install/upgrade/remove/purge parser tests pass
+- [x] reconstructed import is idempotent
+- [x] history cutoff filtering passes
+- [x] dry-run creates no database
+- [x] repeated real import reports duplicate rather than adding another event
 
 ### Full scan and snapshot behavior
 
-- [ ] one-shot `statememoryd scan` completes on a fixture project tree
-- [ ] scan produces `current-v1.json`
-- [ ] Python V1 protocol validator accepts the Rust-produced snapshot
-- [ ] collector coverage semantics match V1
-- [ ] removal reconciliation occurs only with authoritative coverage
-- [ ] legacy runtime current-state migration creates no fake event
-- [ ] generated revision/snapshot identity is deterministic for equivalent events
+- [x] one-shot `statememoryd scan` completes on a fixture project tree
+- [x] scan produces `current-v1.json`
+- [x] Python V1 protocol validator accepts the Rust-produced snapshot
+- [x] collector coverage semantics match V1
+- [x] removal reconciliation occurs only with authoritative coverage
+- [x] legacy runtime current-state migration creates no fake event
+- [x] generated revision/snapshot identity is deterministic for equivalent events
 
 ### IPC / resident service
 
-- [ ] same-user `SO_PEERCRED` tests pass on Linux
-- [ ] runtime/socket parent permissions pass
-- [ ] live event server publishes complete NDJSON
-- [ ] internal fields do not cross the live wire
-- [ ] bounded queue drops a slow client without blocking publication
-- [ ] BEAR provenance server handles persisted/duplicate/rejected ACKs
-- [ ] resident observer routes inotify → debounce → targeted refresh → durable event
-- [ ] project topology change rebuilds watches
+- [x] same-user `SO_PEERCRED` tests pass on Linux
+- [x] runtime/socket parent permissions pass
+- [x] live event server publishes complete NDJSON
+- [x] internal fields do not cross the live wire
+- [x] bounded queue drops a slow client without blocking publication
+- [x] BEAR provenance server handles persisted/duplicate/rejected ACKs
+- [x] resident observer routes inotify → debounce → targeted refresh → durable event
+- [x] project topology change rebuilds watches
 - [ ] SIGINT/SIGTERM shuts observer and sockets down cleanly
-- [ ] explicit runtime-directory service test leaves no stale socket
+- [x] explicit runtime-directory service test leaves no stale socket
 
 ### CLI / deployment
 
-- [ ] no-argument daemon identity smoke passes
-- [ ] `statememoryd help` passes
-- [ ] `statememoryd scan --dry-run` creates no database, snapshot, or generated output
-- [ ] `statememoryd scan` passes
-- [ ] `statememoryd reconstruct-apt --dry-run` passes
-- [ ] `statememoryd history --summary` matches V1 aggregate counts
+- [x] no-argument daemon identity smoke passes
+- [x] `statememoryd help` passes
+- [x] `statememoryd scan --dry-run` creates no database, snapshot, or generated output
+- [x] `statememoryd scan` passes
+- [x] `statememoryd reconstruct-apt --dry-run` passes
+- [x] `statememoryd history --summary` matches V1 aggregate counts
 - [ ] `statememoryd observe` startup/shutdown passes
-- [ ] `statememoryd systemd-install --dry-run` writes nothing
-- [ ] real systemd install writes exactly the three approved user units
-- [ ] installer never calls `systemctl`, `sudo`, enable or start
+- [x] `statememoryd systemd-install --dry-run` writes nothing
+- [x] real systemd install writes exactly the three approved user units
+- [x] installer never calls `systemctl`, `sudo`, enable or start
 
 ### V1 regression + V1↔V2 parity
 
-- [ ] complete Python V1 pytest suite still passes
-- [ ] shadow comparator can run V1 and V2 against the same project tree
-- [ ] shadow comparator reports no unexpected snapshot differences
+- [x] complete Python V1 pytest suite still passes
+- [x] shadow comparator can run V1 and V2 against the same project tree
+- [x] shadow comparator reports no unexpected snapshot differences
 - [ ] any intentional V2 differences are documented and versioned rather than silently accepted
-- [ ] representative fixture comparison covers project/Git/runtime/environment data
+- [x] representative fixture comparison covers project/Git/runtime/environment data
 - [ ] representative real-workstation comparison is performed before promotion
 
 ## One-command local verification
