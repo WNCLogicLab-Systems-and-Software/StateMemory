@@ -188,6 +188,29 @@ That run verified the previous V1/Core surfaces plus:
 
 Python V1 remains the active service. This checkpoint verifies the first Developer V2 slice; it is not service-promotion evidence.
 
+## Historical diagnostics
+
+Historical diagnostics begin from the verified Developer checkpoint `95e52d9`.
+
+The first diagnostic slice adds the read-only command:
+
+```bash
+statememoryd project-diagnose --project NAME [--database PATH] [--limit N]
+```
+
+The report combines:
+
+- the latest explicit known-good project checkpoint;
+- the current hash-level project/environment/runtime diff;
+- an ordered bounded timeline of relevant V1 and V2 events observed after that checkpoint;
+- durable event IDs and source streams for traceability;
+- current collector coverage limitations;
+- explicit `causation: not-inferred`.
+
+Privacy rules remain unchanged. Path-bearing V1 runtime subjects are converted to bounded runtime labels or opaque hashes before diagnostic output. The timeline does not expose source contents, command output, logs, credentials, or unrestricted paths.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `95e52d9` with `PASS=35 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
