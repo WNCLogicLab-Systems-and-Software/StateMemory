@@ -4,8 +4,8 @@
 //! V1 remains the behavioral reference until explicit parity and promotion gates pass.
 
 pub mod bear_ingest;
-pub mod config;
 pub mod collectors;
+pub mod config;
 pub mod coverage;
 pub mod ipc;
 pub mod lifecycle;
