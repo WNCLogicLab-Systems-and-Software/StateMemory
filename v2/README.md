@@ -235,6 +235,24 @@ That run verified the previous V1/Core/Developer surfaces plus:
 
 Python V1 remains the active service. This checkpoint verifies the first historical-correlation slice; it is not service-promotion evidence.
 
+## Grouped diagnostics
+
+Grouped diagnostics continue from the verified historical-diagnostics checkpoint `acba868`.
+
+The diagnostic report now derives deterministic evidence groups from the current checkpoint diff and ordered candidate timeline:
+
+- `project-state` — project/Git state changes;
+- `build-dependency-inputs` — Developer descriptor/environment changes;
+- `runtime-toolchain` — runtime/toolchain additions, removals, or state changes;
+- `system-software-context` — V1 system software/package context;
+- `system-context` — Core V2 system context.
+
+Each group records its evidence basis, bounded signals, first/last observed timestamps, and durable event references. Event references preserve chronological timeline order.
+
+Groups are **not rankings**. They contain no score, probability, likelihood, severity, or preferred suspect. Every group reports `interpretation: candidate-change-group` and `causation: not-inferred`.
+
+This grouped slice is **implemented but not yet locally verified**. The last green baseline remains `acba868` with `PASS=36 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
