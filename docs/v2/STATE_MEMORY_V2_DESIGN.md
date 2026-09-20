@@ -395,6 +395,8 @@ Initial implementation:
 
 Grouped diagnostic evidence is derived deterministically from those same facts. Grouping exists only to make the evidence understandable to downstream consumers such as TARS/BJARKI; it does not rank suspects or infer probability. Groups retain durable event references, source provenance, bounded signals, and first/last observed timestamps.
 
+Failure-boundary observations are separate from candidate changes. A bounded project outcome may record only build/test + failed/degraded + timestamp + a safe source label. The earliest valid outcome after the known-good checkpoint becomes the first observed failure/degradation boundary. Outcome events are endpoints for the diagnostic window, never candidate causes.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
