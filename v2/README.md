@@ -209,7 +209,31 @@ The report combines:
 
 Privacy rules remain unchanged. Path-bearing V1 runtime subjects are converted to bounded runtime labels or opaque hashes before diagnostic output. The timeline does not expose source contents, command output, logs, credentials, or unrestricted paths.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `95e52d9` with `PASS=35 FAIL=0 SKIP=0`.
+This slice is **locally verified at `acba868` with `PASS=36 FAIL=0 SKIP=0`**.
+
+## Verified historical diagnostics checkpoint
+
+Commit `acba868` is the locally verified historical-diagnostics baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+That run verified the previous V1/Core/Developer surfaces plus:
+
+- read-only `project-diagnose`;
+- latest known-good checkpoint anchoring;
+- current hash-level diff plus ordered post-checkpoint V1/V2 event correlation;
+- durable event IDs and source-stream provenance;
+- mixed V1 descriptor and V2 Developer changes in one chronological report;
+- path/content privacy on diagnostic output;
+- explicit `causation: not-inferred`;
+- full Rust format/check/test/build/Clippy;
+- original V1 regression and V1↔V2 shadow parity.
+
+Python V1 remains the active service. This checkpoint verifies the first historical-correlation slice; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
@@ -259,7 +283,7 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
 6. Core PC profile — **LOCALLY VERIFIED**
 7. Personal Desktop and Developer V2 profiles — **DEVELOPER V2 FOUNDATION LOCALLY VERIFIED**
 8. Gaming profile — pending
-9. known-good checkpoints — **FOUNDATION LOCALLY VERIFIED**; historical correlation — **IN PROGRESS**
+9. known-good checkpoints — **FOUNDATION LOCALLY VERIFIED**; historical correlation — **FIRST SLICE LOCALLY VERIFIED**
 10. shadow comparison and explicit service promotion — pending
 
 Do not switch the active StateMemory user service to Rust merely because the new binary builds. Promotion requires behavioral parity evidence and explicit acceptance.
