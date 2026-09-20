@@ -251,7 +251,31 @@ Each group records its evidence basis, bounded signals, first/last observed time
 
 Groups are **not rankings**. They contain no score, probability, likelihood, severity, or preferred suspect. Every group reports `interpretation: candidate-change-group` and `causation: not-inferred`.
 
-This grouped slice is **implemented but not yet locally verified**. The last green baseline remains `acba868` with `PASS=36 FAIL=0 SKIP=0`.
+This grouped slice is **locally verified at `4e387e6` with `PASS=36 FAIL=0 SKIP=0`**.
+
+## Verified grouped diagnostics checkpoint
+
+Commit `4e387e6` is the locally verified grouped-diagnostics baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+That run verified the historical diagnostic surface plus deterministic grouped evidence:
+
+- project/Git, build/dependency, runtime/toolchain, system-software, and Core-system context groups;
+- durable V1/V2 event references;
+- chronological event-reference preservation;
+- deterministic/deduplicated evidence basis and signals;
+- privacy-safe grouped output;
+- explicit `interpretation: candidate-change-group`;
+- explicit `causation: not-inferred`;
+- no scoring, probability, likelihood, severity, ranking, or preferred-suspect output;
+- full Rust format/check/test/build/Clippy and the existing V1/Core/Developer regression gates.
+
+Python V1 remains the active service. This checkpoint verifies grouped diagnostics only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
