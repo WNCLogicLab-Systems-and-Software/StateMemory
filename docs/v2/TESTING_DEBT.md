@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity locally verified; new V2 work continues in offline-verification mode**
+Status: **V1 parity and Phase 3 Core locally verified; Phase 4 Developer V2 work continues in offline-verification mode**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -27,6 +27,16 @@ SUMMARY PASS=19 FAIL=0 SKIP=0
 Verified locally on Kubuntu/Linux with Rust 1.93.1 and Python 3.13.15. The run covered the current Rust test suite, Clippy with warnings denied, V1 regression, scan/snapshot behavior, APT reconstruction/idempotency, history, deployment dry-run, and V1↔V2 shadow snapshot parity.
 
 This closes the accumulated V1-parity verification debt for that commit. New Phase 3+ work creates new verification debt from this baseline.
+
+## Locally verified Core baseline
+
+Commit `bb4ba8c` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=29 FAIL=0 SKIP=0
+```
+
+This verifies the Phase 3 Core implementation and preserves the earlier V1-parity guarantees. New Phase 4+ work creates new verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -139,43 +149,43 @@ These checks apply to work added after the locally verified `f36fbcf` parity bas
 
 ### Core PC preview
 
-- [ ] `statememoryd core-preview` compiles and reports `persisted: false`
-- [ ] core preview does not create or modify the StateMemory database
-- [ ] core preview does not change V1 event revision or `current-v1.json`
-- [ ] OS/kernel/boot collector reports bounded structural identity
-- [ ] hardware collector excludes DMI serial numbers and product UUIDs
-- [ ] CPU/memory collector reports only bounded structural capacity/identity
-- [ ] storage collector excludes drive serial/WWN identity
-- [ ] graphics collector exposes bounded PCI IDs/driver without serial identity
-- [ ] network collector excludes MAC addresses, IP addresses, SSIDs, and credentials
-- [ ] power collector excludes power-supply serial identity
-- [ ] thermal collector reports bounded zone type/temperature without arbitrary sensor content
-- [ ] unavailable Core sources report degraded/unavailable coverage rather than false absence
-- [ ] Phase 3 tests pass under `cargo test --locked`
-- [ ] desktop/session collector reads only allowlisted bounded environment identity
-- [ ] display collector never reads or publishes EDID
-- [ ] audio/input identities remain stable across kernel card/event renumbering
-- [ ] USB collector excludes serials and aggregates identical devices
-- [ ] filesystem collector stores safe mount classes/types rather than arbitrary mount paths
-- [ ] transient virtual/container network interfaces are excluded from Core
-- [ ] failed user/system service collection stores unit/load/active/sub only, with no descriptions or journals
-- [ ] service probes enforce timeout and output bounds
-- [ ] pressure metrics refresh current state without generating history churn
-- [ ] V2 storage rejects secret-prone/unique-identifier keys before persistence
-- [ ] corrupted unsafe V2 state is rejected again before current-v2 publication
-- [ ] V2 snapshot protocol enforces recursive bounds, profiles, timestamps, coverage, and state-object shape
-- [ ] invalid Core observed_at is rejected before database creation
-- [ ] `statememoryd v2-history --summary` is read-only and reports isolated V2 events
-- [ ] Phase 3 remains Clippy-clean with `-D warnings`
-- [ ] V2 extension schema coexists with V1 schema version 3 without modifying it
-- [ ] V2 events advance only the V2 revision counter
-- [ ] Core persistence writes only `v2_*` tables
-- [ ] complete Core collectors reconcile removed evidence; degraded/unavailable collectors preserve prior evidence
-- [ ] thermal-only changes refresh current state without adding history events
-- [ ] power capacity-only changes refresh current state without adding history events
-- [ ] `current-v2.json` is private, atomic, bounded, and contains only V2 state
-- [ ] Core scan does not create or modify `current-v1.json`
-- [ ] Core scan leaves the V1 event revision unchanged in an isolated database
+- [x] `statememoryd core-preview` compiles and reports `persisted: false`
+- [x] core preview does not create or modify the StateMemory database
+- [x] core preview does not change V1 event revision or `current-v1.json`
+- [x] OS/kernel/boot collector reports bounded structural identity
+- [x] hardware collector excludes DMI serial numbers and product UUIDs
+- [x] CPU/memory collector reports only bounded structural capacity/identity
+- [x] storage collector excludes drive serial/WWN identity
+- [x] graphics collector exposes bounded PCI IDs/driver without serial identity
+- [x] network collector excludes MAC addresses, IP addresses, SSIDs, and credentials
+- [x] power collector excludes power-supply serial identity
+- [x] thermal collector reports bounded zone type/temperature without arbitrary sensor content
+- [x] unavailable Core sources report degraded/unavailable coverage rather than false absence
+- [x] Phase 3 tests pass under `cargo test --locked`
+- [x] desktop/session collector reads only allowlisted bounded environment identity
+- [x] display collector never reads or publishes EDID
+- [x] audio/input identities remain stable across kernel card/event renumbering
+- [x] USB collector excludes serials and aggregates identical devices
+- [x] filesystem collector stores safe mount classes/types rather than arbitrary mount paths
+- [x] transient virtual/container network interfaces are excluded from Core
+- [x] failed user/system service collection stores unit/load/active/sub only, with no descriptions or journals
+- [x] service probes enforce timeout and output bounds
+- [x] pressure metrics refresh current state without generating history churn
+- [x] V2 storage rejects secret-prone/unique-identifier keys before persistence
+- [x] corrupted unsafe V2 state is rejected again before current-v2 publication
+- [x] V2 snapshot protocol enforces recursive bounds, profiles, timestamps, coverage, and state-object shape
+- [x] invalid Core observed_at is rejected before database creation
+- [x] `statememoryd v2-history --summary` is read-only and reports isolated V2 events
+- [x] Phase 3 remains Clippy-clean with `-D warnings`
+- [x] V2 extension schema coexists with V1 schema version 3 without modifying it
+- [x] V2 events advance only the V2 revision counter
+- [x] Core persistence writes only `v2_*` tables
+- [x] complete Core collectors reconcile removed evidence; degraded/unavailable collectors preserve prior evidence
+- [x] thermal-only changes refresh current state without adding history events
+- [x] power capacity-only changes refresh current state without adding history events
+- [x] `current-v2.json` is private, atomic, bounded, and contains only V2 state
+- [x] Core scan does not create or modify `current-v1.json`
+- [x] Core scan leaves the V1 event revision unchanged in an isolated database
 
 ## One-command local verification
 
