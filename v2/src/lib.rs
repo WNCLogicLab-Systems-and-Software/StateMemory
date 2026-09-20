@@ -9,6 +9,7 @@ pub mod bear_ingest;
 pub mod collectors;
 pub mod config;
 pub mod coverage;
+pub mod importer;
 pub mod ipc;
 pub mod lifecycle;
 pub mod linux_inotify;
