@@ -5,7 +5,7 @@ use crate::checkpoints::{
 use crate::coverage::CoverageStatus;
 use crate::storage::{list_collector_coverage, StorageError};
 use crate::v2_storage::list_v2_coverage;
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, Duration, FixedOffset};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ use std::path::Path;
 
 const DEFAULT_TIMELINE_LIMIT: usize = 128;
 const MAX_TIMELINE_LIMIT: usize = 512;
+pub const MAX_PRE_FAILURE_WINDOW_MINUTES: u64 = 10_080;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticCandidate {
@@ -58,6 +59,15 @@ pub struct ProjectFailureBoundary {
     pub relation: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreFailureEvidenceWindow {
+    pub minutes: u64,
+    pub start_at: String,
+    pub end_at: String,
+    pub candidate_event_refs: Vec<DiagnosticEventRef>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectDiagnosticReport {
     pub project_id: String,
@@ -70,6 +80,7 @@ pub struct ProjectDiagnosticReport {
     pub groups: Vec<DiagnosticGroup>,
     pub first_failure_or_degradation: Option<ProjectFailureBoundary>,
     pub candidate_event_refs_before_failure: Vec<DiagnosticEventRef>,
+    pub pre_failure_evidence_window: Option<PreFailureEvidenceWindow>,
     pub truncated: bool,
     pub coverage_limitations: Vec<Value>,
 }
@@ -118,6 +129,22 @@ pub fn diagnose_project_since_known_good(
     project_id: &str,
     limit: usize,
 ) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    diagnose_project_since_known_good_with_window(database_path, project_id, limit, None)
+}
+
+pub fn diagnose_project_since_known_good_with_window(
+    database_path: &Path,
+    project_id: &str,
+    limit: usize,
+    pre_failure_window_minutes: Option<u64>,
+) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    if pre_failure_window_minutes.is_some_and(|minutes| {
+        minutes == 0 || minutes > MAX_PRE_FAILURE_WINDOW_MINUTES
+    }) {
+        return Err(CorrelationError::Invalid(
+            "pre-failure window must be between 1 and 10080 minutes",
+        ));
+    }
     let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
         return Ok(None);
     };
@@ -164,6 +191,18 @@ pub fn diagnose_project_since_known_good(
             event_id: candidate.event_id,
         })
         .collect::<Vec<_>>();
+    let pre_failure_evidence_window = match (
+        pre_failure_window_minutes,
+        first_failure_or_degradation.as_ref(),
+    ) {
+        (Some(minutes), Some(failure)) => Some(build_pre_failure_window(
+            database_path,
+            project_id,
+            failure,
+            minutes,
+        )?),
+        _ => None,
+    };
 
     Ok(Some(ProjectDiagnosticReport {
         project_id: project_id.to_owned(),
@@ -176,6 +215,7 @@ pub fn diagnose_project_since_known_good(
         groups,
         first_failure_or_degradation,
         candidate_event_refs_before_failure,
+        pre_failure_evidence_window,
         truncated,
         coverage_limitations: coverage_limitations(database_path)?,
     }))
@@ -211,6 +251,10 @@ pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
             .iter()
             .map(event_ref_to_json)
             .collect::<Vec<_>>(),
+        "pre_failure_evidence_window": report
+            .pre_failure_evidence_window
+            .as_ref()
+            .map(pre_failure_window_to_json),
         "timeline_truncated": report.truncated,
         "coverage_limitations": report.coverage_limitations,
         "causation": "not-inferred",
@@ -360,6 +404,216 @@ fn list_relevant_v2_events(
             source,
             relevance: relevance.to_owned(),
             relation: "observed-after-known-good".to_owned(),
+        });
+    }
+    Ok(result)
+}
+
+fn build_pre_failure_window(
+    database_path: &Path,
+    project_id: &str,
+    failure: &ProjectFailureBoundary,
+    minutes: u64,
+) -> Result<PreFailureEvidenceWindow, CorrelationError> {
+    let failure_time = DateTime::parse_from_rfc3339(&failure.occurred_at)
+        .map_err(|_| CorrelationError::Invalid("invalid failure boundary timestamp"))?;
+    let minutes_i64 = i64::try_from(minutes)
+        .map_err(|_| CorrelationError::Invalid("pre-failure window is too large"))?;
+    let start_time = failure_time - Duration::minutes(minutes_i64);
+    let start_at = start_time.to_rfc3339();
+    let end_at = failure_time.to_rfc3339();
+
+    let mut candidates = Vec::new();
+    candidates.extend(list_windowed_v1_events(
+        database_path,
+        project_id,
+        &start_at,
+        &end_at,
+        MAX_TIMELINE_LIMIT + 1,
+    )?);
+    candidates.extend(list_windowed_v2_events(
+        database_path,
+        project_id,
+        &start_at,
+        &end_at,
+        MAX_TIMELINE_LIMIT + 1,
+    )?);
+    candidates.sort_by(compare_candidates);
+
+    let truncated = candidates.len() > MAX_TIMELINE_LIMIT;
+    if truncated {
+        let excess = candidates.len() - MAX_TIMELINE_LIMIT;
+        candidates.drain(0..excess);
+    }
+
+    Ok(PreFailureEvidenceWindow {
+        minutes,
+        start_at,
+        end_at,
+        candidate_event_refs: candidates
+            .into_iter()
+            .map(|candidate| DiagnosticEventRef {
+                source_stream: candidate.source_stream,
+                event_id: candidate.event_id,
+            })
+            .collect(),
+        truncated,
+    })
+}
+
+fn list_windowed_v1_events(
+    database_path: &Path,
+    project_id: &str,
+    start_at: &str,
+    end_at: &str,
+    limit: usize,
+) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
+    let connection = Connection::open(database_path)?;
+    let mut statement = connection.prepare(
+        "
+        SELECT id, occurred_at, event_type, category, subject, source,
+               before_state, after_state
+        FROM events
+        WHERE datetime(occurred_at) >= datetime(?)
+          AND datetime(occurred_at) < datetime(?)
+          AND (
+              (category = 'project' AND subject = ?)
+              OR category = 'software'
+          )
+        ORDER BY datetime(occurred_at) DESC, id DESC
+        LIMIT ?
+        ",
+    )?;
+    let rows = statement.query_map(
+        params![start_at, end_at, project_id, limit as i64],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        },
+    )?;
+
+    let mut result = Vec::new();
+    for row in rows {
+        let (event_id, occurred_at, event_type, category, subject, source, before, after_state) =
+            row?;
+        let before = parse_optional_json(before)?;
+        let after_state = parse_optional_json(after_state)?;
+        let Some(relevance) = v1_relevance(
+            project_id,
+            &category,
+            &subject,
+            before.as_ref(),
+            after_state.as_ref(),
+        ) else {
+            continue;
+        };
+        result.push(DiagnosticCandidate {
+            event_id,
+            occurred_at,
+            source_stream: "v1".to_owned(),
+            event_type,
+            category: category.clone(),
+            subject: sanitize_v1_subject(
+                &category,
+                &subject,
+                before.as_ref(),
+                after_state.as_ref(),
+            ),
+            source,
+            relevance: relevance.to_owned(),
+            relation: "observed-in-pre-failure-window".to_owned(),
+        });
+    }
+    Ok(result)
+}
+
+fn list_windowed_v2_events(
+    database_path: &Path,
+    project_id: &str,
+    start_at: &str,
+    end_at: &str,
+    limit: usize,
+) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
+    let connection = Connection::open(database_path)?;
+    let has_events: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_events {
+        return Ok(Vec::new());
+    }
+
+    let developer_subject = format!("developer-project:{project_id}");
+    let mut statement = connection.prepare(
+        "
+        SELECT id, occurred_at, event_type, category, subject, source
+        FROM v2_events
+        WHERE datetime(occurred_at) >= datetime(?)
+          AND datetime(occurred_at) < datetime(?)
+          AND event_type != 'project_checkpoint_recorded'
+          AND event_type != 'project_outcome_observed'
+          AND (
+              subject = ?
+              OR subject = ?
+              OR source = 'statememory-v2-developer'
+              OR source = 'statememory-v2-core'
+          )
+        ORDER BY datetime(occurred_at) DESC, id DESC
+        LIMIT ?
+        ",
+    )?;
+    let rows = statement.query_map(
+        params![
+            start_at,
+            end_at,
+            developer_subject,
+            project_id,
+            limit as i64
+        ],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        },
+    )?;
+
+    let developer_subject = format!("developer-project:{project_id}");
+    let mut result = Vec::new();
+    for row in rows {
+        let (event_id, occurred_at, event_type, category, subject, source) = row?;
+        let relevance = if subject == developer_subject || subject == project_id {
+            "project"
+        } else if source == "statememory-v2-developer" {
+            "developer-context"
+        } else if source == "statememory-v2-core" {
+            "system-context"
+        } else {
+            continue;
+        };
+        result.push(DiagnosticCandidate {
+            event_id,
+            occurred_at,
+            source_stream: "v2".to_owned(),
+            event_type,
+            category,
+            subject,
+            source,
+            relevance: relevance.to_owned(),
+            relation: "observed-in-pre-failure-window".to_owned(),
         });
     }
     Ok(result)
@@ -710,6 +964,22 @@ fn event_ref_to_json(event: &DiagnosticEventRef) -> Value {
     })
 }
 
+fn pre_failure_window_to_json(window: &PreFailureEvidenceWindow) -> Value {
+    json!({
+        "minutes": window.minutes,
+        "start_at": window.start_at,
+        "end_at": window.end_at,
+        "candidate_event_refs": window
+            .candidate_event_refs
+            .iter()
+            .map(event_ref_to_json)
+            .collect::<Vec<_>>(),
+        "truncated": window.truncated,
+        "interpretation": "bounded-pre-failure-temporal-window",
+        "causation": "not-inferred",
+    })
+}
+
 fn failure_boundary_to_json(failure: &ProjectFailureBoundary) -> Value {
     json!({
         "event_id": failure.event_id,
@@ -992,6 +1262,100 @@ mod tests {
         assert!(serialized.contains("first-observed-failure-or-degradation-after-known-good"));
         assert!(!serialized.contains("cargo-build"));
         assert!(serialized.contains("\"causation\":\"not-inferred\""));
+    }
+
+    #[test]
+    fn pre_failure_window_is_independent_of_full_timeline_limit() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_known_good(&database);
+
+        for (occurred_at, subject) in [
+            ("2026-09-20T20:06:00Z", "old-change"),
+            ("2026-09-20T20:09:30Z", "near-change"),
+        ] {
+            record_event(
+                &database,
+                NewEvent {
+                    occurred_at,
+                    recorded_at: occurred_at,
+                    event_type: "software_updated",
+                    category: "software",
+                    subject,
+                    source: "test",
+                    observation_type: "observed",
+                    confidence: "direct",
+                    before_state: None,
+                    after_state: Some(&json!({"name": subject, "project": "demo"})),
+                    details: None,
+                    event_key: None,
+                },
+            )
+            .unwrap();
+        }
+        let connection = Connection::open(&database).unwrap();
+        let near_event_id: i64 = connection
+            .query_row(
+                "SELECT id FROM events WHERE subject = 'near-change'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(connection);
+
+        record_project_outcome(
+            &database,
+            ProjectOutcomeRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:10:00Z",
+                kind: ProjectOutcomeKind::Tests,
+                status: ProjectOutcomeStatus::Failed,
+                source_label: "cargo-test",
+            },
+        )
+        .unwrap();
+
+        let report = diagnose_project_since_known_good_with_window(
+            &database,
+            "demo",
+            1,
+            Some(1),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(report.truncated);
+        let window = report.pre_failure_evidence_window.unwrap();
+        assert_eq!(window.minutes, 1);
+        assert_eq!(
+            window.candidate_event_refs,
+            vec![DiagnosticEventRef {
+                source_stream: "v1".to_owned(),
+                event_id: near_event_id,
+            }]
+        );
+        assert!(!window.truncated);
+    }
+
+    #[test]
+    fn pre_failure_window_rejects_zero_and_excessive_ranges() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_known_good(&database);
+
+        assert!(diagnose_project_since_known_good_with_window(
+            &database,
+            "demo",
+            20,
+            Some(0),
+        )
+        .is_err());
+        assert!(diagnose_project_since_known_good_with_window(
+            &database,
+            "demo",
+            20,
+            Some(MAX_PRE_FAILURE_WINDOW_MINUTES + 1),
+        )
+        .is_err());
     }
 
     #[test]
