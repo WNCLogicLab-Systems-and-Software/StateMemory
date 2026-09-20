@@ -428,6 +428,55 @@ pub fn get_event_by_source_event_id(
         .map_err(StorageError::from)
 }
 
+pub fn get_observed_state(
+    database_path: &Path,
+    state_type: &str,
+    subject: &str,
+) -> StorageResult<Option<Value>> {
+    let connection = Connection::open(database_path)?;
+    let state_json: Option<String> = connection
+        .query_row(
+            "
+            SELECT state_json
+            FROM observed_states
+            WHERE state_type = ? AND subject = ?
+            ",
+            params![state_type, subject],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    state_json
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(StorageError::from)
+}
+
+pub fn list_observed_states(
+    database_path: &Path,
+    state_type: &str,
+) -> StorageResult<Vec<(String, Value)>> {
+    let connection = Connection::open(database_path)?;
+    let mut statement = connection.prepare(
+        "
+        SELECT subject, state_json
+        FROM observed_states
+        WHERE state_type = ?
+        ORDER BY subject ASC
+        ",
+    )?;
+    let rows = statement.query_map(params![state_type], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+
+    let mut result = Vec::new();
+    for row in rows {
+        let (subject, state_json) = row?;
+        result.push((subject, serde_json::from_str(&state_json)?));
+    }
+    Ok(result)
+}
+
 pub fn put_observed_state(
     database_path: &Path,
     state_type: &str,
