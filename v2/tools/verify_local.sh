@@ -412,6 +412,73 @@ assert diff["diff"]["causation"] == "not-inferred"
 print("checkpoint diff detected descriptor-state change without causal claim")
 PY
 
+  run_step "Project diagnose merges V1 and V2 candidate timeline" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" "$TMP/Projects" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+database = Path(sys.argv[2])
+projects = Path(sys.argv[3])
+
+dockerfile = projects / "demo" / "Dockerfile"
+dockerfile.write_text(
+    "FROM rust:1.94\nRUN echo newer-content-must-never-be-published\n",
+    encoding="utf-8",
+)
+
+subprocess.run(
+    [
+        str(binary),
+        "developer-scan",
+        "--database",
+        str(database),
+        "--observed-at",
+        "2026-09-20T20:24:00Z",
+    ],
+    check=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+diagnostic = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-diagnose",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--limit",
+            "32",
+        ],
+        text=True,
+    )
+)["diagnostic"]
+
+assert diagnostic is not None
+assert diagnostic["changed_since_known_good"] is True
+assert diagnostic["causation"] == "not-inferred"
+assert diagnostic["timeline_truncated"] is False
+candidates = diagnostic["candidate_changes"]
+assert candidates
+assert all(item["event_id"] > 0 for item in candidates)
+assert all(item["relation"] == "observed-after-known-good" for item in candidates)
+assert {item["source_stream"] for item in candidates} >= {"v1", "v2"}
+timestamps = [item["occurred_at"] for item in candidates]
+assert timestamps == sorted(timestamps), timestamps
+
+serialized = json.dumps(diagnostic)
+assert "newer-content-must-never-be-published" not in serialized
+assert str(projects) not in serialized
+assert '"causation": "not-inferred"' in serialized
+print("diagnostic candidates", len(candidates), "streams", sorted({item["source_stream"] for item in candidates}))
+PY
+
   cat >"$TMP/history.log" <<'EOF'
 Start-Date: 2026-09-20  12:00:00
 Commandline: apt install alpha
@@ -646,6 +713,7 @@ else
   skip_step "Developer scan preserves V1 and publishes V2 profile" "debug binary was not built"
   skip_step "Project checkpoint record latest idempotency" "debug binary was not built"
   skip_step "Project checkpoint detects later descriptor change" "debug binary was not built"
+  skip_step "Project diagnose merges V1 and V2 candidate timeline" "debug binary was not built"
   skip_step "APT reconstruction dry-run" "debug binary was not built"
   skip_step "APT reconstruction first import" "debug binary was not built"
   skip_step "APT reconstruction idempotent reimport" "debug binary was not built"
