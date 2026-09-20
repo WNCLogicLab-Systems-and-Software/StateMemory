@@ -1,0 +1,441 @@
+use crate::apt_history::parse_apt_history;
+use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
+use crate::config::{
+    config_history_start, default_config_path, default_database_path, expand_user_path,
+    load_observer_config, ConfigError,
+};
+use crate::importer::{import_event_candidates, ImportError};
+use crate::scan::{run_scan, ScanError};
+use crate::storage::{initialize_database, StorageError};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+#[derive(Debug)]
+pub enum CliError {
+    Usage(String),
+    Config(ConfigError),
+    Storage(StorageError),
+    Scan(ScanError),
+    Import(ImportError),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(message) => formatter.write_str(message),
+            Self::Config(error) => write!(formatter, "{error}"),
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Scan(error) => write!(formatter, "{error}"),
+            Self::Import(error) => write!(formatter, "{error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl From<ConfigError> for CliError {
+    fn from(value: ConfigError) -> Self {
+        Self::Config(value)
+    }
+}
+
+impl From<StorageError> for CliError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<ScanError> for CliError {
+    fn from(value: ScanError) -> Self {
+        Self::Scan(value)
+    }
+}
+
+impl From<ImportError> for CliError {
+    fn from(value: ImportError) -> Self {
+        Self::Import(value)
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandOutput {
+    pub value: Value,
+}
+
+pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
+    let Some(command) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage(usage()));
+    };
+
+    match command {
+        "scan" => execute_scan(&args[1..]),
+        "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
+        "help" | "--help" | "-h" => Ok(CommandOutput {
+            value: json!({"help": usage()}),
+        }),
+        other => Err(CliError::Usage(format!(
+            "unsupported StateMemory V2 command: {other}\n{}",
+            usage()
+        ))),
+    }
+}
+
+fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--generated-root",
+            "--observed-at",
+        ],
+        &[],
+        &[],
+    )?;
+
+    let config_path = options.one_path("--config");
+    let database = options.one_path("--database");
+    let projects = options.one_path("--projects-root");
+    let generated = options.one_path("--generated-root");
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+
+    let config = load_observer_config(
+        config_path.as_deref(),
+        database.as_deref(),
+        projects.as_deref(),
+        generated.as_deref(),
+    )?;
+
+    let result = run_scan(
+        &config.database_path,
+        &config,
+        &observed_at,
+        None,
+    )?;
+
+    let coverage = result
+        .coverage
+        .iter()
+        .map(|(collector, input)| {
+            (
+                collector.clone(),
+                json!({
+                    "complete": input.complete,
+                    "status": input.status,
+                }),
+            )
+        })
+        .collect::<Map<_, _>>();
+
+    Ok(CommandOutput {
+        value: json!({
+            "changes": result.changes,
+            "coverage": coverage,
+            "dry_run": false,
+            "project_descriptors": result.project_descriptors,
+            "project_environments": result.project_environments,
+            "projects": result.projects,
+            "runtimes": result.runtimes,
+        }),
+    })
+}
+
+fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--apt-dir",
+            "--utc-offset",
+            "--history-start",
+            "--recorded-at",
+        ],
+        &["--apt-log"],
+        &["--dry-run"],
+    )?;
+
+    let config_path = options
+        .one_path("--config")
+        .or_else(|| Some(default_config_path()));
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let history_start = options
+        .one("--history-start")
+        .map(ToOwned::to_owned)
+        .or(config_history_start(config_path.as_deref())?);
+
+    let utc_offset = options
+        .one("--utc-offset")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| offset_from_history_start(history_start.as_deref()));
+
+    let apt_paths = if let Some(values) = options.many.get("--apt-log") {
+        values
+            .iter()
+            .map(|value| expand_user_path(Path::new(value)))
+            .collect::<Vec<_>>()
+    } else {
+        let apt_dir = options
+            .one_path("--apt-dir")
+            .unwrap_or_else(|| PathBuf::from("/var/log/apt"));
+        discover_apt_history_logs(&apt_dir)
+    };
+
+    if apt_paths.is_empty() {
+        return Err(CliError::Usage("no APT history logs found".to_owned()));
+    }
+
+    let log_text = read_apt_history_files(&apt_paths)?;
+    let candidates = parse_apt_history(&log_text, &utc_offset);
+
+    if options.flag("--dry-run") {
+        let eligible = count_eligible(&candidates, history_start.as_deref())?;
+        return Ok(CommandOutput {
+            value: json!({
+                "candidates": candidates.len(),
+                "dry_run": true,
+                "eligible": eligible,
+                "filtered": candidates.len().saturating_sub(eligible),
+                "logs": apt_paths.len(),
+            }),
+        });
+    }
+
+    initialize_database(&database)?;
+    let recorded_at = options
+        .one("--recorded-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let result = import_event_candidates(
+        &database,
+        &candidates,
+        &recorded_at,
+        history_start.as_deref(),
+    )?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "considered": result.considered,
+            "dry_run": false,
+            "duplicates": result.duplicates,
+            "filtered": result.filtered,
+            "imported": result.imported,
+            "logs": apt_paths.len(),
+        }),
+    })
+}
+
+#[derive(Debug, Default)]
+struct ParsedOptions {
+    one: BTreeMap<String, String>,
+    many: BTreeMap<String, Vec<String>>,
+    flags: Vec<String>,
+}
+
+impl ParsedOptions {
+    fn one(&self, key: &str) -> Option<&str> {
+        self.one.get(key).map(String::as_str)
+    }
+
+    fn one_path(&self, key: &str) -> Option<PathBuf> {
+        self.one(key).map(|value| expand_user_path(Path::new(value)))
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        self.flags.iter().any(|value| value == key)
+    }
+}
+
+fn parse_options(
+    args: &[String],
+    single: &[&str],
+    repeated: &[&str],
+    flags: &[&str],
+) -> Result<ParsedOptions, CliError> {
+    let mut parsed = ParsedOptions::default();
+    let mut index = 0;
+
+    while index < args.len() {
+        let argument = args[index].as_str();
+
+        if flags.contains(&argument) {
+            if !parsed.flags.iter().any(|value| value == argument) {
+                parsed.flags.push(argument.to_owned());
+            }
+            index += 1;
+            continue;
+        }
+
+        if single.contains(&argument) || repeated.contains(&argument) {
+            let value = args
+                .get(index + 1)
+                .ok_or_else(|| CliError::Usage(format!("{argument} requires a value")))?;
+            if value.starts_with("--") {
+                return Err(CliError::Usage(format!("{argument} requires a value")));
+            }
+
+            if single.contains(&argument) {
+                if parsed.one.insert(argument.to_owned(), value.clone()).is_some() {
+                    return Err(CliError::Usage(format!(
+                        "{argument} may only be provided once"
+                    )));
+                }
+            } else {
+                parsed
+                    .many
+                    .entry(argument.to_owned())
+                    .or_default()
+                    .push(value.clone());
+            }
+            index += 2;
+            continue;
+        }
+
+        return Err(CliError::Usage(format!(
+            "unsupported option for StateMemory V2: {argument}"
+        )));
+    }
+
+    Ok(parsed)
+}
+
+fn now_utc() -> String {
+    let now: DateTime<Utc> = SystemTime::now().into();
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn offset_from_history_start(history_start: Option<&str>) -> String {
+    if let Some(value) = history_start {
+        if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+            return parsed.format("%:z").to_string();
+        }
+    }
+
+    Command::new("date")
+        .arg("+%:z")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| value.len() == 6)
+        .unwrap_or_else(|| "+00:00".to_owned())
+}
+
+fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize, CliError> {
+    let Some(history_start) = history_start else {
+        return Ok(events.len());
+    };
+    let boundary = DateTime::parse_from_rfc3339(history_start)
+        .map_err(|_| CliError::Usage("history_start must be RFC3339".to_owned()))?;
+
+    let mut eligible = 0;
+    for event in events {
+        let occurred_at = event
+            .get("occurred_at")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CliError::Usage("APT event missing occurred_at".to_owned()))?;
+        let occurred = DateTime::parse_from_rfc3339(occurred_at)
+            .map_err(|_| CliError::Usage("APT event has invalid occurred_at".to_owned()))?;
+        if occurred >= boundary {
+            eligible += 1;
+        }
+    }
+    Ok(eligible)
+}
+
+fn usage() -> String {
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd help".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn option_parser_rejects_duplicate_single_value_options() {
+        let args = vec![
+            "--database".to_owned(),
+            "one".to_owned(),
+            "--database".to_owned(),
+            "two".to_owned(),
+        ];
+        assert!(parse_options(&args, &["--database"], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn reconstruct_apt_dry_run_does_not_create_database() {
+        let root = tempdir().unwrap();
+        let log = root.path().join("history.log");
+        fs::write(
+            &log,
+            "Start-Date: 2026-08-18  18:33:00\n\
+Commandline: apt install alpha\n\
+Install: alpha:amd64 (1.2.3)\n\
+End-Date: 2026-08-18  18:33:04\n",
+        )
+        .unwrap();
+        let database = root.path().join("state/statememory.db");
+        let args = vec![
+            "reconstruct-apt".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--apt-log".to_owned(),
+            log.to_string_lossy().into_owned(),
+            "--utc-offset".to_owned(),
+            "-04:00".to_owned(),
+            "--dry-run".to_owned(),
+        ];
+
+        let output = execute(&args).unwrap();
+        assert_eq!(output.value["eligible"], 1);
+        assert_eq!(output.value["dry_run"], true);
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn scan_command_uses_explicit_paths_and_publishes_snapshot() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(projects.join("demo")).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        let args = vec![
+            "scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--observed-at".to_owned(),
+            "2026-08-19T19:00:00Z".to_owned(),
+        ];
+
+        let output = execute(&args).unwrap();
+        assert_eq!(output.value["projects"], 1);
+        assert!(database.exists());
+        assert!(database.parent().unwrap().join("export/current-v1.json").exists());
+    }
+}
