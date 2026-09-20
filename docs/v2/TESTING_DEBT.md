@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Phase 3 Core, and Phase 4 Developer foundation locally verified; historical diagnostics now accumulate new debt from `95e52d9`**
+Status: **V1 parity, Core, Developer foundation, and first historical diagnostics slice locally verified; grouped diagnostics now accumulate debt from `acba868`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -47,6 +47,16 @@ SUMMARY PASS=35 FAIL=0 SKIP=0
 ```
 
 This verifies the first Phase 4 Developer V2 slice and preserves the V1/Core guarantees. New historical-diagnostic work creates new verification debt from this baseline.
+
+## Locally verified historical diagnostics baseline
+
+Commit `acba868` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+This verifies the first changed-since-known-good timeline implementation while preserving V1/Core/Developer guarantees. New grouped-diagnostic work creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -233,22 +243,22 @@ These checks apply to work added after the locally verified Developer checkpoint
 
 ### Changed since known good
 
-- [ ] `project-diagnose` returns null when no known-good checkpoint exists
-- [ ] unchanged project immediately after a checkpoint reports no candidate changes
-- [ ] V1 and V2 candidate events are merged in timestamp order
-- [ ] candidate events expose durable event IDs and source streams
-- [ ] project-scoped V1 runtime subjects are sanitized so executable/install paths are not emitted
-- [ ] system software events are bounded and labeled as context rather than proof of causation
-- [ ] V2 Developer and Core events are included as bounded context
-- [ ] checkpoint bookkeeping events are excluded from diagnostic candidates
-- [ ] diagnostic timeline respects the configured limit and reports truncation
-- [ ] current degraded/unavailable collector coverage is surfaced as a limitation
-- [ ] diagnostic output reports `causation: not-inferred`
-- [ ] mixed V1 descriptor + V2 Developer changes are both visible after a known-good checkpoint
-- [ ] diagnostic JSON does not publish Dockerfile contents or project-root paths
-- [ ] historical diagnostics tests pass under `cargo test --locked`
-- [ ] historical diagnostics remain Clippy-clean with `-D warnings`
-- [ ] V1/Core/Developer regression gates remain green
+- [x] `project-diagnose` returns null when no known-good checkpoint exists
+- [x] unchanged project immediately after a checkpoint reports no candidate changes
+- [x] V1 and V2 candidate events are merged in timestamp order
+- [x] candidate events expose durable event IDs and source streams
+- [x] project-scoped V1 runtime subjects are sanitized so executable/install paths are not emitted
+- [x] system software events are bounded and labeled as context rather than proof of causation
+- [x] V2 Developer and Core events are included as bounded context
+- [x] checkpoint bookkeeping events are excluded from diagnostic candidates
+- [x] diagnostic timeline respects the configured limit and reports truncation
+- [x] current degraded/unavailable collector coverage is surfaced as a limitation
+- [x] diagnostic output reports `causation: not-inferred`
+- [x] mixed V1 descriptor + V2 Developer changes are both visible after a known-good checkpoint
+- [x] diagnostic JSON does not publish Dockerfile contents or project-root paths
+- [x] historical diagnostics tests pass under `cargo test --locked`
+- [x] historical diagnostics remain Clippy-clean with `-D warnings`
+- [x] V1/Core/Developer regression gates remain green
 
 ## One-command local verification
 
