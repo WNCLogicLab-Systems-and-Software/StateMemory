@@ -138,9 +138,9 @@ pub fn diagnose_project_since_known_good_with_window(
     limit: usize,
     pre_failure_window_minutes: Option<u64>,
 ) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
-    if pre_failure_window_minutes.is_some_and(|minutes| {
-        minutes == 0 || minutes > MAX_PRE_FAILURE_WINDOW_MINUTES
-    }) {
+    if pre_failure_window_minutes
+        .is_some_and(|minutes| minutes == 0 || minutes > MAX_PRE_FAILURE_WINDOW_MINUTES)
+    {
         return Err(CorrelationError::Invalid(
             "pre-failure window must be between 1 and 10080 minutes",
         ));
@@ -484,21 +484,18 @@ fn list_windowed_v1_events(
         LIMIT ?
         ",
     )?;
-    let rows = statement.query_map(
-        params![start_at, end_at, project_id, limit as i64],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-            ))
-        },
-    )?;
+    let rows = statement.query_map(params![start_at, end_at, project_id, limit as i64], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
+        ))
+    })?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -1315,14 +1312,9 @@ mod tests {
         )
         .unwrap();
 
-        let report = diagnose_project_since_known_good_with_window(
-            &database,
-            "demo",
-            1,
-            Some(1),
-        )
-        .unwrap()
-        .unwrap();
+        let report = diagnose_project_since_known_good_with_window(&database, "demo", 1, Some(1))
+            .unwrap()
+            .unwrap();
         assert!(report.truncated);
         let window = report.pre_failure_evidence_window.unwrap();
         assert_eq!(window.minutes, 1);
@@ -1342,13 +1334,9 @@ mod tests {
         let database = root.path().join("statememory.db");
         seed_known_good(&database);
 
-        assert!(diagnose_project_since_known_good_with_window(
-            &database,
-            "demo",
-            20,
-            Some(0),
-        )
-        .is_err());
+        assert!(
+            diagnose_project_since_known_good_with_window(&database, "demo", 20, Some(0),).is_err()
+        );
         assert!(diagnose_project_since_known_good_with_window(
             &database,
             "demo",
