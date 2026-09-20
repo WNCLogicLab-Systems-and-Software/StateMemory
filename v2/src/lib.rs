@@ -23,6 +23,7 @@ pub mod runtime_identity;
 pub mod scan;
 pub mod snapshot;
 pub mod storage;
+pub mod systemd;
 pub mod targeted_observation;
 
 /// StateMemory ingestion profiles.
