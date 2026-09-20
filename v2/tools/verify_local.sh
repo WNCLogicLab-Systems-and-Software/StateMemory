@@ -495,6 +495,94 @@ print(
     "groups",
     sorted(group_ids),
 )
+
+outcome = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-outcome",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--kind",
+            "tests",
+            "--status",
+            "failed",
+            "--source",
+            "cargo-test",
+            "--observed-at",
+            "2026-09-20T20:25:00Z",
+        ],
+        text=True,
+    )
+)
+assert outcome["recorded"] is True
+failure_event_id = outcome["outcome"]["event_id"]
+
+with_failure = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-diagnose",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--limit",
+            "32",
+        ],
+        text=True,
+    )
+)["diagnostic"]
+
+failure = with_failure["first_observed_failure_or_degradation"]
+assert failure["event_id"] == failure_event_id
+assert failure["occurred_at"] == "2026-09-20T20:25:00Z"
+assert failure["kind"] == "tests"
+assert failure["status"] == "failed"
+assert failure["source_label"] == "cargo-test"
+assert failure["interpretation"] == "observed-outcome-boundary"
+assert failure["causation"] == "not-inferred"
+
+failure_ids = {
+    (item["source_stream"], item["event_id"])
+    for item in with_failure["candidate_event_refs_before_failure"]
+}
+candidate_ids = {
+    (item["source_stream"], item["event_id"])
+    for item in with_failure["candidate_changes"]
+}
+assert failure_ids
+assert failure_ids <= candidate_ids
+assert ("v2", failure_event_id) not in candidate_ids
+assert all(
+    item["occurred_at"] < failure["occurred_at"]
+    for item in with_failure["candidate_changes"]
+)
+
+import sqlite3
+connection = sqlite3.connect(database)
+after_state = connection.execute(
+    "select after_state from v2_events where id=?",
+    (failure_event_id,),
+).fetchone()[0]
+connection.close()
+outcome_state = json.loads(after_state)
+assert set(outcome_state) == {"kind", "status", "source_label"}
+assert outcome_state == {
+    "kind": "tests",
+    "status": "failed",
+    "source_label": "cargo-test",
+}
+print(
+    "first failure",
+    failure["occurred_at"],
+    failure["kind"],
+    failure["status"],
+    "prior candidates",
+    len(failure_ids),
+)
 PY
 
   cat >"$TMP/history.log" <<'EOF'
