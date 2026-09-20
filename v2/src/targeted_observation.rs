@@ -304,7 +304,7 @@ fn persist_runtime_result(
                 .get("source")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
-                == owned_source
+                == owned_source.as_str()
         }),
     )?;
     event_ids.extend(removals.into_iter().filter_map(|result| result.event_id));
