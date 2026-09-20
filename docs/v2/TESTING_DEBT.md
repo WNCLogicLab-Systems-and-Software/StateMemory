@@ -290,6 +290,30 @@ These checks apply to work added after the locally verified historical-diagnosti
 - [x] Rust tests and Clippy remain green
 - [x] V1/Core/Developer/historical regression gates remain green
 
+## Failure-boundary diagnostics verification debt
+
+These checks apply to work added after the locally verified grouped-diagnostics checkpoint `4e387e6`.
+
+- [ ] `project-outcome` requires an already observed project
+- [ ] outcome kind is restricted to `build|tests`
+- [ ] outcome status is restricted to `failed|degraded`
+- [ ] source label is bounded to 1–64 safe identifier bytes
+- [ ] outcome persistence contains only kind/status/source-label structural metadata
+- [ ] outcome persistence never stores commands, stdout/stderr, logs, stack traces, reason text, or arbitrary messages
+- [ ] identical outcome observations are idempotent
+- [ ] `project-diagnose` returns the earliest valid failure/degradation after known-good
+- [ ] later failure observations do not replace the first failure boundary
+- [ ] outcome events are excluded from candidate-change timeline and grouped candidate evidence
+- [ ] candidate event references before the first failure are reported separately
+- [ ] candidate-before-failure references preserve source-stream + durable event ID
+- [ ] no-failure diagnostics continue to return a null boundary
+- [ ] failure boundary reports `interpretation: observed-outcome-boundary`
+- [ ] failure boundary reports `causation: not-inferred`
+- [ ] mixed V1/V2 candidate changes followed by test failure pass the integration gate
+- [ ] failure-boundary diagnostics remain privacy-safe
+- [ ] Rust tests and Clippy remain green
+- [ ] V1/Core/Developer/historical/grouped regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
