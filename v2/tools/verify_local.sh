@@ -96,10 +96,47 @@ if [[ -x "$BIN" ]]; then
   run_step "daemon identity smoke" "$BIN" || true
   run_step "CLI help smoke" "$BIN" help || true
   run_step "Core PC preview smoke" "$BIN" core-preview || true
+
+  run_step "Core preview privacy surface" \
+    python3 - "$BIN" <<'PY'
+import json
+import subprocess
+import sys
+
+payload = json.loads(subprocess.check_output([sys.argv[1], "core-preview"], text=True))
+assert payload["authority"] == "observation-only"
+assert payload["persisted"] is False
+
+forbidden = {
+    "password", "passwd", "token", "api_key", "apikey", "authorization",
+    "cookie", "private_key", "secret", "credential", "credentials",
+    "prompt", "response", "stdout", "stderr", "transcript", "clipboard",
+    "environment", "env", "serial", "serial_number", "product_serial",
+    "uuid", "product_uuid", "machine_id", "wwn", "ssid", "bssid",
+    "wifi_ssid", "wifi_password", "psk", "mac", "mac_address",
+    "ip", "ip_address", "ipv4", "ipv6", "gateway", "hostname",
+    "host_name", "username", "user_name", "edid", "uniq", "imei", "imsi",
+}
+
+def walk(value, path="$"):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            normalized = key.strip().lower().replace("-", "_").replace(" ", "_")
+            assert normalized not in forbidden, (path, key)
+            assert not normalized.endswith(("_password", "_token", "_secret", "_serial", "_serial_number", "_uuid")), (path, key)
+            walk(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            walk(item, f"{path}[{index}]")
+
+walk(payload)
+print("core preview privacy keys clean")
+PY
 else
   skip_step "daemon identity smoke" "debug binary was not built"
   skip_step "CLI help smoke" "debug binary was not built"
   skip_step "Core PC preview smoke" "debug binary was not built"
+  skip_step "Core preview privacy surface" "debug binary was not built"
 fi
 
 TMP="$(mktemp -d -t statememory-v2-verify-XXXXXX)"
@@ -223,6 +260,76 @@ assert database.parent.joinpath("export/current-v2.json").exists()
 print("v1_schema", v1_schema, "v2_schema", v2_schema, "v1_revision", v1_revision, "v2_revision", v2_revision)
 PY
 
+  run_step "Core current-v2 protocol and privacy surface" \
+    python3 - "$TMP/core/state/export/current-v2.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+snapshot = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert snapshot["protocol"] == "logiclab-statememory-v2"
+assert snapshot["schema_version"] == 1
+assert snapshot["v1_compat_revision"] == 0
+assert snapshot["revision"] > 0
+assert snapshot["profiles"] == ["core"]
+
+forbidden = {
+    "password", "passwd", "token", "api_key", "apikey", "authorization",
+    "cookie", "private_key", "secret", "credential", "credentials",
+    "prompt", "response", "stdout", "stderr", "transcript", "clipboard",
+    "environment", "env", "serial", "serial_number", "product_serial",
+    "uuid", "product_uuid", "machine_id", "wwn", "ssid", "bssid",
+    "wifi_ssid", "wifi_password", "psk", "mac", "mac_address",
+    "ip", "ip_address", "ipv4", "ipv6", "gateway", "hostname",
+    "host_name", "username", "user_name", "edid", "uniq", "imei", "imsi",
+}
+
+def walk(value, path="$"):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            normalized = key.strip().lower().replace("-", "_").replace(" ", "_")
+            assert normalized not in forbidden, (path, key)
+            assert not normalized.endswith(("_password", "_token", "_secret", "_serial", "_serial_number", "_uuid")), (path, key)
+            walk(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            walk(item, f"{path}[{index}]")
+
+walk(snapshot)
+print("current-v2 protocol", snapshot["protocol"], "revision", snapshot["revision"])
+PY
+
+  run_step "V2 history summary smoke" \
+    "$BIN" v2-history \
+    --database "$TMP/core/state/statememory.db" \
+    --summary || true
+
+  run_step "Core invalid timestamp non-mutation" \
+    python3 - "$BIN" "$TMP/core-invalid/state/statememory.db" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+binary = sys.argv[1]
+database = Path(sys.argv[2])
+result = subprocess.run(
+    [
+        binary,
+        "core-scan",
+        "--database",
+        str(database),
+        "--observed-at",
+        "not-a-timestamp",
+    ],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+assert result.returncode != 0
+assert not database.exists(), database
+print("invalid timestamp rejected without database creation")
+PY
+
   run_step "systemd install dry-run" \
     "$BIN" systemd-install \
     --executable "$BIN" \
@@ -243,6 +350,9 @@ else
   skip_step "Core scan dry-run leaves database absent" "debug binary was not built"
   skip_step "Core scan isolated V2 persistence" "debug binary was not built"
   skip_step "Core V2 namespace isolation" "debug binary was not built"
+  skip_step "Core current-v2 protocol and privacy surface" "debug binary was not built"
+  skip_step "V2 history summary smoke" "debug binary was not built"
+  skip_step "Core invalid timestamp non-mutation" "debug binary was not built"
   skip_step "systemd install dry-run" "debug binary was not built"
 fi
 
