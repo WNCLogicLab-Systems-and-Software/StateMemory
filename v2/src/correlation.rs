@@ -10,6 +10,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -29,6 +30,23 @@ pub struct DiagnosticCandidate {
     pub relation: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticEventRef {
+    pub source_stream: String,
+    pub event_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticGroup {
+    pub group_id: String,
+    pub label: String,
+    pub evidence_basis: Vec<String>,
+    pub signals: Vec<String>,
+    pub first_observed_at: Option<String>,
+    pub last_observed_at: Option<String>,
+    pub event_refs: Vec<DiagnosticEventRef>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectDiagnosticReport {
     pub project_id: String,
@@ -38,6 +56,7 @@ pub struct ProjectDiagnosticReport {
     pub changed: bool,
     pub diff: ProjectCheckpointDiff,
     pub candidates: Vec<DiagnosticCandidate>,
+    pub groups: Vec<DiagnosticGroup>,
     pub truncated: bool,
     pub coverage_limitations: Vec<Value>,
 }
@@ -115,6 +134,7 @@ pub fn diagnose_project_since_known_good(
 
     let truncated = candidates.len() > effective_limit;
     candidates.truncate(effective_limit);
+    let groups = build_diagnostic_groups(&diff, &candidates);
 
     Ok(Some(ProjectDiagnosticReport {
         project_id: project_id.to_owned(),
@@ -124,6 +144,7 @@ pub fn diagnose_project_since_known_good(
         changed: diff.changed || !candidates.is_empty(),
         diff,
         candidates,
+        groups,
         truncated,
         coverage_limitations: coverage_limitations(database_path)?,
     }))
@@ -149,6 +170,7 @@ pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
             "runtime_changed": report.diff.runtime_changed,
         },
         "candidate_changes": report.candidates.iter().map(candidate_to_json).collect::<Vec<_>>(),
+        "grouped_changes": report.groups.iter().map(group_to_json).collect::<Vec<_>>(),
         "timeline_truncated": report.truncated,
         "coverage_limitations": report.coverage_limitations,
         "causation": "not-inferred",
@@ -391,6 +413,190 @@ fn coverage_limitations(database_path: &Path) -> Result<Vec<Value>, CorrelationE
     Ok(limitations)
 }
 
+fn build_diagnostic_groups(
+    diff: &ProjectCheckpointDiff,
+    candidates: &[DiagnosticCandidate],
+) -> Vec<DiagnosticGroup> {
+    let mut groups = BTreeMap::<String, DiagnosticGroup>::new();
+
+    if diff.project_state_changed || diff.git_head_changed {
+        let group = ensure_group(&mut groups, "project-state");
+        group.evidence_basis.push("state-diff".to_owned());
+        if diff.project_state_changed {
+            group.signals.push("project-state-hash-changed".to_owned());
+        }
+        if diff.git_head_changed {
+            group.signals.push("git-head-changed".to_owned());
+        }
+    }
+
+    if diff.project_environment_changed {
+        let group = ensure_group(&mut groups, "build-dependency-inputs");
+        group.evidence_basis.push("state-diff".to_owned());
+        group
+            .signals
+            .push("project-environment-hash-changed".to_owned());
+    }
+
+    if !diff.runtime_added.is_empty()
+        || !diff.runtime_removed.is_empty()
+        || !diff.runtime_changed.is_empty()
+    {
+        let group = ensure_group(&mut groups, "runtime-toolchain");
+        group.evidence_basis.push("state-diff".to_owned());
+        if !diff.runtime_added.is_empty() {
+            group.signals.push("runtime-added".to_owned());
+        }
+        if !diff.runtime_removed.is_empty() {
+            group.signals.push("runtime-removed".to_owned());
+        }
+        if !diff.runtime_changed.is_empty() {
+            group.signals.push("runtime-state-changed".to_owned());
+        }
+    }
+
+    for candidate in candidates {
+        let group_id = candidate_group_id(candidate);
+        let group = ensure_group(&mut groups, group_id);
+        group.evidence_basis.push("timeline-event".to_owned());
+        group.signals.push(candidate.event_type.clone());
+        group.event_refs.push(DiagnosticEventRef {
+            source_stream: candidate.source_stream.clone(),
+            event_id: candidate.event_id,
+        });
+
+        match &group.first_observed_at {
+            None => group.first_observed_at = Some(candidate.occurred_at.clone()),
+            Some(current) if compare_timestamp_text(&candidate.occurred_at, current).is_lt() => {
+                group.first_observed_at = Some(candidate.occurred_at.clone());
+            }
+            _ => {}
+        }
+        match &group.last_observed_at {
+            None => group.last_observed_at = Some(candidate.occurred_at.clone()),
+            Some(current) if compare_timestamp_text(&candidate.occurred_at, current).is_gt() => {
+                group.last_observed_at = Some(candidate.occurred_at.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let mut result = groups
+        .into_values()
+        .map(|mut group| {
+            dedupe_sort(&mut group.evidence_basis);
+            dedupe_sort(&mut group.signals);
+            group.event_refs.sort_by(|left, right| {
+                left.source_stream
+                    .cmp(&right.source_stream)
+                    .then_with(|| left.event_id.cmp(&right.event_id))
+            });
+            group.event_refs.dedup();
+            group
+        })
+        .collect::<Vec<_>>();
+
+    result.sort_by(|left, right| {
+        compare_optional_timestamps(&left.first_observed_at, &right.first_observed_at)
+            .then_with(|| group_order(&left.group_id).cmp(&group_order(&right.group_id)))
+            .then_with(|| left.group_id.cmp(&right.group_id))
+    });
+    result
+}
+
+fn ensure_group<'a>(
+    groups: &'a mut BTreeMap<String, DiagnosticGroup>,
+    group_id: &str,
+) -> &'a mut DiagnosticGroup {
+    groups
+        .entry(group_id.to_owned())
+        .or_insert_with(|| DiagnosticGroup {
+            group_id: group_id.to_owned(),
+            label: group_label(group_id).to_owned(),
+            evidence_basis: Vec::new(),
+            signals: Vec::new(),
+            first_observed_at: None,
+            last_observed_at: None,
+            event_refs: Vec::new(),
+        })
+}
+
+fn candidate_group_id(candidate: &DiagnosticCandidate) -> &'static str {
+    match candidate.relevance.as_str() {
+        "project" => {
+            if candidate.source == "statememory-v2-developer" {
+                "build-dependency-inputs"
+            } else {
+                "project-state"
+            }
+        }
+        "project-runtime" => "runtime-toolchain",
+        "developer-context" => "build-dependency-inputs",
+        "system-software" => "system-software-context",
+        "system-context" => "system-context",
+        _ => "other-context",
+    }
+}
+
+fn group_label(group_id: &str) -> &'static str {
+    match group_id {
+        "project-state" => "Project and Git state",
+        "build-dependency-inputs" => "Build and dependency inputs",
+        "runtime-toolchain" => "Runtime and toolchain state",
+        "system-software-context" => "System software context",
+        "system-context" => "Core system context",
+        _ => "Other observed context",
+    }
+}
+
+fn group_order(group_id: &str) -> u8 {
+    match group_id {
+        "project-state" => 0,
+        "build-dependency-inputs" => 1,
+        "runtime-toolchain" => 2,
+        "system-software-context" => 3,
+        "system-context" => 4,
+        _ => 5,
+    }
+}
+
+fn compare_timestamp_text(left: &str, right: &str) -> Ordering {
+    parse_time(left)
+        .cmp(&parse_time(right))
+        .then_with(|| left.cmp(right))
+}
+
+fn compare_optional_timestamps(left: &Option<String>, right: &Option<String>) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => compare_timestamp_text(left, right),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn dedupe_sort(values: &mut Vec<String>) {
+    let unique = values.drain(..).collect::<BTreeSet<_>>();
+    values.extend(unique);
+}
+
+fn group_to_json(group: &DiagnosticGroup) -> Value {
+    json!({
+        "group_id": group.group_id,
+        "label": group.label,
+        "evidence_basis": group.evidence_basis,
+        "signals": group.signals,
+        "first_observed_at": group.first_observed_at,
+        "last_observed_at": group.last_observed_at,
+        "event_refs": group.event_refs.iter().map(|event| json!({
+            "source_stream": event.source_stream,
+            "event_id": event.event_id,
+        })).collect::<Vec<_>>(),
+        "interpretation": "candidate-change-group",
+        "causation": "not-inferred",
+    })
+}
+
 fn candidate_to_json(candidate: &DiagnosticCandidate) -> Value {
     json!({
         "event_id": candidate.event_id,
@@ -551,6 +757,8 @@ mod tests {
         assert!(!serialized.contains("/tmp/private"));
         assert!(serialized.contains("python [venv]"));
         assert!(serialized.contains("\"causation\":\"not-inferred\""));
+        assert!(serialized.contains("runtime-toolchain"));
+        assert!(serialized.contains("build-dependency-inputs"));
     }
 
     #[test]
@@ -564,6 +772,49 @@ mod tests {
             .unwrap();
         assert!(report.candidates.is_empty());
         assert!(!report.changed);
+    }
+
+    #[test]
+    fn grouped_diagnostics_are_evidence_categories_not_rankings() {
+        let diff = ProjectCheckpointDiff {
+            checkpoint_id: "pcp-test".to_owned(),
+            project_id: "demo".to_owned(),
+            checkpoint_observed_at: "2026-09-20T20:05:00Z".to_owned(),
+            project_state_changed: true,
+            project_environment_changed: true,
+            git_head_before: None,
+            git_head_now: None,
+            git_head_changed: false,
+            runtime_added: Vec::new(),
+            runtime_removed: Vec::new(),
+            runtime_changed: Vec::new(),
+            changed: true,
+        };
+        let candidates = vec![DiagnosticCandidate {
+            event_id: 9,
+            occurred_at: "2026-09-20T20:06:00Z".to_owned(),
+            source_stream: "v2".to_owned(),
+            event_type: "developer_state_changed".to_owned(),
+            category: "project".to_owned(),
+            subject: "developer-project:demo".to_owned(),
+            source: "statememory-v2-developer".to_owned(),
+            relevance: "developer-context".to_owned(),
+            relation: "observed-after-known-good".to_owned(),
+        }];
+
+        let groups = build_diagnostic_groups(&diff, &candidates);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].group_id, "build-dependency-inputs");
+        assert_eq!(groups[0].event_refs[0].event_id, 9);
+        let serialized = serde_json::to_string(
+            &groups.iter().map(group_to_json).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(serialized.contains("candidate-change-group"));
+        assert!(serialized.contains("not-inferred"));
+        assert!(!serialized.contains("score"));
+        assert!(!serialized.contains("probability"));
+        assert!(!serialized.contains("likely"));
     }
 
     #[test]
