@@ -749,6 +749,73 @@ historical_serialized = json.dumps(historical)
 assert "recovery-content-must-never-be-published" not in historical_serialized
 assert str(projects) not in historical_serialized
 
+open_outcome = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-outcome",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--kind",
+            "build",
+            "--status",
+            "failed",
+            "--source",
+            "cargo-build",
+            "--observed-at",
+            "2026-09-20T20:28:00Z",
+        ],
+        text=True,
+    )
+)
+open_failure_event_id = open_outcome["outcome"]["event_id"]
+
+incident_index = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-incidents",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--limit",
+            "16",
+        ],
+        text=True,
+    )
+)
+assert incident_index["project_id"] == "demo"
+assert incident_index["interpretation"] == "derived-project-incident-index"
+assert incident_index["causation"] == "not-inferred"
+assert incident_index["truncated"] is False
+incidents = incident_index["incidents"]
+assert len(incidents) == 2, incidents
+
+open_incident = incidents[0]
+assert open_incident["state"] == "open"
+assert open_incident["anchor"]["checkpoint_id"] == recovery_checkpoint_id
+assert open_incident["failure"]["event_id"] == open_failure_event_id
+assert open_incident["recovery"] is None
+assert open_incident["interpretation"] == "derived-project-incident"
+assert open_incident["causation"] == "not-inferred"
+
+recovered_incident = incidents[1]
+assert recovered_incident["state"] == "recovered"
+assert recovered_incident["anchor"]["checkpoint_id"] == incident_checkpoint_id
+assert recovered_incident["failure"]["event_id"] == failure_event_id
+assert recovered_incident["recovery"]["checkpoint_id"] == recovery_checkpoint_id
+assert recovered_incident["observed_outcome_count"] == 1
+assert recovered_incident["interpretation"] == "derived-project-incident"
+assert recovered_incident["causation"] == "not-inferred"
+
+incident_serialized = json.dumps(incident_index)
+assert "recovery-content-must-never-be-published" not in incident_serialized
+assert "newer-content-must-never-be-published" not in incident_serialized
+assert str(projects) not in incident_serialized
+
 print(
     "first failure",
     failure["occurred_at"],
@@ -762,6 +829,8 @@ print(
     recovery_boundary["observed_at"],
     "recovery interval candidates",
     len(recovery_refs),
+    "incidents",
+    [(item["state"], item["failure"]["observed_at"]) for item in incidents],
 )
 PY
 
