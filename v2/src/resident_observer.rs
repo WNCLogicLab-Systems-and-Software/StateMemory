@@ -304,7 +304,9 @@ mod tests {
         fs::create_dir_all(project.join(".venv")).unwrap();
         fs::create_dir_all(config.nvm_root()).unwrap();
 
-        let watched = approved_watch_paths(&config)\n            .into_iter()\n            .collect::<BTreeSet<_>>();
+        let watched = approved_watch_paths(&config)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
 
         assert!(watched.contains(&config.projects_root));
         assert!(watched.contains(&project));
