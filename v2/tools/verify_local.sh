@@ -154,6 +154,11 @@ version = "0.1.0"
 edition = "2021"
 EOF
 
+cat >"$TMP/Projects/demo/Dockerfile" <<'EOF'
+FROM rust:latest
+RUN echo this-content-must-never-be-published
+EOF
+
 if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
   run_step "scan dry-run smoke" \
     "$BIN" scan \
@@ -186,6 +191,152 @@ if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
   else
     skip_step "snapshot V1 protocol validation" "scan did not produce current-v1.json"
   fi
+
+  run_step "Developer preview smoke" \
+    "$BIN" developer-preview \
+    --database "$TMP/scan/state/statememory.db" || true
+
+  run_step "Developer scan dry-run isolation" \
+    "$BIN" developer-scan \
+    --database "$TMP/scan/state/statememory.db" \
+    --observed-at "2026-09-20T20:20:00Z" \
+    --dry-run || true
+
+  run_step "Developer dry-run leaves V2 namespace absent" \
+    python3 - "$TMP/scan/state/statememory.db" <<'PY'
+import sqlite3
+import sys
+from pathlib import Path
+
+database = Path(sys.argv[1])
+connection = sqlite3.connect(database)
+has_v2 = connection.execute(
+    "select exists(select 1 from sqlite_master where type='table' and name='v2_schema_version')"
+).fetchone()[0]
+assert not has_v2
+print("developer preview/dry-run left V2 namespace absent")
+PY
+
+  run_step "Developer scan preserves V1 and publishes V2 profile" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" <<'PY'
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+database = Path(sys.argv[2])
+v1_snapshot = database.parent / "export" / "current-v1.json"
+before_hash = hashlib.sha256(v1_snapshot.read_bytes()).hexdigest()
+connection = sqlite3.connect(database)
+before_revision = connection.execute("select coalesce(max(id),0) from events").fetchone()[0]
+connection.close()
+
+payload = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "developer-scan",
+            "--database",
+            str(database),
+            "--observed-at",
+            "2026-09-20T20:21:00Z",
+        ],
+        text=True,
+    )
+)
+assert payload["persisted"] is True
+assert payload["profile"] == "developer"
+
+after_hash = hashlib.sha256(v1_snapshot.read_bytes()).hexdigest()
+connection = sqlite3.connect(database)
+after_revision = connection.execute("select coalesce(max(id),0) from events").fetchone()[0]
+v2_schema = connection.execute("select version from v2_schema_version").fetchone()[0]
+developer_states = connection.execute(
+    "select count(*) from v2_states where state_type='developer-descriptors'"
+).fetchone()[0]
+connection.close()
+
+snapshot = json.loads((database.parent / "export" / "current-v2.json").read_text(encoding="utf-8"))
+assert before_hash == after_hash
+assert before_revision == after_revision
+assert v2_schema == 2
+assert developer_states > 0
+assert snapshot["profiles"] == ["core", "developer"]
+serialized = json.dumps(snapshot)
+assert "this-content-must-never-be-published" not in serialized
+print("developer states", developer_states, "v1 revision", before_revision, "preserved")
+PY
+
+  run_step "Project checkpoint record latest idempotency" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" <<'PY'
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+database = Path(sys.argv[2])
+args = [
+    str(binary),
+    "project-checkpoint",
+    "--database",
+    str(database),
+    "--project",
+    "demo",
+    "--success-source",
+    "build-and-tests-passed",
+    "--observed-at",
+    "2026-09-20T20:22:00Z",
+]
+first = json.loads(subprocess.check_output(args, text=True))
+second = json.loads(subprocess.check_output(args, text=True))
+assert first["checkpoint"]["checkpoint_id"] == second["checkpoint"]["checkpoint_id"]
+assert first["checkpoint"]["status"] == "known_good"
+assert first["checkpoint"]["success_source"] == "build-and-tests-passed"
+
+latest = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-checkpoint",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--latest",
+        ],
+        text=True,
+    )
+)
+assert latest["latest"]["checkpoint_id"] == first["checkpoint"]["checkpoint_id"]
+
+connection = sqlite3.connect(database)
+checkpoint_count = connection.execute(
+    "select count(*) from v2_checkpoints where checkpoint_type='project' and subject='demo'"
+).fetchone()[0]
+event_count = connection.execute(
+    "select count(*) from v2_events where event_type='project_checkpoint_recorded' and subject='demo'"
+).fetchone()[0]
+evidence_json = connection.execute(
+    "select evidence_json from v2_checkpoints where checkpoint_id=?",
+    (first["checkpoint"]["checkpoint_id"],),
+).fetchone()[0]
+connection.close()
+
+assert checkpoint_count == 1
+assert event_count == 1
+assert "/tmp/" not in evidence_json
+assert "Dockerfile" not in evidence_json
+assert "this-content-must-never-be-published" not in evidence_json
+evidence = json.loads(evidence_json)
+assert "project_state_hash" in evidence
+assert "runtime_evidence" in evidence
+print("checkpoint", first["checkpoint"]["checkpoint_id"], "idempotent and privacy-bounded")
+PY
 
   cat >"$TMP/history.log" <<'EOF'
 Start-Date: 2026-09-20  12:00:00
@@ -326,7 +477,7 @@ v2_schema = connection.execute("select version from v2_schema_version").fetchone
 v1_revision = connection.execute("select coalesce(max(id), 0) from events").fetchone()[0]
 v2_revision = connection.execute("select coalesce(max(id), 0) from v2_events").fetchone()[0]
 assert v1_schema == 3, v1_schema
-assert v2_schema == 1, v2_schema
+assert v2_schema == 2, v2_schema
 assert v1_revision == 0, v1_revision
 assert v2_revision > 0, v2_revision
 assert not database.parent.joinpath("export/current-v1.json").exists()
@@ -415,6 +566,11 @@ else
   skip_step "scan dry-run leaves database absent" "debug binary was not built"
   skip_step "one-shot scan smoke" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
+  skip_step "Developer preview smoke" "debug binary was not built"
+  skip_step "Developer scan dry-run isolation" "debug binary was not built"
+  skip_step "Developer dry-run leaves V2 namespace absent" "debug binary was not built"
+  skip_step "Developer scan preserves V1 and publishes V2 profile" "debug binary was not built"
+  skip_step "Project checkpoint record latest idempotency" "debug binary was not built"
   skip_step "APT reconstruction dry-run" "debug binary was not built"
   skip_step "APT reconstruction first import" "debug binary was not built"
   skip_step "APT reconstruction idempotent reimport" "debug binary was not built"
