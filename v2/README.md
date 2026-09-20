@@ -305,7 +305,31 @@ It does **not** accept or persist command lines, stdout/stderr, logs, stack trac
 
 `project-diagnose` now treats the earliest valid post-checkpoint outcome as `first_observed_failure_or_degradation`. The failure boundary is not inserted into candidate-change groups. Instead, the report exposes the candidate event references observed before that boundary.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `4e387e6` with `PASS=36 FAIL=0 SKIP=0`.
+This slice is **locally verified at `43d634b` with `PASS=36 FAIL=0 SKIP=0`**.
+
+## Verified failure-boundary checkpoint
+
+Commit `43d634b` is the locally verified failure-boundary diagnostics baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+That run verified the previous diagnostic surfaces plus:
+
+- bounded `project-outcome` observations;
+- build/test + failed/degraded outcome vocabulary;
+- strict safe source-label validation;
+- idempotent V2 outcome events;
+- earliest post-checkpoint failure/degradation selection;
+- explicit separation between candidate changes and the failure boundary;
+- candidate event references observed before the first failure;
+- outcome payload privacy with no commands, stdout/stderr, logs, reasons, or arbitrary failure text;
+- full Rust format/check/test/build/Clippy and the existing V1/Core/Developer/historical/grouped regression gates.
+
+Python V1 remains the active service. This checkpoint verifies the first failure-boundary slice; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
