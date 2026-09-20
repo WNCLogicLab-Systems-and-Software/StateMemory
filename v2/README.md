@@ -57,6 +57,22 @@ The newer runtime/descriptor commits are awaiting a runner-backed verification. 
 
 Do not interpret an unverified migration commit as parity-complete.
 
+## Offline-verification mode
+
+Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
+
+All accumulated verification debt is tracked in:
+
+`docs/v2/TESTING_DEBT.md`
+
+Run the complete local bundle with:
+
+```bash
+bash v2/tools/verify_local.sh
+```
+
+The bundle continues across failures and writes timestamped reports under `v2/verification/`, which is ignored by Git. Python V1 remains active authority and PR #3 remains draft until current-head verification is completed.
+
 ## Local verification
 
 The dependency lockfile is committed. On a Rust-enabled Linux development machine:
