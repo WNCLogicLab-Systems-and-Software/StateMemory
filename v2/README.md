@@ -331,6 +331,32 @@ That run verified the previous diagnostic surfaces plus:
 
 Python V1 remains the active service. This checkpoint verifies the first failure-boundary slice; it is not service-promotion evidence.
 
+## Pre-failure evidence windows
+
+Pre-failure windowing continues from the verified failure-boundary checkpoint `43d634b`.
+
+`project-diagnose` now accepts an optional bounded temporal view:
+
+```bash
+statememoryd project-diagnose \
+  --project NAME \
+  --pre-failure-window-minutes N
+```
+
+Rules:
+
+- no window is applied unless the caller explicitly requests one;
+- valid windows are 1–10,080 minutes (maximum 7 days);
+- the full post-checkpoint candidate timeline remains unchanged;
+- the pre-failure view is queried independently of the ordinary timeline limit, so a truncated full timeline cannot silently hide near-failure evidence;
+- the interval is `[failure - N minutes, failure)`;
+- outcome/failure events remain excluded from candidate evidence;
+- the window contains durable V1/V2 event references only and does not create new stored telemetry;
+- if more than 512 relevant candidates exist inside the requested interval, the window keeps the most recent bounded set and reports `truncated: true`;
+- every window reports `interpretation: bounded-pre-failure-temporal-window` and `causation: not-inferred`.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `43d634b` with `PASS=36 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
