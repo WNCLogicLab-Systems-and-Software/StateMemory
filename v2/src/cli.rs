@@ -1,5 +1,9 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
+use crate::checkpoints::{
+    latest_project_checkpoint, record_project_checkpoint, CheckpointError,
+    CheckpointSuccessSource, ProjectCheckpoint, ProjectCheckpointRequest,
+};
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
@@ -29,6 +33,7 @@ pub enum CliError {
     Storage(StorageError),
     Scan(ScanError),
     CoreScan(CoreScanError),
+    Checkpoint(CheckpointError),
     Import(ImportError),
     Resident(ResidentServiceError),
     Systemd(SystemdError),
@@ -43,6 +48,7 @@ impl fmt::Display for CliError {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
             Self::CoreScan(error) => write!(formatter, "{error}"),
+            Self::Checkpoint(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
             Self::Systemd(error) => write!(formatter, "{error}"),
@@ -74,6 +80,12 @@ impl From<ScanError> for CliError {
 impl From<CoreScanError> for CliError {
     fn from(value: CoreScanError) -> Self {
         Self::CoreScan(value)
+    }
+}
+
+impl From<CheckpointError> for CliError {
+    fn from(value: CheckpointError) -> Self {
+        Self::Checkpoint(value)
     }
 }
 
@@ -119,6 +131,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "v2-history" => execute_v2_history(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
+        "project-checkpoint" => execute_project_checkpoint(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
@@ -128,6 +141,81 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
             usage()
         ))),
     }
+}
+
+fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--database", "--project", "--success-source", "--observed-at"],
+        &[],
+        &["--latest"],
+    )?;
+
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-checkpoint requires --project".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    if options.flag("--latest") {
+        if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
+            return Err(CliError::Usage(
+                "--latest cannot be combined with --success-source or --observed-at".to_owned(),
+            ));
+        }
+        let checkpoint = latest_project_checkpoint(&database, project_id)?;
+        return Ok(CommandOutput {
+            value: json!({
+                "project": project_id,
+                "latest": checkpoint.as_ref().map(project_checkpoint_to_json),
+            }),
+        });
+    }
+
+    let success_source = options
+        .one("--success-source")
+        .ok_or_else(|| {
+            CliError::Usage(
+                "project-checkpoint requires --success-source unless --latest is used".to_owned(),
+            )
+        })
+        .and_then(|value| {
+            CheckpointSuccessSource::parse(value).map_err(CliError::Checkpoint)
+        })?;
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let checkpoint = record_project_checkpoint(
+        &database,
+        ProjectCheckpointRequest {
+            project_id,
+            observed_at: &observed_at,
+            success_source,
+        },
+    )?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "recorded": true,
+            "checkpoint": project_checkpoint_to_json(&checkpoint),
+        }),
+    })
+}
+
+fn project_checkpoint_to_json(checkpoint: &ProjectCheckpoint) -> Value {
+    json!({
+        "checkpoint_id": checkpoint.checkpoint_id,
+        "project_id": checkpoint.project_id,
+        "observed_at": checkpoint.observed_at,
+        "status": checkpoint.status,
+        "success_source": checkpoint.success_source,
+        "v1_revision": checkpoint.v1_revision,
+        "v2_revision": checkpoint.v2_revision,
+        "evidence": checkpoint.evidence,
+        "evidence_hash": checkpoint.evidence_hash,
+    })
 }
 
 fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -595,12 +683,13 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest)\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::put_observed_state;
     use std::fs;
     use tempfile::tempdir;
 
@@ -613,6 +702,86 @@ mod tests {
             "two".to_owned(),
         ];
         assert!(parse_options(&args, &["--database"], &[], &[]).is_err());
+    }
+
+    fn seed_checkpoint_project(database: &Path) {
+        initialize_database(database).unwrap();
+        put_observed_state(
+            database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "0123456789abcdef0123456789abcdef01234567",
+                    "last_commit_at": "2026-09-20T19:59:00Z",
+                    "remote": null,
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn project_checkpoint_requires_explicit_success_source() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let result = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn project_checkpoint_record_and_latest_round_trip() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let recorded = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--success-source".to_owned(),
+            "build-and-tests-passed".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(recorded.value["recorded"], true);
+        assert_eq!(
+            recorded.value["checkpoint"]["status"],
+            "known_good"
+        );
+
+        let latest = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--latest".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            latest.value["latest"]["checkpoint_id"],
+            recorded.value["checkpoint"]["checkpoint_id"]
+        );
     }
 
     #[test]
