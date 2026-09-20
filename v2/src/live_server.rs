@@ -283,9 +283,11 @@ pub fn state_event_to_wire(event: &EventRecord) -> Result<Value, LiveServerError
     Ok(wire)
 }
 
+type WireChange = (&'static str, String, Option<Value>, Option<Value>);
+
 fn wire_change(
     event: &EventRecord,
-) -> Result<(&'static str, String, Option<Value>, Option<Value>), LiveServerError> {
+) -> Result<WireChange, LiveServerError> {
     if event.event_type.starts_with("project_environment_") {
         let suffix = match event.event_type.as_str() {
             "project_environment_discovered" => "discovered",
