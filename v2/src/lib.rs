@@ -3,6 +3,11 @@
 //! The Rust implementation is developed alongside the Python V1 implementation.
 //! V1 remains the behavioral reference until explicit parity and promotion gates pass.
 
+pub mod coverage;
+pub mod protocol;
+pub mod snapshot;
+pub mod storage;
+
 /// StateMemory ingestion profiles.
 ///
 /// Profiles are additive. `Core` is expected to be enabled for every installation.
@@ -43,9 +48,6 @@ pub const BUILD_INFO: BuildInfo = BuildInfo {
 };
 
 /// Default profile set for the V2 foundation.
-///
-/// No collector implementation is implied yet. This establishes the migration
-/// configuration vocabulary only.
 pub const DEFAULT_PROFILES: &[Profile] = &[Profile::Core];
 
 #[cfg(test)]
