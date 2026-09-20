@@ -347,12 +347,12 @@ mod tests {
         .unwrap();
 
         assert_eq!(first.v2_revision, second.v2_revision);
-        assert_eq!(
-            get_v2_state(&database, "core-pressure", "pressure:cpu")
-                .unwrap()
-                .unwrap()["some_avg10"],
-            1.10
-        );
+        let pressure = get_v2_state(&database, "core-pressure", "pressure:cpu")
+            .unwrap()
+            .unwrap()["some_avg10"]
+            .as_f64()
+            .unwrap();
+        assert!((pressure - 1.10).abs() < f64::EPSILON);
     }
 
     #[test]
