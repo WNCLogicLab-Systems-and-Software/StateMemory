@@ -335,7 +335,81 @@ assert "this-content-must-never-be-published" not in evidence_json
 evidence = json.loads(evidence_json)
 assert "project_state_hash" in evidence
 assert "runtime_evidence" in evidence
+
+clean_diff = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-checkpoint",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--diff-latest",
+        ],
+        text=True,
+    )
+)
+assert clean_diff["diff"]["changed"] is False
+assert clean_diff["diff"]["causation"] == "not-inferred"
 print("checkpoint", first["checkpoint"]["checkpoint_id"], "idempotent and privacy-bounded")
+PY
+
+  run_step "Project checkpoint detects later descriptor change" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" "$TMP/Projects" "$TMP/scan/Generated" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+database = Path(sys.argv[2])
+projects = Path(sys.argv[3])
+generated = Path(sys.argv[4])
+
+cargo = projects / "demo" / "Cargo.toml"
+cargo.write_text(
+    '[package]\nname = "demo"\nversion = "0.2.0"\nedition = "2021"\n',
+    encoding="utf-8",
+)
+
+subprocess.run(
+    [
+        str(binary),
+        "scan",
+        "--database",
+        str(database),
+        "--projects-root",
+        str(projects),
+        "--generated-root",
+        str(generated),
+        "--observed-at",
+        "2026-09-20T20:23:00Z",
+    ],
+    check=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+diff = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-checkpoint",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--diff-latest",
+        ],
+        text=True,
+    )
+)
+assert diff["diff"]["changed"] is True
+assert diff["diff"]["project_environment_changed"] is True
+assert diff["diff"]["causation"] == "not-inferred"
+print("checkpoint diff detected descriptor-state change without causal claim")
 PY
 
   cat >"$TMP/history.log" <<'EOF'
@@ -571,6 +645,7 @@ else
   skip_step "Developer dry-run leaves V2 namespace absent" "debug binary was not built"
   skip_step "Developer scan preserves V1 and publishes V2 profile" "debug binary was not built"
   skip_step "Project checkpoint record latest idempotency" "debug binary was not built"
+  skip_step "Project checkpoint detects later descriptor change" "debug binary was not built"
   skip_step "APT reconstruction dry-run" "debug binary was not built"
   skip_step "APT reconstruction first import" "debug binary was not built"
   skip_step "APT reconstruction idempotent reimport" "debug binary was not built"
