@@ -83,7 +83,9 @@ Current preview collectors:
 - CPU model/logical processor count and total memory;
 - block-device shape/capacity/vendor/model without drive serials;
 - DRM graphics card PCI IDs and driver without device serials;
-- network interface/link/driver capability without MAC, IP, SSID, or credentials.
+- network interface/link/driver capability without MAC, IP, SSID, or credentials;
+- power/battery state and bounded health counters without serial identity;
+- thermal-zone type and temperature for diagnostics.
 
 Inspect the current machine with:
 
