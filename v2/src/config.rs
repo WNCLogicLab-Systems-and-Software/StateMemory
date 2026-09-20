@@ -112,6 +112,258 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+
+#[derive(Debug)]
+pub enum ConfigError {
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    Invalid(&'static str),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::Json(error) => write!(formatter, "{error}"),
+            Self::Invalid(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl From<std::io::Error> for ConfigError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<serde_json::Error> for ConfigError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Json(value)
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    home_dir()
+        .join(".config")
+        .join("logiclab")
+        .join("statememory")
+        .join("config.json")
+}
+
+pub fn default_database_path() -> PathBuf {
+    home_dir()
+        .join(".local")
+        .join("state")
+        .join("logiclab")
+        .join("statememory")
+        .join("statememory.db")
+}
+
+pub fn default_projects_root() -> PathBuf {
+    home_dir().join("Projects")
+}
+
+pub fn default_generated_root() -> PathBuf {
+    home_dir()
+        .join("Knowledge")
+        .join("LogicLab")
+        .join("Generated")
+}
+
+pub fn load_observer_config(
+    config_path: Option<&Path>,
+    database_override: Option<&Path>,
+    projects_override: Option<&Path>,
+    generated_override: Option<&Path>,
+) -> Result<ObserverConfig, ConfigError> {
+    let path = config_path
+        .map(expand_user_path)
+        .unwrap_or_else(default_config_path);
+    let value = if path.exists() {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(path)?)?
+    } else {
+        serde_json::json!({})
+    };
+    let root = value
+        .as_object()
+        .ok_or(ConfigError::Invalid("StateMemory config must be a JSON object"))?;
+
+    let provenance = provenance_config_from_json(root.get("provenance"))?;
+
+    Ok(ObserverConfig {
+        database_path: database_override
+            .map(expand_user_path)
+            .unwrap_or_else(default_database_path),
+        projects_root: projects_override
+            .map(expand_user_path)
+            .or_else(|| json_path(root.get("projects_root")))
+            .unwrap_or_else(default_projects_root),
+        generated_root: generated_override
+            .map(expand_user_path)
+            .or_else(|| json_path(root.get("generated_root")))
+            .unwrap_or_else(default_generated_root),
+        provenance,
+    })
+}
+
+pub fn config_history_start(config_path: Option<&Path>) -> Result<Option<String>, ConfigError> {
+    let path = config_path
+        .map(expand_user_path)
+        .unwrap_or_else(default_config_path);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(&std::fs::read(path)?)?;
+    let root = value
+        .as_object()
+        .ok_or(ConfigError::Invalid("StateMemory config must be a JSON object"))?;
+    Ok(root
+        .get("history_start")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().to_owned()))
+}
+
+fn provenance_config_from_json(
+    value: Option<&serde_json::Value>,
+) -> Result<ProvenanceConfig, ConfigError> {
+    let Some(value) = value else {
+        return Ok(ProvenanceConfig::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or(ConfigError::Invalid("provenance must be a JSON object"))?;
+    let managers = object
+        .get("runtime_managers")
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or(ConfigError::Invalid(
+                    "provenance.runtime_managers must be a JSON object",
+                ))
+        })
+        .transpose()?;
+
+    let mut config = ProvenanceConfig::default();
+    if let Some(managers) = managers {
+        apply_manager_json(managers.get("nvm"), &mut config.nvm_enabled, &mut config.nvm_root)?;
+        apply_manager_json(managers.get("uv"), &mut config.uv_enabled, &mut config.uv_root)?;
+        apply_manager_json(
+            managers.get("rustup"),
+            &mut config.rustup_enabled,
+            &mut config.rustup_root,
+        )?;
+    }
+
+    if let Some(environments) = object.get("project_environments") {
+        let environments = environments
+            .as_object()
+            .ok_or(ConfigError::Invalid(
+                "provenance.project_environments must be a JSON object",
+            ))?;
+        if let Some(enabled) = environments.get("enabled") {
+            config.project_environments_enabled = enabled
+                .as_bool()
+                .ok_or(ConfigError::Invalid(
+                    "project_environments.enabled must be true or false",
+                ))?;
+        }
+        if let Some(names) = environments.get("names") {
+            let names = names
+                .as_array()
+                .ok_or(ConfigError::Invalid(
+                    "project_environments.names must be a non-empty array",
+                ))?;
+            if names.is_empty() {
+                return Err(ConfigError::Invalid(
+                    "project_environments.names must be a non-empty array",
+                ));
+            }
+            let mut parsed = Vec::new();
+            for name in names {
+                let name = name
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .ok_or(ConfigError::Invalid(
+                        "project environment names must be non-empty strings",
+                    ))?;
+                if matches!(name, "." | "..") || name.contains('/') || name.contains(char::from(92)) {
+                    return Err(ConfigError::Invalid(
+                        "project environment names must be direct child names",
+                    ));
+                }
+                if !parsed.iter().any(|existing| existing == name) {
+                    parsed.push(name.to_owned());
+                }
+            }
+            config.project_environment_names = parsed;
+        }
+    }
+
+    if let Some(enabled) = object.get("project_descriptors") {
+        config.project_descriptors = enabled
+            .as_bool()
+            .ok_or(ConfigError::Invalid(
+                "provenance.project_descriptors must be true or false",
+            ))?;
+    }
+
+    Ok(config)
+}
+
+fn apply_manager_json(
+    value: Option<&serde_json::Value>,
+    enabled: &mut bool,
+    root: &mut Option<PathBuf>,
+) -> Result<(), ConfigError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let object = value
+        .as_object()
+        .ok_or(ConfigError::Invalid("runtime manager config must be a JSON object"))?;
+    if let Some(raw_enabled) = object.get("enabled") {
+        *enabled = raw_enabled
+            .as_bool()
+            .ok_or(ConfigError::Invalid(
+                "runtime manager enabled must be true or false",
+            ))?;
+    }
+    if let Some(raw_root) = object.get("root") {
+        let raw_root = raw_root
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or(ConfigError::Invalid(
+                "runtime manager root must be a non-empty path string",
+            ))?;
+        *root = Some(expand_user_path(Path::new(raw_root)));
+    }
+    Ok(())
+}
+
+fn json_path(value: Option<&serde_json::Value>) -> Option<PathBuf> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| expand_user_path(Path::new(value)))
+}
+
+pub fn expand_user_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if text == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = text.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    path.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +396,60 @@ mod tests {
             resolved_rustup_root(&provenance),
             root.path().join("rustup")
         );
+    }
+
+    #[test]
+    fn loads_v1_compatible_path_and_provenance_config() {
+        let root = tempdir().unwrap();
+        let config_path = root.path().join("config.json");
+        std::fs::write(
+            &config_path,
+            serde_json::json!({
+                "projects_root": root.path().join("Work").to_string_lossy(),
+                "generated_root": root.path().join("Generated").to_string_lossy(),
+                "history_start": "2026-08-01T00:00:00-04:00",
+                "provenance": {
+                    "runtime_managers": {
+                        "nvm": {"enabled": false},
+                        "uv": {"root": root.path().join("uv").to_string_lossy()}
+                    },
+                    "project_environments": {
+                        "enabled": true,
+                        "names": [".venv", "env"]
+                    },
+                    "project_descriptors": false
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let loaded = load_observer_config(Some(&config_path), None, None, None).unwrap();
+        assert_eq!(loaded.projects_root, root.path().join("Work"));
+        assert_eq!(loaded.generated_root, root.path().join("Generated"));
+        assert!(!loaded.provenance.nvm_enabled);
+        assert_eq!(loaded.provenance.uv_root, Some(root.path().join("uv")));
+        assert_eq!(
+            loaded.provenance.project_environment_names,
+            vec![".venv".to_owned(), "env".to_owned()]
+        );
+        assert!(!loaded.provenance.project_descriptors);
+        assert_eq!(
+            config_history_start(Some(&config_path)).unwrap().as_deref(),
+            Some("2026-08-01T00:00:00-04:00")
+        );
+    }
+
+    #[test]
+    fn rejects_project_environment_names_that_escape_project_root() {
+        let root = tempdir().unwrap();
+        let config_path = root.path().join("config.json");
+        std::fs::write(
+            &config_path,
+            r#"{"provenance":{"project_environments":{"names":["../escape"]}}}"#,
+        )
+        .unwrap();
+
+        assert!(load_observer_config(Some(&config_path), None, None, None).is_err());
     }
 }
