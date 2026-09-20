@@ -18,6 +18,7 @@ const MAX_TIMELINE_LIMIT: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticCandidate {
+    pub event_id: i64,
     pub occurred_at: String,
     pub source_stream: String,
     pub event_type: String,
@@ -162,7 +163,7 @@ fn list_relevant_v1_events(
     let connection = Connection::open(database_path)?;
     let mut statement = connection.prepare(
         "
-        SELECT occurred_at, event_type, category, subject, source,
+        SELECT id, occurred_at, event_type, category, subject, source,
                before_state, after_state
         FROM events
         WHERE datetime(occurred_at) > datetime(?)
@@ -176,19 +177,21 @@ fn list_relevant_v1_events(
     )?;
     let rows = statement.query_map(params![after, project_id, limit as i64], |row| {
         Ok((
-            row.get::<_, String>(0)?,
+            row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
-            row.get::<_, Option<String>>(5)?,
+            row.get::<_, String>(5)?,
             row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
         ))
     })?;
 
     let mut result = Vec::new();
     for row in rows {
-        let (occurred_at, event_type, category, subject, source, before, after_state) = row?;
+        let (event_id, occurred_at, event_type, category, subject, source, before, after_state) =
+            row?;
         let before = parse_optional_json(before)?;
         let after_state = parse_optional_json(after_state)?;
         let relevance = v1_relevance(project_id, &category, &subject, before.as_ref(), after_state.as_ref());
@@ -197,6 +200,7 @@ fn list_relevant_v1_events(
         };
 
         result.push(DiagnosticCandidate {
+            event_id,
             occurred_at,
             source_stream: "v1".to_owned(),
             event_type,
@@ -229,7 +233,7 @@ fn list_relevant_v2_events(
     let developer_subject = format!("developer-project:{project_id}");
     let mut statement = connection.prepare(
         "
-        SELECT occurred_at, event_type, category, subject, source
+        SELECT id, occurred_at, event_type, category, subject, source
         FROM v2_events
         WHERE datetime(occurred_at) > datetime(?)
           AND event_type != 'project_checkpoint_recorded'
@@ -247,11 +251,12 @@ fn list_relevant_v2_events(
         params![after, developer_subject, project_id, limit as i64],
         |row| {
         Ok((
-            row.get::<_, String>(0)?,
+            row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
         ))
     },
     )?;
@@ -259,7 +264,7 @@ fn list_relevant_v2_events(
     let developer_subject = format!("developer-project:{project_id}");
     let mut result = Vec::new();
     for row in rows {
-        let (occurred_at, event_type, category, subject, source) = row?;
+        let (event_id, occurred_at, event_type, category, subject, source) = row?;
         let relevance = if subject == developer_subject || subject == project_id {
             "project"
         } else if source == "statememory-v2-developer" {
@@ -271,6 +276,7 @@ fn list_relevant_v2_events(
         };
 
         result.push(DiagnosticCandidate {
+            event_id,
             occurred_at,
             source_stream: "v2".to_owned(),
             event_type,
@@ -371,6 +377,7 @@ fn coverage_limitations(database_path: &Path) -> Result<Vec<Value>, CorrelationE
 
 fn candidate_to_json(candidate: &DiagnosticCandidate) -> Value {
     json!({
+        "event_id": candidate.event_id,
         "occurred_at": candidate.occurred_at,
         "source_stream": candidate.source_stream,
         "event_type": candidate.event_type,
@@ -390,6 +397,7 @@ fn compare_candidates(left: &DiagnosticCandidate, right: &DiagnosticCandidate) -
         .then_with(|| left.source_stream.cmp(&right.source_stream))
         .then_with(|| left.event_type.cmp(&right.event_type))
         .then_with(|| left.subject.cmp(&right.subject))
+        .then_with(|| left.event_id.cmp(&right.event_id))
 }
 
 fn parse_time(value: &str) -> Option<DateTime<FixedOffset>> {
@@ -549,7 +557,7 @@ mod tests {
         seed_known_good(&database);
 
         for index in 0..5 {
-            let occurred_at = format!("2026-09-20T20:0{}:00Z", 6 + index);
+            let occurred_at = format!("2026-09-20T20:{:02}:00Z", 6 + index);
             let subject = format!("pkg-{index}");
             let state = json!({"name": subject});
             record_event(
