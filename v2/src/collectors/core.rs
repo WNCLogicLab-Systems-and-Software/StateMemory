@@ -447,6 +447,7 @@ pub fn collect_network(paths: &CorePaths) -> CoreCollectorResult {
     let mut interfaces = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
+        .filter(|path| !is_virtual_network_interface(path))
         .collect::<Vec<_>>();
     interfaces.sort();
 
@@ -463,11 +464,6 @@ pub fn collect_network(paths: &CorePaths) -> CoreCollectorResult {
             "wireless".to_owned(),
             Value::Bool(interface.join("wireless").exists()),
         );
-        state.insert(
-            "virtual".to_owned(),
-            Value::Bool(is_virtual_network_interface(&interface)),
-        );
-
         match read_trimmed(&interface.join("operstate")) {
             Some(value) => {
                 state.insert("operstate".to_owned(), Value::String(value));
@@ -753,7 +749,7 @@ pub fn collect_filesystems(paths: &CorePaths) -> CoreCollectorResult {
 }
 
 pub fn collect_filesystems_from_mountinfo(text: &str) -> CoreCollectorResult {
-    let mut evidence = Vec::new();
+    let mut grouped = BTreeMap::<(String, String, bool), u64>::new();
     let mut partial = false;
 
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
@@ -764,30 +760,42 @@ pub fn collect_filesystems_from_mountinfo(text: &str) -> CoreCollectorResult {
         let Some(mount_class) = classify_mount(&parsed.mount_point, &parsed.source) else {
             continue;
         };
-
-        let subject = format!(
-            "filesystem:{}",
-            stable_fingerprint(&[
-                &parsed.major_minor,
-                mount_class,
-                &parsed.filesystem_type,
-            ])
-        );
-        evidence.push(CoreEvidence {
-            subject,
-            state: json!({
-                "mount_class": mount_class,
-                "filesystem_type": parsed.filesystem_type,
-                "major_minor": parsed.major_minor,
-                "read_only": parsed
-                    .mount_options
-                    .split(',')
-                    .any(|option| option == "ro"),
-            }),
-        });
+        let read_only = parsed
+            .mount_options
+            .split(',')
+            .any(|option| option == "ro");
+        *grouped
+            .entry((
+                mount_class.to_owned(),
+                parsed.filesystem_type,
+                read_only,
+            ))
+            .or_insert(0) += 1;
     }
 
-    evidence.sort_by(|left, right| left.subject.cmp(&right.subject));
+    let evidence = grouped
+        .into_iter()
+        .map(|((mount_class, filesystem_type, read_only), count)| {
+            let read_only_text = if read_only { "ro" } else { "rw" };
+            CoreEvidence {
+                subject: format!(
+                    "filesystem:{}",
+                    stable_fingerprint(&[
+                        &mount_class,
+                        &filesystem_type,
+                        read_only_text,
+                    ])
+                ),
+                state: json!({
+                    "mount_class": mount_class,
+                    "filesystem_type": filesystem_type,
+                    "read_only": read_only,
+                    "count": count,
+                }),
+            }
+        })
+        .collect();
+
     CoreCollectorResult {
         collector_id: "core-filesystems".to_owned(),
         complete: !partial,
@@ -802,7 +810,6 @@ pub fn collect_filesystems_from_mountinfo(text: &str) -> CoreCollectorResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedMountInfo {
-    major_minor: String,
     mount_point: String,
     mount_options: String,
     filesystem_type: String,
@@ -817,7 +824,6 @@ fn parse_mountinfo_line(line: &str) -> Option<ParsedMountInfo> {
     }
 
     Some(ParsedMountInfo {
-        major_minor: fields[2].to_owned(),
         mount_point: unescape_mountinfo(fields[4]),
         mount_options: fields[5].to_owned(),
         filesystem_type: fields[separator + 1].to_owned(),
@@ -1588,6 +1594,25 @@ mod tests {
         assert!(!serialized.contains("aa:bb:cc:dd:ee:ff"));
         assert!(!serialized.contains("address"));
         assert!(!serialized.contains("ip"));
+    }
+
+    #[test]
+    fn network_collector_excludes_transient_virtual_interfaces() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        fs::create_dir_all(&paths.net_root).unwrap();
+
+        let physical_target = root.path().join("sys/devices/pci0000:00/0000:00:01.0/net/eno1");
+        write(&physical_target.join("operstate"), "up\n");
+        std::os::unix::fs::symlink(&physical_target, paths.net_root.join("eno1")).unwrap();
+
+        let virtual_target = root.path().join("sys/devices/virtual/net/veth1234");
+        write(&virtual_target.join("operstate"), "up\n");
+        std::os::unix::fs::symlink(&virtual_target, paths.net_root.join("veth1234")).unwrap();
+
+        let result = collect_network(&paths);
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(result.evidence[0].subject, "network:eno1");
     }
 
     #[test]
