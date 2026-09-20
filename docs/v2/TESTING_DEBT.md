@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity and Phase 3 Core locally verified; Phase 4 Developer V2 work continues in offline-verification mode**
+Status: **V1 parity, Phase 3 Core, and Phase 4 Developer foundation locally verified; historical diagnostics now accumulate new debt from `95e52d9`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -37,6 +37,16 @@ SUMMARY PASS=29 FAIL=0 SKIP=0
 ```
 
 This verifies the Phase 3 Core implementation and preserves the earlier V1-parity guarantees. New Phase 4+ work creates new verification debt from this baseline.
+
+## Locally verified Developer baseline
+
+Commit `95e52d9` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=35 FAIL=0 SKIP=0
+```
+
+This verifies the first Phase 4 Developer V2 slice and preserves the V1/Core guarantees. New historical-diagnostic work creates new verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -193,29 +203,29 @@ These checks apply to work added after the locally verified Core checkpoint `bb4
 
 ### Developer V2 + known-good checkpoints
 
-- [ ] V2 extension schema 1 upgrades to schema 2 without losing Core V2 state
-- [ ] `developer-preview` is read-only and does not initialize the V2 namespace
-- [ ] `developer-scan --dry-run` is non-mutating
-- [ ] Developer descriptor collection is limited to fixed Dockerfile/Compose/devcontainer/build-system paths
-- [ ] Developer descriptor evidence contains fingerprints/metadata but never file contents
-- [ ] oversized Developer descriptors degrade coverage without being read
-- [ ] unavailable project paths are degraded coverage, not authoritative absence
-- [ ] Developer V2 persistence leaves V1 revision and `current-v1.json` unchanged
-- [ ] Developer V2 state publishes `profiles = ["core", "developer"]`
-- [ ] Developer descriptor changes advance V2 history
-- [ ] degraded Developer collection preserves prior V2 state instead of fabricating removals
-- [ ] project checkpoints require an explicit success source
-- [ ] project checkpoints store hashes/references rather than project paths or source contents
-- [ ] runtime checkpoint identities are opaque and do not expose executable/install paths
-- [ ] identical project checkpoint recording is idempotent in both checkpoint rows and V2 events
-- [ ] project checkpoint events advance only V2 history
-- [ ] latest known-good project checkpoint is deterministic
-- [ ] immediate diff against an unchanged known-good checkpoint reports no change
-- [ ] bounded project descriptor change is reported by `--diff-latest`
-- [ ] checkpoint diff reports `causation: not-inferred`
-- [ ] Phase 4 Rust tests pass under `cargo test --locked`
-- [ ] Phase 4 remains Clippy-clean with `-D warnings`
-- [ ] original V1 regression and V1↔V2 parity gates remain green
+- [x] V2 extension schema 1 upgrades to schema 2 without losing Core V2 state
+- [x] `developer-preview` is read-only and does not initialize the V2 namespace
+- [x] `developer-scan --dry-run` is non-mutating
+- [x] Developer descriptor collection is limited to fixed Dockerfile/Compose/devcontainer/build-system paths
+- [x] Developer descriptor evidence contains fingerprints/metadata but never file contents
+- [x] oversized Developer descriptors degrade coverage without being read
+- [x] unavailable project paths are degraded coverage, not authoritative absence
+- [x] Developer V2 persistence leaves V1 revision and `current-v1.json` unchanged
+- [x] Developer V2 state publishes `profiles = ["core", "developer"]`
+- [x] Developer descriptor changes advance V2 history
+- [x] degraded Developer collection preserves prior V2 state instead of fabricating removals
+- [x] project checkpoints require an explicit success source
+- [x] project checkpoints store hashes/references rather than project paths or source contents
+- [x] runtime checkpoint identities are opaque and do not expose executable/install paths
+- [x] identical project checkpoint recording is idempotent in both checkpoint rows and V2 events
+- [x] project checkpoint events advance only V2 history
+- [x] latest known-good project checkpoint is deterministic
+- [x] immediate diff against an unchanged known-good checkpoint reports no change
+- [x] bounded project descriptor change is reported by `--diff-latest`
+- [x] checkpoint diff reports `causation: not-inferred`
+- [x] Phase 4 Rust tests pass under `cargo test --locked`
+- [x] Phase 4 remains Clippy-clean with `-D warnings`
+- [x] original V1 regression and V1↔V2 parity gates remain green
 
 ## One-command local verification
 
