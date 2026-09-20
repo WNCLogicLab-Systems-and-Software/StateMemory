@@ -176,16 +176,17 @@ pub fn handle_bear_provenance_line(
         Err(error) => return reject_from_raw(event_id, error.code, reject_to_ack),
     };
 
-    let result = match persist_bear_event(
-        database_path,
-        &event,
-        recorded_at.unwrap_or_else(|| ""),
-    ) {
-        Ok(result) if recorded_at.is_some() => result,
-        Ok(_) => {
-            let now = utc_now();
-            persist_bear_event(database_path, &event, &now)?
+    let generated_recorded_at;
+    let effective_recorded_at = match recorded_at {
+        Some(value) => value,
+        None => {
+            generated_recorded_at = utc_now();
+            &generated_recorded_at
         }
+    };
+
+    let result = match persist_bear_event(database_path, &event, effective_recorded_at) {
+        Ok(result) => result,
         Err(BearIngestError::IdentityConflict) => {
             return reject_from_raw(
                 Some(&event.event_id),
