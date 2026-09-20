@@ -27,6 +27,8 @@ pub struct CorePaths {
     pub block_root: PathBuf,
     pub drm_root: PathBuf,
     pub net_root: PathBuf,
+    pub power_root: PathBuf,
+    pub thermal_root: PathBuf,
 }
 
 impl Default for CorePaths {
@@ -41,6 +43,8 @@ impl Default for CorePaths {
             block_root: PathBuf::from("/sys/block"),
             drm_root: PathBuf::from("/sys/class/drm"),
             net_root: PathBuf::from("/sys/class/net"),
+            power_root: PathBuf::from("/sys/class/power_supply"),
+            thermal_root: PathBuf::from("/sys/class/thermal"),
         }
     }
 }
@@ -52,6 +56,8 @@ pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
         collect_storage(paths),
         collect_graphics(paths),
         collect_network(paths),
+        collect_power(paths),
+        collect_thermal(paths),
     ]
 }
 
@@ -388,6 +394,140 @@ pub fn collect_network(paths: &CorePaths) -> CoreCollectorResult {
     }
 }
 
+pub fn collect_power(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.power_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-power".to_owned(),
+                complete: false,
+                status: Some("power-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut supplies = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    supplies.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+
+    for supply in supplies {
+        let Some(name) = supply.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let mut state = Map::new();
+        state.insert("name".to_owned(), Value::String(name.to_owned()));
+
+        let supply_type = read_trimmed(&supply.join("type"));
+        if let Some(value) = &supply_type {
+            state.insert("type".to_owned(), Value::String(value.clone()));
+        } else {
+            partial = true;
+        }
+
+        if let Some(value) = read_trimmed(&supply.join("status")) {
+            state.insert("status".to_owned(), Value::String(value));
+        }
+        if let Some(value) = read_trimmed(&supply.join("online")).and_then(|value| parse_bool01(&value)) {
+            state.insert("online".to_owned(), Value::Bool(value));
+        }
+        if let Some(value) = read_trimmed(&supply.join("capacity")).and_then(|value| value.parse::<u64>().ok()) {
+            if value <= 100 {
+                state.insert("capacity_percent".to_owned(), Value::Number(value.into()));
+            }
+        }
+        if let Some(value) = read_trimmed(&supply.join("cycle_count")).and_then(|value| value.parse::<u64>().ok()) {
+            state.insert("cycle_count".to_owned(), Value::Number(value.into()));
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("power:{name}"),
+            state: Value::Object(state),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-power".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-power-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+pub fn collect_thermal(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.thermal_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-thermal".to_owned(),
+                complete: false,
+                status: Some("thermal-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut zones = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .map(|name| name.starts_with("thermal_zone"))
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    zones.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+
+    for zone in zones {
+        let Some(name) = zone.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Some(zone_type) = read_trimmed(&zone.join("type")) else {
+            partial = true;
+            continue;
+        };
+        let Some(temp_millicelsius) = read_trimmed(&zone.join("temp"))
+            .and_then(|value| value.parse::<i64>().ok())
+        else {
+            partial = true;
+            continue;
+        };
+
+        evidence.push(CoreEvidence {
+            subject: format!("thermal:{name}"),
+            state: json!({
+                "name": name,
+                "type": zone_type,
+                "temperature_millicelsius": temp_millicelsius,
+            }),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-thermal".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-thermal-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
 pub fn preview_to_json(results: &[CoreCollectorResult]) -> Value {
     Value::Array(
         results
@@ -541,6 +681,8 @@ mod tests {
             block_root: root.join("sys/block"),
             drm_root: root.join("sys/class/drm"),
             net_root: root.join("sys/class/net"),
+            power_root: root.join("sys/class/power_supply"),
+            thermal_root: root.join("sys/class/thermal"),
         }
     }
 
@@ -661,6 +803,44 @@ mod tests {
         assert!(!serialized.contains("aa:bb:cc:dd:ee:ff"));
         assert!(!serialized.contains("address"));
         assert!(!serialized.contains("ip"));
+    }
+
+    #[test]
+    fn power_collector_omits_serial_and_reports_health_shape() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let battery = paths.power_root.join("BAT0");
+        write(&battery.join("type"), "Battery\n");
+        write(&battery.join("status"), "Discharging\n");
+        write(&battery.join("capacity"), "82\n");
+        write(&battery.join("cycle_count"), "231\n");
+        write(&battery.join("serial_number"), "must-not-be-read\n");
+
+        let result = collect_power(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("82"));
+        assert!(serialized.contains("231"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("serial"));
+    }
+
+    #[test]
+    fn thermal_collector_reports_bounded_zone_temperature() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let zone = paths.thermal_root.join("thermal_zone0");
+        write(&zone.join("type"), "x86_pkg_temp\n");
+        write(&zone.join("temp"), "47500\n");
+
+        let result = collect_thermal(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(
+            result.evidence[0].state["temperature_millicelsius"],
+            47500
+        );
     }
 
     #[test]
