@@ -1,7 +1,7 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
-use crate::core_scan::run_core_scan;
+use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
@@ -27,6 +27,7 @@ pub enum CliError {
     Config(ConfigError),
     Storage(StorageError),
     Scan(ScanError),
+    CoreScan(CoreScanError),
     Import(ImportError),
     Resident(ResidentServiceError),
     Systemd(SystemdError),
@@ -40,6 +41,7 @@ impl fmt::Display for CliError {
             Self::Config(error) => write!(formatter, "{error}"),
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
+            Self::CoreScan(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
             Self::Systemd(error) => write!(formatter, "{error}"),
@@ -65,6 +67,12 @@ impl From<StorageError> for CliError {
 impl From<ScanError> for CliError {
     fn from(value: ScanError) -> Self {
         Self::Scan(value)
+    }
+}
+
+impl From<CoreScanError> for CliError {
+    fn from(value: CoreScanError) -> Self {
+        Self::CoreScan(value)
     }
 }
 
@@ -160,6 +168,7 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "v1_revision_before": result.v1_revision_before,
             "v1_revision_after": result.v1_revision_after,
             "v2_revision": result.v2_revision,
+            "snapshot_path": result.snapshot_path.to_string_lossy(),
         }),
     })
 }
