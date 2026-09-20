@@ -355,6 +355,31 @@ These checks apply to work added after the locally verified failure-boundary che
 - [x] Rust tests and Clippy remain green
 - [x] V1/Core/Developer/historical/grouped/failure-boundary regression gates remain green
 
+## Recovery correlation verification debt
+
+These checks apply to work added after the locally verified pre-failure-window checkpoint `a9cc1f8`.
+
+- [ ] ordinary `project-diagnose` remains anchored to the latest known-good checkpoint
+- [ ] `--checkpoint-id` explicitly anchors a historical incident to the requested project checkpoint
+- [ ] a checkpoint belonging to another project is rejected
+- [ ] explicit historical comparison does not silently follow the latest checkpoint
+- [ ] first recovery is the earliest known-good checkpoint strictly after the first observed failure
+- [ ] a later known-good checkpoint does not replace the first recovery boundary
+- [ ] recovery boundary reports checkpoint ID, observed timestamp, and explicit success source
+- [ ] recovery boundary reports `interpretation: observed-known-good-recovery-boundary`
+- [ ] recovery boundary reports `causation: not-inferred`
+- [ ] failure-to-recovery interval is strictly `(failure, recovery)`
+- [ ] outcome/failure events and checkpoint bookkeeping are excluded from recovery candidate evidence
+- [ ] recovery evidence contains durable V1/V2 source-stream + event-ID references only
+- [ ] recovery interval is independently bounded to at most 512 relevant events with explicit truncation
+- [ ] recovery interval reports `interpretation: bounded-failure-to-recovery-interval`
+- [ ] recovery interval reports `causation: not-inferred`
+- [ ] after recovery, ordinary latest-baseline diagnosis starts from the recovery checkpoint and does not resurrect the prior failure
+- [ ] historical anchored diagnosis still replays the completed failure/recovery incident
+- [ ] recovery diagnostic output remains privacy-safe and excludes descriptor contents/project-root paths
+- [ ] Rust tests and Clippy remain green
+- [ ] all V1/Core/Developer/historical/grouped/failure/window regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
