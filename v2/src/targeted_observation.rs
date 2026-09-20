@@ -26,7 +26,9 @@ impl fmt::Display for TargetedObservationError {
         match self {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Snapshot(error) => write!(formatter, "{error}"),
-            Self::UnsupportedCollector(key) => write!(formatter, "unsupported live collector: {key}"),
+            Self::UnsupportedCollector(key) => {
+                write!(formatter, "unsupported live collector: {key}")
+            }
         }
     }
 }
@@ -55,7 +57,11 @@ pub fn run_targeted_observation(
 
     let (event_ids, complete, status) = match collector_key {
         "projects" => observe_projects(database_path, config, observed_at)?,
-        other => return Err(TargetedObservationError::UnsupportedCollector(other.to_owned())),
+        other => {
+            return Err(TargetedObservationError::UnsupportedCollector(
+                other.to_owned(),
+            ))
+        }
     };
 
     update_live_coverage(
@@ -195,9 +201,7 @@ fn update_live_coverage(
 mod tests {
     use super::*;
     use crate::config::ProvenanceConfig;
-    use crate::storage::{
-        get_observed_state, initialize_database, list_collector_coverage,
-    };
+    use crate::storage::{get_observed_state, initialize_database, list_collector_coverage};
     use std::fs;
     use tempfile::tempdir;
 
@@ -285,8 +289,10 @@ mod tests {
         .unwrap();
 
         assert!(events.is_empty());
-        assert!(get_observed_state(&config.database_path, "project", "KeepMe")
-            .unwrap()
-            .is_some());
+        assert!(
+            get_observed_state(&config.database_path, "project", "KeepMe")
+                .unwrap()
+                .is_some()
+        );
     }
 }
