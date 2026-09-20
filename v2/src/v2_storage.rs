@@ -14,6 +14,14 @@ pub struct V2StateRecord {
     pub state: Value,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V2CoverageRecord {
+    pub collector_id: String,
+    pub coverage_status: String,
+    pub observed_at: String,
+    pub reason_code: Option<String>,
+}
+
 pub struct NewV2Event<'a> {
     pub occurred_at: &'a str,
     pub recorded_at: &'a str,
@@ -207,6 +215,61 @@ pub fn list_v2_states(
         });
     }
     Ok(result)
+}
+
+pub fn list_all_v2_states(
+    database_path: &Path,
+) -> Result<Vec<V2StateRecord>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let mut statement = connection.prepare(
+        "
+        SELECT state_type, subject, observed_at, state_json
+        FROM v2_states
+        ORDER BY state_type ASC, subject ASC
+        ",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+
+    let mut result = Vec::new();
+    for row in rows {
+        let (state_type, subject, observed_at, state_json) = row?;
+        result.push(V2StateRecord {
+            state_type,
+            subject,
+            observed_at,
+            state: serde_json::from_str(&state_json)?,
+        });
+    }
+    Ok(result)
+}
+
+pub fn list_v2_coverage(
+    database_path: &Path,
+) -> Result<Vec<V2CoverageRecord>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let mut statement = connection.prepare(
+        "
+        SELECT collector_id, coverage_status, observed_at, reason_code
+        FROM v2_collector_coverage
+        ORDER BY collector_id ASC
+        ",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(V2CoverageRecord {
+            collector_id: row.get(0)?,
+            coverage_status: row.get(1)?,
+            observed_at: row.get(2)?,
+            reason_code: row.get(3)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(StorageError::from)
 }
 
 pub fn record_v2_event(
