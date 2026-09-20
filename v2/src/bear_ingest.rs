@@ -1,6 +1,4 @@
-use crate::ipc::{
-    current_uid, ensure_secure_socket_parent, peer_credentials, remove_stale_socket,
-};
+use crate::ipc::{current_uid, ensure_secure_socket_parent, peer_credentials, remove_stale_socket};
 use crate::protocol::{
     canonical_json_bytes, validate_bear_provenance, ProtocolValidationError, ValidatedBearEvent,
     MAX_ACK_BYTES, MAX_BEAR_PROVENANCE_BYTES,
@@ -422,14 +420,9 @@ mod tests {
         let mut line = canonical_json_bytes(&event);
         line.push(b'\n');
 
-        let ack = handle_bear_provenance_line(
-            &database,
-            &line,
-            Some("2026-08-19T19:00:03Z"),
-            true,
-        )
-        .unwrap()
-        .unwrap();
+        let ack = handle_bear_provenance_line(&database, &line, Some("2026-08-19T19:00:03Z"), true)
+            .unwrap()
+            .unwrap();
 
         assert_eq!(ack["status"], "rejected");
         assert_eq!(event_count(&database), 0);
@@ -454,13 +447,9 @@ mod tests {
         let mut line = canonical_json_bytes(&event);
         line.push(b'\n');
 
-        let error = handle_bear_provenance_line(
-            &database,
-            &line,
-            Some("2026-08-19T19:00:04Z"),
-            false,
-        )
-        .unwrap_err();
+        let error =
+            handle_bear_provenance_line(&database, &line, Some("2026-08-19T19:00:04Z"), false)
+                .unwrap_err();
 
         assert!(matches!(error, BearIngestError::IdentityConflict));
         assert_eq!(event_count(&database), 1);

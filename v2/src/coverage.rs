@@ -98,9 +98,15 @@ impl fmt::Display for CoverageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyCollectorId => formatter.write_str("collector_id must not be empty"),
-            Self::EmptyReasonCode => formatter.write_str("reason_code must be non-empty when provided"),
-            Self::UnsupportedDeliveryMode(value) => write!(formatter, "unsupported delivery_mode: {value}"),
-            Self::UnsupportedCoverageStatus(value) => write!(formatter, "unsupported coverage_status: {value}"),
+            Self::EmptyReasonCode => {
+                formatter.write_str("reason_code must be non-empty when provided")
+            }
+            Self::UnsupportedDeliveryMode(value) => {
+                write!(formatter, "unsupported delivery_mode: {value}")
+            }
+            Self::UnsupportedCoverageStatus(value) => {
+                write!(formatter, "unsupported coverage_status: {value}")
+            }
         }
     }
 }

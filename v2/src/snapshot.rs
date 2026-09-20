@@ -1,5 +1,7 @@
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
-use crate::protocol::{canonical_json_bytes, validate_snapshot, ProtocolValidationError, MAX_SNAPSHOT_BYTES};
+use crate::protocol::{
+    canonical_json_bytes, validate_snapshot, ProtocolValidationError, MAX_SNAPSHOT_BYTES,
+};
 use crate::storage::{
     current_revision, list_collector_coverage, list_observed_state_records, put_collector_coverage,
     ObservedStateRecord, StorageError,
@@ -227,9 +229,9 @@ pub fn publish_current_snapshot(
         }));
     }
 
-    let parent = export_path
-        .parent()
-        .ok_or(SnapshotError::Security("StateMemory export path has no parent"))?;
+    let parent = export_path.parent().ok_or(SnapshotError::Security(
+        "StateMemory export path has no parent",
+    ))?;
 
     if is_symlink(parent)? {
         return Err(SnapshotError::Security(
@@ -438,7 +440,10 @@ fn delivery_mode(
 }
 
 fn optional_string(value: Option<&Value>) -> Value {
-    match value.and_then(Value::as_str).filter(|text| !text.is_empty()) {
+    match value
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
         Some(text) => Value::String(text.to_owned()),
         None => Value::Null,
     }
@@ -463,9 +468,7 @@ fn is_symlink(path: &Path) -> Result<bool, std::io::Error> {
 mod tests {
     use super::*;
     use crate::coverage::{CoverageStatus, DeliveryMode};
-    use crate::storage::{
-        initialize_database, put_observed_state, record_event, NewEvent,
-    };
+    use crate::storage::{initialize_database, put_observed_state, record_event, NewEvent};
     use tempfile::tempdir;
 
     fn seed_database(database: &Path) -> i64 {
@@ -542,16 +545,13 @@ mod tests {
         let database = root.path().join("statememory.db");
         let revision = seed_database(&database);
 
-        let snapshot =
-            build_current_snapshot(&database, "2026-08-19T19:00:10Z").unwrap();
+        let snapshot = build_current_snapshot(&database, "2026-08-19T19:00:10Z").unwrap();
 
         assert_eq!(snapshot["revision"], revision);
         assert_eq!(snapshot["snapshot_id"], format!("snap-{revision}"));
-        assert!(
-            snapshot["states"]["runtimes"][0]["state"]
-                .get("unrestricted_extra")
-                .is_none()
-        );
+        assert!(snapshot["states"]["runtimes"][0]["state"]
+            .get("unrestricted_extra")
+            .is_none());
         assert_eq!(
             snapshot["coverage"]["projects"]["delivery_mode"],
             "live_watched"
@@ -565,8 +565,7 @@ mod tests {
         seed_database(&database);
         let export = root.path().join("export/current-v1.json");
 
-        publish_current_snapshot(&database, &export, "2026-08-19T19:00:10Z")
-            .unwrap();
+        publish_current_snapshot(&database, &export, "2026-08-19T19:00:10Z").unwrap();
 
         assert!(export.exists());
         assert_eq!(
@@ -582,8 +581,7 @@ mod tests {
             0o600
         );
 
-        let payload: Value =
-            serde_json::from_reader(File::open(export).unwrap()).unwrap();
+        let payload: Value = serde_json::from_reader(File::open(export).unwrap()).unwrap();
         validate_snapshot(&payload).unwrap();
     }
 }

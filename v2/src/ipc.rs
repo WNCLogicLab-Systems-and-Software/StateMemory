@@ -53,13 +53,12 @@ pub fn secure_runtime_directory(
         if is_symlink(path)? {
             return Err(IpcSecurityError::new("runtime_directory_symlink"));
         }
-        fs::create_dir_all(path)
-            .map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
+        fs::create_dir_all(path).map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
         if is_symlink(path)? || !path.is_dir() {
             return Err(IpcSecurityError::new("runtime_directory_invalid"));
         }
-        let metadata = fs::metadata(path)
-            .map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
+        let metadata =
+            fs::metadata(path).map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
         if metadata.uid() != current_uid() {
             return Err(IpcSecurityError::new("runtime_directory_wrong_owner"));
         }
@@ -78,15 +77,14 @@ pub fn ensure_secure_socket_parent(socket_path: &Path) -> Result<PathBuf, IpcSec
     if is_symlink(parent)? {
         return Err(IpcSecurityError::new("runtime_directory_symlink"));
     }
-    fs::create_dir_all(parent)
-        .map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
+    fs::create_dir_all(parent).map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
 
     if is_symlink(parent)? || !parent.is_dir() {
         return Err(IpcSecurityError::new("runtime_directory_invalid"));
     }
 
-    let metadata = fs::metadata(parent)
-        .map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
+    let metadata =
+        fs::metadata(parent).map_err(|_| IpcSecurityError::new("runtime_directory_invalid"))?;
     if metadata.uid() != current_uid() {
         return Err(IpcSecurityError::new("runtime_directory_wrong_owner"));
     }
@@ -110,8 +108,7 @@ pub fn remove_stale_socket(socket_path: &Path) -> Result<(), IpcSecurityError> {
         return Err(IpcSecurityError::new("socket_wrong_owner"));
     }
 
-    fs::remove_file(socket_path)
-        .map_err(|_| IpcSecurityError::new("socket_path_not_socket"))?;
+    fs::remove_file(socket_path).map_err(|_| IpcSecurityError::new("socket_path_not_socket"))?;
     Ok(())
 }
 

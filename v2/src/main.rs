@@ -9,10 +9,6 @@ fn main() {
 
     println!(
         "{} {} ({}) - authority={} profiles={}",
-        BUILD_INFO.product,
-        BUILD_INFO.version,
-        BUILD_INFO.daemon,
-        BUILD_INFO.authority,
-        profiles
+        BUILD_INFO.product, BUILD_INFO.version, BUILD_INFO.daemon, BUILD_INFO.authority, profiles
     );
 }

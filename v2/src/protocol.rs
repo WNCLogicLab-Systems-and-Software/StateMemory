@@ -80,7 +80,13 @@ pub fn validate_snapshot(snapshot: &Value) -> Result<(), ProtocolValidationError
     require_protocol(root, "logiclab-statememory")?;
     require_schema1(root)?;
 
-    for field in ["snapshot_id", "revision", "generated_at", "coverage", "states"] {
+    for field in [
+        "snapshot_id",
+        "revision",
+        "generated_at",
+        "coverage",
+        "states",
+    ] {
         require(root, field)?;
     }
 
@@ -120,7 +126,14 @@ pub fn validate_snapshot(snapshot: &Value) -> Result<(), ProtocolValidationError
     }
 
     let states = mapping(require(root, "states")?, "states")?;
-    for category in ["system", "software", "runtimes", "projects", "git", "environments"] {
+    for category in [
+        "system",
+        "software",
+        "runtimes",
+        "projects",
+        "git",
+        "environments",
+    ] {
         let records = require(states, category)?
             .as_array()
             .ok_or_else(|| ProtocolValidationError::new("invalid_state_collection"))?;
@@ -135,9 +148,7 @@ pub fn validate_snapshot(snapshot: &Value) -> Result<(), ProtocolValidationError
                 "runtimes" => validate_evidence_record(record, validate_runtime_state)?,
                 "projects" => validate_evidence_record(record, validate_project_state)?,
                 "git" => validate_evidence_record(record, validate_git_state)?,
-                "environments" => {
-                    validate_evidence_record(record, validate_environment_state)?
-                }
+                "environments" => validate_evidence_record(record, validate_environment_state)?,
                 _ => {}
             }
         }
@@ -237,12 +248,13 @@ pub fn validate_bear_provenance(
     let event_id = bounded_text(require(root, "event_id")?, "event_id", MAX_TEXT_BYTES)?.to_owned();
     let occurred_at = rfc3339(require(root, "occurred_at")?, "occurred_at")?.to_owned();
     let category = bounded_text(require(root, "category")?, "category", MAX_TEXT_BYTES)?.to_owned();
-    let event_type = bounded_text(require(root, "event_type")?, "event_type", MAX_TEXT_BYTES)?.to_owned();
+    let event_type =
+        bounded_text(require(root, "event_type")?, "event_type", MAX_TEXT_BYTES)?.to_owned();
     let subject = bounded_text(require(root, "subject")?, "subject", MAX_SUBJECT_BYTES)?.to_owned();
     let details = mapping(require(root, "details")?, "details")?;
 
-    let schema =
-        bear_schema(&event_type).ok_or_else(|| ProtocolValidationError::new("unsupported_bear_event_type"))?;
+    let schema = bear_schema(&event_type)
+        .ok_or_else(|| ProtocolValidationError::new("unsupported_bear_event_type"))?;
     if category != schema.category {
         return Err(ProtocolValidationError::new("invalid_bear_category"));
     }
@@ -254,7 +266,12 @@ pub fn validate_bear_provenance(
     }
 
     for key in details.keys() {
-        if !schema.required.iter().chain(schema.optional.iter()).any(|spec| spec.name == key) {
+        if !schema
+            .required
+            .iter()
+            .chain(schema.optional.iter())
+            .any(|spec| spec.name == key)
+        {
             return Err(ProtocolValidationError::new("unknown_detail_field"));
         }
     }
@@ -307,8 +324,7 @@ fn validate_evidence_record(
         "delivery_mode",
         MAX_TEXT_BYTES,
     )?;
-    DeliveryMode::parse(mode)
-        .map_err(|_| ProtocolValidationError::new("invalid_delivery_mode"))?;
+    DeliveryMode::parse(mode).map_err(|_| ProtocolValidationError::new("invalid_delivery_mode"))?;
 
     state_validator(mapping(require(item, "state")?, "state")?)
 }
@@ -333,7 +349,14 @@ fn validate_project_state(state: &Map<String, Value>) -> Result<(), ProtocolVali
 fn validate_git_state(state: &Map<String, Value>) -> Result<(), ProtocolValidationError> {
     reject_unknown_fields(
         state,
-        &["is_repo", "branch", "head", "last_commit_at", "remote", "dirty"],
+        &[
+            "is_repo",
+            "branch",
+            "head",
+            "last_commit_at",
+            "remote",
+            "dirty",
+        ],
     )?;
     if !matches!(state.get("is_repo"), Some(Value::Bool(_)))
         || !matches!(state.get("dirty"), Some(Value::Bool(_)))
@@ -416,7 +439,11 @@ fn validate_environment_state(state: &Map<String, Value>) -> Result<(), Protocol
         ],
     )?;
 
-    bounded_text(require(state, "project")?, "environment.project", MAX_SUBJECT_BYTES)?;
+    bounded_text(
+        require(state, "project")?,
+        "environment.project",
+        MAX_SUBJECT_BYTES,
+    )?;
     bounded_text(
         require(state, "project_path")?,
         "environment.project_path",
@@ -440,7 +467,9 @@ fn validate_environment_state(state: &Map<String, Value>) -> Result<(), Protocol
     };
     for (key, value) in requirements {
         if !matches!(key.as_str(), "node" | "python" | "rust" | "godot") {
-            return Err(ProtocolValidationError::new("invalid_environment_requirement"));
+            return Err(ProtocolValidationError::new(
+                "invalid_environment_requirement",
+            ));
         }
         bounded_text(
             value,
@@ -555,7 +584,11 @@ fn bear_schema(event_type: &str) -> Option<BearSchema> {
         },
         "capability.available" => BearSchema {
             category: "capability",
-            required: vec![spec("capability_id", Text), spec("name", Text), spec("owner", Text)],
+            required: vec![
+                spec("capability_id", Text),
+                spec("name", Text),
+                spec("owner", Text),
+            ],
             optional: vec![],
         },
         "capability.approved" | "capability.revoked" => BearSchema {
@@ -579,7 +612,11 @@ fn bear_schema(event_type: &str) -> Option<BearSchema> {
         },
         "project_memory.approved" => BearSchema {
             category: "project-memory",
-            required: vec![spec("project_id", Text), spec("memory_id", Text), spec("kind", Text)],
+            required: vec![
+                spec("project_id", Text),
+                spec("memory_id", Text),
+                spec("kind", Text),
+            ],
             optional: vec![],
         },
         "project_memory.rejected" => BearSchema {
@@ -663,7 +700,10 @@ fn validate_detail_value(
         }
         DetailKind::Bool => {
             if !value.is_boolean() {
-                return Err(ProtocolValidationError::field("invalid_detail_value", field));
+                return Err(ProtocolValidationError::field(
+                    "invalid_detail_value",
+                    field,
+                ));
             }
         }
         DetailKind::TextList => {
@@ -671,7 +711,10 @@ fn validate_detail_value(
                 .as_array()
                 .ok_or_else(|| ProtocolValidationError::field("invalid_detail_value", field))?;
             if values.len() > 16 {
-                return Err(ProtocolValidationError::field("invalid_detail_value", field));
+                return Err(ProtocolValidationError::field(
+                    "invalid_detail_value",
+                    field,
+                ));
             }
             for item in values {
                 bounded_text(item, field, MAX_REASON_CODE_BYTES)?;
@@ -743,7 +786,10 @@ fn validate_text(
     if text.len() > byte_limit {
         return Err(ProtocolValidationError::field("text_too_large", field));
     }
-    if text.chars().any(|character| character.is_control() && character != '\t') {
+    if text
+        .chars()
+        .any(|character| character.is_control() && character != '\t')
+    {
         return Err(ProtocolValidationError::field("invalid_text", field));
     }
     Ok(())
@@ -755,10 +801,7 @@ fn nonnegative_int(value: &Value, field: &str) -> Result<u64, ProtocolValidation
         .ok_or_else(|| ProtocolValidationError::field("invalid_integer", field))
 }
 
-fn rfc3339<'a>(
-    value: &'a Value,
-    field: &str,
-) -> Result<&'a str, ProtocolValidationError> {
+fn rfc3339<'a>(value: &'a Value, field: &str) -> Result<&'a str, ProtocolValidationError> {
     let text = bounded_text(value, field, MAX_TEXT_BYTES)?;
     if !(text.ends_with('Z')
         || (text.len() >= 6

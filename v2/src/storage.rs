@@ -116,9 +116,9 @@ pub struct NewExternalEvent<'a> {
 }
 
 pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
-    let parent = database_path
-        .parent()
-        .ok_or(StorageError::Invalid("StateMemory database path has no parent"))?;
+    let parent = database_path.parent().ok_or(StorageError::Invalid(
+        "StateMemory database path has no parent",
+    ))?;
 
     if is_symlink(parent)? {
         return Err(StorageError::Security(
@@ -133,7 +133,10 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
         ));
     }
 
-    ensure_owned_by_current_user(parent, "StateMemory database directory is not owned by the current user")?;
+    ensure_owned_by_current_user(
+        parent,
+        "StateMemory database directory is not owned by the current user",
+    )?;
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
 
     if is_symlink(database_path)? {
@@ -143,7 +146,10 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
     }
 
     if database_path.exists() {
-        ensure_owned_by_current_user(database_path, "StateMemory database is not owned by the current user")?;
+        ensure_owned_by_current_user(
+            database_path,
+            "StateMemory database is not owned by the current user",
+        )?;
         fs::set_permissions(database_path, fs::Permissions::from_mode(0o600))?;
     } else {
         OpenOptions::new()
@@ -209,7 +215,9 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
     )?;
 
     let existing_version: Option<i64> = connection
-        .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| row.get(0))
+        .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| {
+            row.get(0)
+        })
         .optional()?;
 
     match existing_version {
@@ -234,10 +242,7 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
                     columns.iter().any(|column| column == "source_event_id")
                 };
                 if !has_source_event_id {
-                    connection.execute(
-                        "ALTER TABLE events ADD COLUMN source_event_id TEXT",
-                        [],
-                    )?;
+                    connection.execute("ALTER TABLE events ADD COLUMN source_event_id TEXT", [])?;
                 }
             }
             if current_version < SCHEMA_VERSION {
@@ -377,7 +382,9 @@ pub fn record_external_event(
 pub fn current_revision(database_path: &Path) -> StorageResult<i64> {
     let connection = Connection::open(database_path)?;
     connection
-        .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| row.get(0))
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| {
+            row.get(0)
+        })
         .map_err(StorageError::from)
 }
 
@@ -449,7 +456,9 @@ pub fn put_observed_state(
     Ok(())
 }
 
-pub fn list_observed_state_records(database_path: &Path) -> StorageResult<Vec<ObservedStateRecord>> {
+pub fn list_observed_state_records(
+    database_path: &Path,
+) -> StorageResult<Vec<ObservedStateRecord>> {
     let connection = Connection::open(database_path)?;
     let mut statement = connection.prepare(
         "
@@ -572,10 +581,7 @@ pub fn make_event_key(
     payload.insert("event_type", Value::String(event_type.to_owned()));
     payload.insert("subject", Value::String(subject.to_owned()));
     payload.insert("source", Value::String(source.to_owned()));
-    payload.insert(
-        "before_state",
-        before_state.cloned().unwrap_or(Value::Null),
-    );
+    payload.insert("before_state", before_state.cloned().unwrap_or(Value::Null));
     payload.insert("after_state", after_state.cloned().unwrap_or(Value::Null));
     Ok(hex_sha256(&serde_json::to_vec(&payload)?))
 }
@@ -583,10 +589,7 @@ pub fn make_event_key(
 pub fn make_external_event_key(source: &str, source_event_id: &str) -> StorageResult<String> {
     let mut payload = BTreeMap::new();
     payload.insert("source", Value::String(source.to_owned()));
-    payload.insert(
-        "source_event_id",
-        Value::String(source_event_id.to_owned()),
-    );
+    payload.insert("source_event_id", Value::String(source_event_id.to_owned()));
     Ok(hex_sha256(&serde_json::to_vec(&payload)?))
 }
 
@@ -615,15 +618,13 @@ fn event_record_from_row(row: &Row<'_>) -> rusqlite::Result<EventRecord> {
 fn decode_optional_sql(value: Option<String>) -> rusqlite::Result<Option<Value>> {
     match value {
         None => Ok(None),
-        Some(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    text.len(),
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            }),
+        Some(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                text.len(),
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        }),
     }
 }
 
