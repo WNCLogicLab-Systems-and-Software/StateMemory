@@ -1,5 +1,6 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
+use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
@@ -105,6 +106,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
         "observe" => execute_observe(&args[1..]),
         "history" => execute_history(&args[1..]),
+        "core-preview" => execute_core_preview(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
@@ -114,6 +116,23 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
             usage()
         ))),
     }
+}
+
+fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
+    if !args.is_empty() {
+        return Err(CliError::Usage(
+            "core-preview does not accept options yet".to_owned(),
+        ));
+    }
+    let results = collect_core_preview(&CorePaths::default());
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": false,
+            "profile": "core",
+            "collectors": preview_to_json(&results),
+        }),
+    })
 }
 
 fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -508,7 +527,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -526,6 +545,15 @@ mod tests {
             "two".to_owned(),
         ];
         assert!(parse_options(&args, &["--database"], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn core_preview_is_explicitly_non_persistent() {
+        let output = execute(&["core-preview".to_owned()]).unwrap();
+        assert_eq!(output.value["authority"], "observation-only");
+        assert_eq!(output.value["persisted"], false);
+        assert_eq!(output.value["profile"], "core");
+        assert!(output.value["collectors"].is_array());
     }
 
     #[test]
