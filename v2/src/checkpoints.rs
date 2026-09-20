@@ -269,7 +269,14 @@ pub fn compare_project_to_latest_checkpoint(
     let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
         return Ok(None);
     };
+    compare_project_to_checkpoint(database_path, &checkpoint).map(Some)
+}
 
+pub fn compare_project_to_checkpoint(
+    database_path: &Path,
+    checkpoint: &ProjectCheckpoint,
+) -> Result<ProjectCheckpointDiff, CheckpointError> {
+    let project_id = &checkpoint.project_id;
     let current_project = get_observed_state(database_path, "project", project_id)?;
     let current_environment = get_observed_state(database_path, "project_environment", project_id)?;
     let current_runtime = runtime_evidence(database_path, project_id)?;
@@ -329,10 +336,10 @@ pub fn compare_project_to_latest_checkpoint(
         || !runtime_removed.is_empty()
         || !runtime_changed.is_empty();
 
-    Ok(Some(ProjectCheckpointDiff {
-        checkpoint_id: checkpoint.checkpoint_id,
-        project_id: checkpoint.project_id,
-        checkpoint_observed_at: checkpoint.observed_at,
+    Ok(ProjectCheckpointDiff {
+        checkpoint_id: checkpoint.checkpoint_id.clone(),
+        project_id: checkpoint.project_id.clone(),
+        checkpoint_observed_at: checkpoint.observed_at.clone(),
         project_state_changed,
         project_environment_changed,
         git_head_before,
@@ -342,7 +349,46 @@ pub fn compare_project_to_latest_checkpoint(
         runtime_removed,
         runtime_changed,
         changed,
-    }))
+    })
+}
+
+pub fn first_project_checkpoint_after(
+    database_path: &Path,
+    project_id: &str,
+    after: &str,
+) -> Result<Option<ProjectCheckpoint>, CheckpointError> {
+    validate_v2_subject_text(project_id)
+        .map_err(|_| CheckpointError::Invalid("invalid project checkpoint subject"))?;
+    validate_v2_timestamp_text(after)
+        .map_err(|_| CheckpointError::Invalid("invalid project checkpoint timestamp"))?;
+
+    let connection = Connection::open(database_path)?;
+    let has_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_checkpoints')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(None);
+    }
+
+    connection
+        .query_row(
+            "
+            SELECT checkpoint_id, subject, observed_at, status, success_source,
+                   v1_revision, v2_revision, evidence_json, evidence_hash
+            FROM v2_checkpoints
+            WHERE checkpoint_type = 'project'
+              AND subject = ?
+              AND datetime(observed_at) > datetime(?)
+            ORDER BY datetime(observed_at) ASC, id ASC
+            LIMIT 1
+            ",
+            params![project_id, after],
+            decode_checkpoint_row,
+        )
+        .optional()
+        .map_err(CheckpointError::from)
 }
 
 pub fn get_project_checkpoint(
@@ -661,6 +707,105 @@ mod tests {
             .unwrap();
         assert_ne!(first.checkpoint_id, second.checkpoint_id);
         assert_eq!(latest.checkpoint_id, second.checkpoint_id);
+    }
+
+    #[test]
+    fn first_checkpoint_after_returns_earliest_later_known_good() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_project(&database);
+
+        let first = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+        let second = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:10:00Z",
+                success_source: CheckpointSuccessSource::BuildPassed,
+            },
+        )
+        .unwrap();
+        record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:12:00Z",
+                success_source: CheckpointSuccessSource::BuildAndTestsPassed,
+            },
+        )
+        .unwrap();
+
+        let recovery = first_project_checkpoint_after(
+            &database,
+            "demo",
+            "2026-09-20T20:07:00Z",
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(first.checkpoint_id, recovery.checkpoint_id);
+        assert_eq!(second.checkpoint_id, recovery.checkpoint_id);
+        assert_eq!(recovery.observed_at, "2026-09-20T20:10:00Z");
+    }
+
+    #[test]
+    fn compare_project_to_explicit_checkpoint_does_not_follow_latest() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_project(&database);
+
+        let first = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/home/user/Projects/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "fedcba9876543210fedcba9876543210fedcba98",
+                    "last_commit_at": "2026-09-20T20:06:00Z",
+                    "remote": "https://example.invalid/demo.git",
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+
+        record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:07:00Z",
+                success_source: CheckpointSuccessSource::BuildAndTestsPassed,
+            },
+        )
+        .unwrap();
+
+        let diff = compare_project_to_checkpoint(&database, &first).unwrap();
+        assert_eq!(diff.checkpoint_id, first.checkpoint_id);
+        assert!(diff.project_state_changed);
+        assert!(diff.git_head_changed);
     }
 
     #[test]
