@@ -148,6 +148,8 @@ These checks apply to work added after the locally verified `f36fbcf` parity bas
 - [ ] storage collector excludes drive serial/WWN identity
 - [ ] graphics collector exposes bounded PCI IDs/driver without serial identity
 - [ ] network collector excludes MAC addresses, IP addresses, SSIDs, and credentials
+- [ ] power collector excludes power-supply serial identity
+- [ ] thermal collector reports bounded zone type/temperature without arbitrary sensor content
 - [ ] unavailable Core sources report degraded/unavailable coverage rather than false absence
 - [ ] Phase 3 tests pass under `cargo test --locked`
 - [ ] Phase 3 remains Clippy-clean with `-D warnings`
