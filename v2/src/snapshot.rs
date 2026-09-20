@@ -9,7 +9,7 @@ use crate::storage::{
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -581,7 +581,7 @@ mod tests {
             0o600
         );
 
-        let payload: Value = serde_json::from_reader(File::open(export).unwrap()).unwrap();
+        let payload: Value = serde_json::from_reader(fs::File::open(export).unwrap()).unwrap();
         validate_snapshot(&payload).unwrap();
     }
 }
