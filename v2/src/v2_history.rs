@@ -16,6 +16,22 @@ pub struct V2HistorySummary {
 
 pub fn summarize_v2_history(database_path: &Path) -> Result<V2HistorySummary, StorageError> {
     let connection = Connection::open(database_path)?;
+    let has_events: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_events {
+        return Ok(V2HistorySummary {
+            total: 0,
+            first_occurred_at: None,
+            last_occurred_at: None,
+            categories: BTreeMap::new(),
+            event_types: BTreeMap::new(),
+            sources: BTreeMap::new(),
+        });
+    }
+
     let mut statement = connection.prepare(
         "
         SELECT occurred_at, event_type, category, source
@@ -79,6 +95,26 @@ mod tests {
     use crate::v2_storage::{initialize_v2_extension, record_v2_event, NewV2Event};
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn uninitialized_v1_database_reports_empty_v2_history_without_mutation() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+
+        let summary = summarize_v2_history(&database).unwrap();
+        assert_eq!(summary.total, 0);
+
+        let connection = Connection::open(&database).unwrap();
+        let has_v2: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_v2);
+    }
 
     #[test]
     fn summarizes_only_v2_events() {
