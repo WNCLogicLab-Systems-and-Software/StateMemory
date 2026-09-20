@@ -1,4 +1,5 @@
 use crate::v2_protocol::validate_v2_subject_text;
+use chrono::{DateTime, FixedOffset};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fmt;
@@ -88,13 +89,10 @@ pub fn list_project_incidents(
 
     let checkpoints = load_checkpoints(&connection, project_id)?;
     let outcomes = load_outcomes(&connection, project_id)?;
-    let mut incidents = derive_incidents(project_id, &checkpoints, &outcomes);
+    let mut incidents = derive_incidents(project_id, &checkpoints, &outcomes)?;
 
     incidents.sort_by(|left, right| {
-        right
-            .failure
-            .observed_at
-            .cmp(&left.failure.observed_at)
+        compare_timestamp(&right.failure.observed_at, &left.failure.observed_at)
             .then_with(|| right.failure.event_id.cmp(&left.failure.event_id))
     });
 
@@ -122,19 +120,33 @@ fn derive_incidents(
     project_id: &str,
     checkpoints: &[IncidentCheckpointRef],
     outcomes: &[IncidentFailureRef],
-) -> Vec<ProjectIncident> {
+) -> Result<Vec<ProjectIncident>, IncidentError> {
+    let checkpoint_times = checkpoints
+        .iter()
+        .map(|checkpoint| parse_timestamp(&checkpoint.observed_at))
+        .collect::<Result<Vec<_>, _>>()?;
+    let outcome_times = outcomes
+        .iter()
+        .map(|outcome| parse_timestamp(&outcome.observed_at))
+        .collect::<Result<Vec<_>, _>>()?;
+
     let mut incidents = Vec::new();
 
     for (index, anchor) in checkpoints.iter().enumerate() {
+        let anchor_time = checkpoint_times[index];
         let recovery = checkpoints.get(index + 1);
+        let recovery_time = checkpoint_times.get(index + 1).copied();
+
         let interval_outcomes = outcomes
             .iter()
-            .filter(|outcome| {
-                outcome.observed_at > anchor.observed_at
-                    && recovery
-                        .map(|checkpoint| outcome.observed_at < checkpoint.observed_at)
+            .zip(outcome_times.iter().copied())
+            .filter(|(_, outcome_time)| {
+                *outcome_time > anchor_time
+                    && recovery_time
+                        .map(|recovery_time| *outcome_time < recovery_time)
                         .unwrap_or(true)
             })
+            .map(|(outcome, _)| outcome)
             .collect::<Vec<_>>();
         let Some(failure) = interval_outcomes.first() else {
             continue;
@@ -155,7 +167,19 @@ fn derive_incidents(
         });
     }
 
-    incidents
+    Ok(incidents)
+}
+
+fn parse_timestamp(value: &str) -> Result<DateTime<FixedOffset>, IncidentError> {
+    DateTime::parse_from_rfc3339(value)
+        .map_err(|_| IncidentError::Invalid("invalid incident timestamp"))
+}
+
+fn compare_timestamp(left: &str, right: &str) -> std::cmp::Ordering {
+    match (DateTime::parse_from_rfc3339(left), DateTime::parse_from_rfc3339(right)) {
+        (Ok(left), Ok(right)) => left.cmp(&right),
+        _ => left.cmp(right),
+    }
 }
 
 fn load_checkpoints(
@@ -433,6 +457,35 @@ mod tests {
     }
 
     #[test]
+    fn incident_pairing_respects_rfc3339_offsets() {
+        let checkpoints = vec![
+            IncidentCheckpointRef {
+                checkpoint_id: "a".to_owned(),
+                observed_at: "2026-09-20T16:00:00-04:00".to_owned(),
+                success_source: "tests-passed".to_owned(),
+            },
+            IncidentCheckpointRef {
+                checkpoint_id: "b".to_owned(),
+                observed_at: "2026-09-20T20:10:00Z".to_owned(),
+                success_source: "tests-passed".to_owned(),
+            },
+        ];
+        let outcomes = vec![IncidentFailureRef {
+            event_id: 1,
+            observed_at: "2026-09-20T20:05:00Z".to_owned(),
+            kind: "tests".to_owned(),
+            status: "failed".to_owned(),
+            source_label: "cargo-test".to_owned(),
+        }];
+
+        let incidents = derive_incidents("demo", &checkpoints, &outcomes).unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].state, "recovered");
+        assert_eq!(incidents[0].anchor.checkpoint_id, "a");
+        assert_eq!(incidents[0].recovery.as_ref().unwrap().checkpoint_id, "b");
+    }
+
+    #[test]
     fn incident_index_is_bounded_most_recent_first() {
         let checkpoints = vec![
             IncidentCheckpointRef {
@@ -468,7 +521,7 @@ mod tests {
             },
         ];
 
-        let incidents = derive_incidents("demo", &checkpoints, &outcomes);
+        let incidents = derive_incidents("demo", &checkpoints, &outcomes).unwrap();
         assert_eq!(incidents.len(), 2);
         assert_eq!(incidents[0].failure.event_id, 1);
         assert_eq!(incidents[1].failure.event_id, 2);
