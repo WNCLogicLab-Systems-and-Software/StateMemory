@@ -4,6 +4,7 @@ use crate::collectors::core::{
 use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
 use crate::v2_observation::{record_v2_observation, remove_v2_observation};
+use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_storage::{
     initialize_v2_extension, list_v2_states, put_v2_coverage, v2_current_revision,
 };
@@ -73,6 +74,8 @@ fn persist_core_results(
     observed_at: &str,
     results: Vec<CoreCollectorResult>,
 ) -> Result<CoreScanResult, CoreScanError> {
+    validate_v2_timestamp_text(observed_at)
+        .map_err(|_| CoreScanError::Storage(StorageError::Invalid("invalid Core scan observed_at")))?;
     initialize_database(database_path)?;
     initialize_v2_extension(database_path)?;
 
@@ -262,6 +265,94 @@ mod tests {
             .unwrap()
             .join("export/current-v1.json")
             .exists());
+    }
+
+    #[test]
+    fn invalid_observed_at_is_rejected_before_database_creation() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let paths = paths(root.path());
+        seed_minimal_core(&paths);
+
+        assert!(run_core_scan_with_paths(&database, "not-a-timestamp", &paths).is_err());
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn power_capacity_only_change_does_not_advance_v2_history() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let paths = paths(root.path());
+        seed_minimal_core(&paths);
+
+        let battery = paths.power_root.join("BAT0");
+        write(&battery.join("type"), "Battery\n");
+        write(&battery.join("capacity"), "80\n");
+        let first = run_core_scan_with_paths(
+            &database,
+            "2026-09-20T20:00:00Z",
+            &paths,
+        )
+        .unwrap();
+
+        write(&battery.join("capacity"), "79\n");
+        let second = run_core_scan_with_paths(
+            &database,
+            "2026-09-20T20:01:00Z",
+            &paths,
+        )
+        .unwrap();
+
+        assert_eq!(first.v2_revision, second.v2_revision);
+        assert_eq!(
+            get_v2_state(&database, "core-power", "power:BAT0")
+                .unwrap()
+                .unwrap()["capacity_percent"],
+            79
+        );
+    }
+
+    #[test]
+    fn pressure_only_change_does_not_advance_v2_history() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let paths = paths(root.path());
+        seed_minimal_core(&paths);
+        fs::create_dir_all(&paths.pressure_root).unwrap();
+
+        for resource in ["cpu", "memory", "io"] {
+            write(
+                &paths.pressure_root.join(resource),
+                "some avg10=0.10 avg60=0.20 avg300=0.30 total=10\n",
+            );
+        }
+        let first = run_core_scan_with_paths(
+            &database,
+            "2026-09-20T20:00:00Z",
+            &paths,
+        )
+        .unwrap();
+
+        for resource in ["cpu", "memory", "io"] {
+            write(
+                &paths.pressure_root.join(resource),
+                "some avg10=1.10 avg60=1.20 avg300=1.30 total=20\n",
+            );
+        }
+        let second = run_core_scan_with_paths(
+            &database,
+            "2026-09-20T20:01:00Z",
+            &paths,
+        )
+        .unwrap();
+
+        assert_eq!(first.v2_revision, second.v2_revision);
+        assert_eq!(
+            get_v2_state(&database, "core-pressure", "pressure:cpu")
+                .unwrap()
+                .unwrap()["some_avg10"],
+            1.10
+        );
     }
 
     #[test]
