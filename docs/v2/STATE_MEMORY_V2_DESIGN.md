@@ -1,6 +1,6 @@
 # StateMemory V2 — Rust Architecture and Migration Design
 
-Status: **V1 parity verified at f36fbcf; Phase 3 Core verified at bb4ba8c; Phase 4 Developer V2 active**
+Status: **V1 parity verified at f36fbcf; Core verified at bb4ba8c; Developer foundation verified at 95e52d9; historical diagnostics active**
 Branch: `v2/rust-foundation`
 V1 behavioral authority: Python implementation on `development`
 
@@ -362,7 +362,7 @@ V2-only evidence is persisted through additive `v2_*` extension tables with an i
 Phase 3 publication is guarded twice: V2 storage rejects prohibited secret/unique-identifier fields before persistence, and the V2 snapshot protocol recursively validates privacy, type, timestamp, size, depth, and record-count bounds before atomic publication. Dynamic health values such as temperature, battery percentage, and pressure averages refresh current state without creating history events when they are the only change.
 
 ### Phase 4 — Developer V2 profile
-**Status: active from verified Core checkpoint `bb4ba8c`.**
+**Status: first slice locally verified at `95e52d9` with `PASS=35 FAIL=0 SKIP=0`.**
 
 Add containers, richer build/test/toolchain state and known-good project checkpoints.
 
@@ -379,6 +379,8 @@ Initial implementation rules:
 Add Steam/Proton/Wine/GPU/controller/game state and known-good gaming checkpoints.
 
 ### Phase 6 — Historical diagnostics
+**Status: active from verified Developer checkpoint `95e52d9`.**
+
 Add deterministic timeline correlation and the `what changed since this last worked?` query surface.
 
 ### Phase 7 — Promotion
