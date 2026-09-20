@@ -379,6 +379,21 @@ pub fn record_external_event(
     })
 }
 
+pub fn event_id_for_key(
+    database_path: &Path,
+    event_key: &str,
+) -> StorageResult<Option<i64>> {
+    let connection = Connection::open(database_path)?;
+    connection
+        .query_row(
+            "SELECT id FROM events WHERE event_key = ?",
+            params![event_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StorageError::from)
+}
+
 pub fn current_revision(database_path: &Path) -> StorageResult<i64> {
     let connection = Connection::open(database_path)?;
     connection
