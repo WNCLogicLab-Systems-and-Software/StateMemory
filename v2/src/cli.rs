@@ -10,6 +10,9 @@ use crate::config::{
     load_observer_config, ConfigError,
 };
 use crate::core_scan::{run_core_scan, CoreScanError};
+use crate::developer_scan::{
+    preview_developer_scan, run_developer_scan, DeveloperScanError,
+};
 use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
 use crate::resident_service::{run_resident_service, ResidentServiceError};
@@ -33,6 +36,7 @@ pub enum CliError {
     Storage(StorageError),
     Scan(ScanError),
     CoreScan(CoreScanError),
+    DeveloperScan(DeveloperScanError),
     Checkpoint(CheckpointError),
     Import(ImportError),
     Resident(ResidentServiceError),
@@ -48,6 +52,7 @@ impl fmt::Display for CliError {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
             Self::CoreScan(error) => write!(formatter, "{error}"),
+            Self::DeveloperScan(error) => write!(formatter, "{error}"),
             Self::Checkpoint(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
@@ -80,6 +85,12 @@ impl From<ScanError> for CliError {
 impl From<CoreScanError> for CliError {
     fn from(value: CoreScanError) -> Self {
         Self::CoreScan(value)
+    }
+}
+
+impl From<DeveloperScanError> for CliError {
+    fn from(value: DeveloperScanError) -> Self {
+        Self::DeveloperScan(value)
     }
 }
 
@@ -131,6 +142,8 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "v2-history" => execute_v2_history(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
+        "developer-preview" => execute_developer_preview(&args[1..]),
+        "developer-scan" => execute_developer_scan(&args[1..]),
         "project-checkpoint" => execute_project_checkpoint(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
@@ -141,6 +154,67 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
             usage()
         ))),
     }
+}
+
+fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let result = preview_developer_scan(&database)?;
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": false,
+            "profile": "developer",
+            "collector": crate::collectors::developer::developer_preview_to_json(&result),
+        }),
+    })
+}
+
+fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--database", "--observed-at"],
+        &[],
+        &["--dry-run"],
+    )?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    if options.flag("--dry-run") {
+        let result = preview_developer_scan(&database)?;
+        return Ok(CommandOutput {
+            value: json!({
+                "authority": "observation-only",
+                "persisted": false,
+                "profile": "developer",
+                "collector": crate::collectors::developer::developer_preview_to_json(&result),
+            }),
+        });
+    }
+
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let result = run_developer_scan(&database, &observed_at)?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": true,
+            "profile": "developer",
+            "evidence": result.evidence,
+            "changes": result.changes,
+            "removals": result.removals,
+            "v1_revision_before": result.v1_revision_before,
+            "v1_revision_after": result.v1_revision_after,
+            "v2_revision": result.v2_revision,
+            "snapshot_path": result.snapshot_path.to_string_lossy(),
+        }),
+    })
 }
 
 fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -683,7 +757,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest)\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest)\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -726,6 +800,84 @@ mod tests {
             }),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn developer_preview_is_non_persistent() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": project.to_string_lossy(),
+                "types": ["rust"]
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "developer-preview".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["persisted"], false);
+        assert_eq!(output.value["profile"], "developer");
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let has_v2_states: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_states')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_v2_states);
+    }
+
+    #[test]
+    fn developer_scan_persists_v2_state_and_profile() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": project.to_string_lossy(),
+                "types": ["rust"]
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "developer-scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["persisted"], true);
+        let snapshot_path = database.parent().unwrap().join("export/current-v2.json");
+        let snapshot: Value =
+            serde_json::from_slice(&fs::read(snapshot_path).unwrap()).unwrap();
+        assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
     }
 
     #[test]
