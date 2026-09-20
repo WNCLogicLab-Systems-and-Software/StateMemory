@@ -223,21 +223,22 @@ fn drain_clients(clients: &Arc<Mutex<HashMap<i32, ClientState>>>) {
     let mut drop_clients = Vec::new();
 
     for (fileno, client) in clients.iter_mut() {
-        let Some(payload) = client.queue.front_mut() else {
+        let Some(mut payload) = client.queue.pop_front() else {
             continue;
         };
 
-        match client.stream.write(payload) {
+        match client.stream.write(&payload) {
             Ok(0) => drop_clients.push(*fileno),
             Ok(sent) => {
                 client.queued_bytes = client.queued_bytes.saturating_sub(sent);
-                if sent == payload.len() {
-                    client.queue.pop_front();
-                } else {
+                if sent < payload.len() {
                     payload.drain(..sent);
+                    client.queue.push_front(payload);
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                client.queue.push_front(payload);
+            }
             Err(_) => drop_clients.push(*fileno),
         }
     }
