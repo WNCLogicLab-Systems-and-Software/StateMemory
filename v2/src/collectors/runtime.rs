@@ -631,7 +631,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut file = fs::File::create(path).unwrap();
         writeln!(file, "#!/bin/sh").unwrap();
-        writeln!(file, "printf '%s\\n' '{}'", output.replace(''', "'\\''")).unwrap();
+        writeln!(file, "printf '%s\\n' '{}'", output).unwrap();
         writeln!(file, "exit {exit_code}").unwrap();
         drop(file);
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
