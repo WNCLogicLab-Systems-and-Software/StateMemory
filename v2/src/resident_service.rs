@@ -1,7 +1,7 @@
 use crate::bear_ingest::{BearIngestError, BearProvenanceServer};
 use crate::config::ObserverConfig;
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
-use crate::ipc::{secure_runtime_directory, IpcSecurityError};
+use crate::ipc::{current_uid, secure_runtime_directory, IpcSecurityError};
 use crate::live_server::{LiveEventServer, LiveServerError};
 use crate::resident_observer::{ResidentObserver, ResidentObserverError};
 use crate::snapshot::{publish_current_snapshot, SnapshotError};
@@ -85,7 +85,14 @@ pub fn run_resident_service(
 
     let resolved_runtime_dir = match runtime_dir {
         Some(path) => path.to_path_buf(),
-        None => secure_runtime_directory(None)?,
+        None => match secure_runtime_directory(None) {
+            Ok(path) => path,
+            Err(error) if error.code == "xdg_runtime_dir_unavailable" => PathBuf::from(format!(
+                "/run/user/{}/logiclab/statememory",
+                current_uid()
+            )),
+            Err(error) => return Err(error.into()),
+        },
     };
     let live_socket_path = resolved_runtime_dir.join("live.sock");
     let bear_socket_path = resolved_runtime_dir.join("bear-provenance.sock");
@@ -112,7 +119,8 @@ pub fn run_resident_service(
     )?;
 
     let mut live_server = LiveEventServer::new(live_socket_path);
-    let mut bear_server = BearProvenanceServer::new(&config.database_path, bear_socket_path);
+    let mut bear_server =
+        BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
     let mut observer = ResidentObserver::new(config.clone(), 250);
 
     live_server.start()?;
