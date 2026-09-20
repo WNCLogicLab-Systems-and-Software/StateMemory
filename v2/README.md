@@ -40,7 +40,12 @@ The branch now contains Rust implementations for:
 - targeted refresh for projects, descriptors, project environments, nvm, uv, and rustup;
 - reconstructed APT install/upgrade/remove/purge history with oldest-to-newest log discovery;
 - idempotent reconstructed-event import with history cutoffs;
-- V1-style full periodic scan orchestration, including coverage-aware removals and PATH deactivation semantics.
+- V1-style full periodic scan orchestration, including coverage-aware removals and PATH deactivation semantics;
+- V1-compatible JSON configuration/default paths;
+- bounded `statememoryd scan`, `reconstruct-apt`, and resident `observe` commands;
+- bounded StateMemory→BEAR live event Unix socket with per-client backpressure;
+- observation-only resident service assembly with live and BEAR provenance sockets;
+- explicit user-systemd unit generation/install that never enables or starts units automatically.
 
 These are migration implementations, **not promotion evidence**. The active Python service remains unchanged.
 
@@ -78,7 +83,9 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
    - project descriptor fingerprints — implemented, verification pending
    - APT/package history — implemented, verification pending
    - full scan/reconciliation parity — implemented, verification pending
-   - executable CLI/service wiring — pending
+   - executable CLI/service wiring — implemented, verification pending
+   - live-event/resident service wiring — implemented, verification pending
+   - user-systemd deployment units — implemented, verification pending
 6. Core PC profile — pending
 7. Personal Desktop and Developer V2 profiles — pending
 8. Gaming profile — pending
