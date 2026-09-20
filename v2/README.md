@@ -384,6 +384,27 @@ That run verified the previous diagnostic surfaces plus:
 
 Python V1 remains the active service. This checkpoint verifies pre-failure windowing only; it is not service-promotion evidence.
 
+## Recovery correlation
+
+Recovery correlation continues from the verified pre-failure-window checkpoint `a9cc1f8`.
+
+Current diagnosis and historical incident replay are intentionally separate:
+
+- `project-diagnose --project NAME` remains anchored to the latest known-good checkpoint;
+- `project-diagnose --project NAME --checkpoint-id ID` explicitly replays a historical incident from that known-good checkpoint.
+
+For an explicitly anchored incident, StateMemory may report:
+
+- the first observed failure/degradation after the selected checkpoint;
+- the first explicit known-good checkpoint strictly after that failure as `first_known_good_after_failure`;
+- a bounded `recovery_evidence_interval` containing relevant V1/V2 event references strictly between the failure and recovery checkpoint.
+
+Recovery uses only the existing explicit known-good checkpoint contract. StateMemory does not infer recovery from absence of failure, elapsed time, a process exit code, or model judgment.
+
+The recovery checkpoint and failure boundary are excluded from candidate event evidence. The recovery interval is temporal context only and reports `causation: not-inferred`; it does not identify which change fixed the problem.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `a9cc1f8` with `PASS=36 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
