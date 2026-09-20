@@ -157,6 +157,14 @@ fn ignored_fields_for(collector_id: &str) -> &'static [&'static str] {
     match collector_id {
         "core-thermal" => &["temperature_millicelsius"],
         "core-power" => &["capacity_percent"],
+        "core-pressure" => &[
+            "some_avg10",
+            "some_avg60",
+            "some_avg300",
+            "full_avg10",
+            "full_avg60",
+            "full_avg300",
+        ],
         _ => &[],
     }
 }
@@ -202,6 +210,7 @@ mod tests {
             input_root: root.join("sys/class/input"),
             usb_root: root.join("sys/bus/usb/devices"),
             mountinfo: root.join("proc/self/mountinfo"),
+            pressure_root: root.join("proc/pressure"),
         }
     }
 
