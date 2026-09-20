@@ -161,6 +161,19 @@ pub fn put_v2_state(
     Ok(())
 }
 
+pub fn delete_v2_state(
+    database_path: &Path,
+    state_type: &str,
+    subject: &str,
+) -> Result<(), StorageError> {
+    let connection = Connection::open(database_path)?;
+    connection.execute(
+        "DELETE FROM v2_states WHERE state_type = ? AND subject = ?",
+        params![state_type, subject],
+    )?;
+    Ok(())
+}
+
 pub fn list_v2_states(
     database_path: &Path,
     state_type: &str,
