@@ -1,8 +1,12 @@
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreEvidence {
@@ -68,6 +72,7 @@ pub fn collect_core_path_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> 
         collect_hardware(paths),
         collect_storage(paths),
         collect_graphics(paths),
+        collect_displays(paths),
         collect_network(paths),
         collect_power(paths),
         collect_thermal(paths),
@@ -330,6 +335,85 @@ pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
         complete: !partial,
         status: if partial {
             Some("partial-device-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+
+pub fn collect_displays(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.drm_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-displays".to_owned(),
+                complete: false,
+                status: Some("drm-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut connectors = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .map(is_drm_connector_name)
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    connectors.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+    for connector in connectors {
+        let Some(name) = connector.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let mut state = Map::new();
+        state.insert("connector".to_owned(), Value::String(name.to_owned()));
+
+        match read_trimmed(&connector.join("status")) {
+            Some(value) => {
+                state.insert("status".to_owned(), Value::String(value));
+            }
+            None => partial = true,
+        }
+        if let Some(value) = read_trimmed(&connector.join("enabled")) {
+            state.insert("enabled".to_owned(), Value::String(value));
+        }
+        if let Ok(text) = fs::read_to_string(connector.join("modes")) {
+            let modes = text
+                .lines()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .take(32)
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>();
+            if let Some(first) = modes.first() {
+                state.insert("preferred_mode".to_owned(), Value::String(first.clone()));
+            }
+            state.insert(
+                "reported_mode_count".to_owned(),
+                Value::Number((modes.len() as u64).into()),
+            );
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("display:{name}"),
+            state: Value::Object(state),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-displays".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-display-metadata".to_owned())
         } else {
             None
         },
@@ -624,31 +708,33 @@ pub fn collect_audio(paths: &CorePaths) -> CoreCollectorResult {
         .collect::<Vec<_>>();
     cards.sort();
 
-    let mut evidence = Vec::new();
+    let mut grouped = BTreeMap::<(String, String), u64>::new();
     let mut partial = false;
     for card in cards {
-        let Some(name) = card.file_name().and_then(|value| value.to_str()) else {
+        let Some(id) = read_trimmed(&card.join("id")) else {
+            partial = true;
             continue;
         };
-        let mut state = Map::new();
-        state.insert("name".to_owned(), Value::String(name.to_owned()));
-
-        match read_trimmed(&card.join("id")) {
-            Some(value) => {
-                state.insert("id".to_owned(), Value::String(value));
-            }
-            None => partial = true,
-        }
-
-        if let Some(driver) = symlink_basename(&card.join("device/driver")) {
-            state.insert("driver".to_owned(), Value::String(driver));
-        }
-
-        evidence.push(CoreEvidence {
-            subject: format!("audio:{name}"),
-            state: Value::Object(state),
-        });
+        let driver = symlink_basename(&card.join("device/driver")).unwrap_or_default();
+        *grouped.entry((id, driver)).or_insert(0) += 1;
     }
+
+    let evidence = grouped
+        .into_iter()
+        .map(|((id, driver), count)| {
+            let subject = format!("audio:{}", stable_fingerprint(&[&id, &driver]));
+            let mut state = Map::new();
+            state.insert("id".to_owned(), Value::String(id));
+            if !driver.is_empty() {
+                state.insert("driver".to_owned(), Value::String(driver));
+            }
+            state.insert("count".to_owned(), Value::Number(count.into()));
+            CoreEvidence {
+                subject,
+                state: Value::Object(state),
+            }
+        })
+        .collect();
 
     CoreCollectorResult {
         collector_id: "core-audio".to_owned(),
@@ -687,31 +773,36 @@ pub fn collect_input_peripherals(paths: &CorePaths) -> CoreCollectorResult {
         .collect::<Vec<_>>();
     events.sort();
 
-    let mut evidence = Vec::new();
+    let mut grouped = BTreeMap::<(String, String), u64>::new();
     let mut partial = false;
     for event in events {
-        let Some(name) = event.file_name().and_then(|value| value.to_str()) else {
+        let Some(device_name) = read_trimmed(&event.join("device/name")) else {
+            partial = true;
             continue;
         };
-        let mut state = Map::new();
-        state.insert("event".to_owned(), Value::String(name.to_owned()));
-
-        match read_trimmed(&event.join("device/name")) {
-            Some(value) => {
-                state.insert("device_name".to_owned(), Value::String(value));
-            }
-            None => partial = true,
-        }
-
-        if let Some(modalias) = read_trimmed(&event.join("device/modalias")) {
-            state.insert("modalias".to_owned(), Value::String(modalias));
-        }
-
-        evidence.push(CoreEvidence {
-            subject: format!("input:{name}"),
-            state: Value::Object(state),
-        });
+        let modalias = read_trimmed(&event.join("device/modalias")).unwrap_or_default();
+        *grouped.entry((device_name, modalias)).or_insert(0) += 1;
     }
+
+    let evidence = grouped
+        .into_iter()
+        .map(|((device_name, modalias), count)| {
+            let subject = format!(
+                "input:{}",
+                stable_fingerprint(&[&device_name, &modalias])
+            );
+            let mut state = Map::new();
+            state.insert("device_name".to_owned(), Value::String(device_name));
+            if !modalias.is_empty() {
+                state.insert("modalias".to_owned(), Value::String(modalias));
+            }
+            state.insert("count".to_owned(), Value::Number(count.into()));
+            CoreEvidence {
+                subject,
+                state: Value::Object(state),
+            }
+        })
+        .collect();
 
     CoreCollectorResult {
         collector_id: "core-input".to_owned(),
@@ -727,8 +818,9 @@ pub fn collect_input_peripherals(paths: &CorePaths) -> CoreCollectorResult {
 
 pub fn collect_user_service_failures() -> CoreCollectorResult {
     const MAX_SYSTEMCTL_OUTPUT_BYTES: usize = 64 * 1024;
+    const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(2);
 
-    let output = match Command::new("systemctl")
+    let mut child = match Command::new("systemctl")
         .args([
             "--user",
             "--failed",
@@ -736,9 +828,11 @@ pub fn collect_user_service_failures() -> CoreCollectorResult {
             "--plain",
             "--no-pager",
         ])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
     {
-        Ok(output) => output,
+        Ok(child) => child,
         Err(_) => {
             return CoreCollectorResult {
                 collector_id: "core-user-services".to_owned(),
@@ -749,7 +843,60 @@ pub fn collect_user_service_failures() -> CoreCollectorResult {
         }
     };
 
-    if output.stdout.len() > MAX_SYSTEMCTL_OUTPUT_BYTES {
+    let deadline = Instant::now() + SYSTEMCTL_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return CoreCollectorResult {
+                    collector_id: "core-user-services".to_owned(),
+                    complete: false,
+                    status: Some("systemctl-timeout".to_owned()),
+                    evidence: Vec::new(),
+                };
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return CoreCollectorResult {
+                    collector_id: "core-user-services".to_owned(),
+                    complete: false,
+                    status: Some("systemctl-failed".to_owned()),
+                    evidence: Vec::new(),
+                };
+            }
+        }
+    };
+
+    let Some(stdout) = child.stdout.take() else {
+        return CoreCollectorResult {
+            collector_id: "core-user-services".to_owned(),
+            complete: false,
+            status: Some("systemctl-stdout-unavailable".to_owned()),
+            evidence: Vec::new(),
+        };
+    };
+
+    let mut bytes = Vec::new();
+    if stdout
+        .take((MAX_SYSTEMCTL_OUTPUT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return CoreCollectorResult {
+            collector_id: "core-user-services".to_owned(),
+            complete: false,
+            status: Some("systemctl-read-failed".to_owned()),
+            evidence: Vec::new(),
+        };
+    }
+
+    if bytes.len() > MAX_SYSTEMCTL_OUTPUT_BYTES {
         return CoreCollectorResult {
             collector_id: "core-user-services".to_owned(),
             complete: false,
@@ -758,7 +905,7 @@ pub fn collect_user_service_failures() -> CoreCollectorResult {
         };
     }
 
-    if !output.status.success() && output.stdout.is_empty() {
+    if !status.success() && bytes.is_empty() {
         return CoreCollectorResult {
             collector_id: "core-user-services".to_owned(),
             complete: false,
@@ -767,7 +914,7 @@ pub fn collect_user_service_failures() -> CoreCollectorResult {
         };
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&bytes);
     collect_user_service_failures_from_text(&text)
 }
 
@@ -901,6 +1048,25 @@ fn include_block_device(path: &Path) -> bool {
     !(name.starts_with("loop") || name.starts_with("ram"))
 }
 
+
+fn stable_fingerprint(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn is_drm_connector_name(name: &str) -> bool {
+    name.starts_with("card")
+        && name.contains('-')
+        && !name.contains("-render")
+}
 
 fn is_sound_card_name(name: &str) -> bool {
     let Some(suffix) = name.strip_prefix("card") else {
@@ -1179,12 +1345,31 @@ mod tests {
     }
 
     #[test]
+    fn display_collector_avoids_edid_and_reports_connector_shape() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let connector = paths.drm_root.join("card0-DP-1");
+        write(&connector.join("status"), "connected\n");
+        write(&connector.join("enabled"), "enabled\n");
+        write(&connector.join("modes"), "2560x1440\n1920x1080\n");
+        write(&connector.join("edid"), "must-not-be-read\n");
+
+        let result = collect_displays(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("2560x1440"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("edid"));
+    }
+
+    #[test]
     fn audio_collector_omits_device_serials() {
         let root = tempdir().unwrap();
         let paths = fixture_paths(root.path());
         let card = paths.sound_root.join("card0");
-        write(&card.join("id"), "NVidia\\n");
-        write(&card.join("device/serial"), "must-not-be-read\\n");
+        write(&card.join("id"), "NVidia\n");
+        write(&card.join("device/serial"), "must-not-be-read\n");
 
         let result = collect_audio(&paths);
         assert!(result.complete);
@@ -1200,9 +1385,9 @@ mod tests {
         let root = tempdir().unwrap();
         let paths = fixture_paths(root.path());
         let event = paths.input_root.join("event4");
-        write(&event.join("device/name"), "Example Keyboard\\n");
-        write(&event.join("device/modalias"), "input:b0003v1234p5678e0001\\n");
-        write(&event.join("device/uniq"), "must-not-be-read\\n");
+        write(&event.join("device/name"), "Example Keyboard\n");
+        write(&event.join("device/modalias"), "input:b0003v1234p5678e0001\n");
+        write(&event.join("device/uniq"), "must-not-be-read\n");
 
         let result = collect_input_peripherals(&paths);
         assert!(result.complete);
@@ -1215,10 +1400,27 @@ mod tests {
     }
 
     #[test]
+    fn input_identity_is_stable_across_event_number_changes() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        for event_name in ["event4", "event9"] {
+            let event = paths.input_root.join(event_name);
+            write(&event.join("device/name"), "Example Keyboard\n");
+            write(&event.join("device/modalias"), "input:b0003v1234p5678e0001\n");
+        }
+
+        let result = collect_input_peripherals(&paths);
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(result.evidence[0].state["count"], 2);
+        assert!(result.evidence[0].subject.starts_with("input:"));
+        assert!(!result.evidence[0].subject.contains("event"));
+    }
+
+    #[test]
     fn service_reliability_parser_keeps_only_unit_and_states() {
         let result = collect_user_service_failures_from_text(
-            "example.service loaded failed failed Secret description text here\\n\
-             helper.timer loaded failed failed Another description\\n",
+            "example.service loaded failed failed Secret description text here\n\
+helper.timer loaded failed failed Another description\n",
         );
 
         assert!(result.complete);
