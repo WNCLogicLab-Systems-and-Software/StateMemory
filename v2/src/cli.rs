@@ -8,6 +8,7 @@ use crate::importer::{import_event_candidates, ImportError};
 use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
+use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ pub enum CliError {
     Scan(ScanError),
     Import(ImportError),
     Resident(ResidentServiceError),
+    Systemd(SystemdError),
     Io(std::io::Error),
 }
 
@@ -37,6 +39,7 @@ impl fmt::Display for CliError {
             Self::Scan(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
+            Self::Systemd(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
     }
@@ -74,6 +77,12 @@ impl From<ResidentServiceError> for CliError {
     }
 }
 
+impl From<SystemdError> for CliError {
+    fn from(value: SystemdError) -> Self {
+        Self::Systemd(value)
+    }
+}
+
 impl From<std::io::Error> for CliError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
@@ -94,6 +103,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "scan" => execute_scan(&args[1..]),
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
         "observe" => execute_observe(&args[1..]),
+        "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
         }),
@@ -251,6 +261,50 @@ fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
             "filtered": result.filtered,
             "imported": result.imported,
             "logs": apt_paths.len(),
+        }),
+    })
+}
+
+fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--executable", "--unit-dir", "--interval-minutes"],
+        &[],
+        &["--dry-run"],
+    )?;
+
+    let executable = match options.one_path("--executable") {
+        Some(path) => path,
+        None => std::env::current_exe()?,
+    };
+    let unit_dir = options
+        .one_path("--unit-dir")
+        .unwrap_or_else(default_unit_dir);
+    let interval_minutes = match options.one("--interval-minutes") {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| CliError::Usage("--interval-minutes must be an integer".to_owned()))?,
+        None => 15,
+    };
+    let dry_run = options.flag("--dry-run");
+
+    let paths = install_user_units(
+        &executable,
+        &unit_dir,
+        interval_minutes,
+        dry_run,
+    )?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "dry_run": dry_run,
+            "files": paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "interval_minutes": interval_minutes,
+            "enabled": false,
+            "started": false,
         }),
     })
 }
@@ -431,7 +485,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
