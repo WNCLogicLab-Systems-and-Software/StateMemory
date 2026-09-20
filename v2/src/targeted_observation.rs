@@ -381,8 +381,21 @@ mod tests {
             database_path: root.join("state/statememory.db"),
             projects_root: root.join("Projects"),
             generated_root: root.join("Generated"),
-            provenance: ProvenanceConfig::default(),
+            provenance: ProvenanceConfig {
+                nvm_root: Some(root.join("nvm")),
+                uv_root: Some(root.join("uv")),
+                rustup_root: Some(root.join("rustup")),
+                ..ProvenanceConfig::default()
+            },
         }
+    }
+
+    fn write_executable(path: &Path, output: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\necho {output}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
@@ -465,5 +478,91 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn descriptor_refresh_records_bounded_project_environment() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        let project = config.projects_root.join("WorkbenchOS");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\nname = \"workbenchos\"\n").unwrap();
+
+        let events = run_targeted_observation(
+            &config.database_path,
+            "project-descriptors",
+            &config,
+            "2026-08-19T19:02:01Z",
+        )
+        .unwrap();
+
+        assert_eq!(events.len(), 1);
+        let state = get_observed_state(
+            &config.database_path,
+            "project_environment",
+            "WorkbenchOS",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(state["descriptors"][0]["path"], "Cargo.toml");
+        assert!(state["descriptors"][0].get("sha256").is_some());
+    }
+
+    #[test]
+    fn project_environment_refresh_records_venv_runtime() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        let project = config.projects_root.join("WorkbenchOS");
+        fs::create_dir_all(&project).unwrap();
+        write_executable(&project.join(".venv/bin/python"), "Python 3.13.7");
+
+        let events = run_targeted_observation(
+            &config.database_path,
+            "project-python-environments",
+            &config,
+            "2026-08-19T19:03:01Z",
+        )
+        .unwrap();
+
+        assert_eq!(events.len(), 1);
+        let runtimes = crate::storage::list_observed_states(&config.database_path, "runtime")
+            .unwrap();
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0].1["source"], "project-venv");
+        assert!(runtimes[0].0.contains("WorkbenchOS"));
+    }
+
+    #[test]
+    fn managed_runtime_refresh_records_only_manager_owned_source() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        write_executable(
+            &config
+                .nvm_root()
+                .join("versions/node/v22.24.0/bin/node"),
+            "v22.24.0",
+        );
+
+        let events = run_targeted_observation(
+            &config.database_path,
+            "nvm",
+            &config,
+            "2026-08-19T19:04:01Z",
+        )
+        .unwrap();
+
+        assert_eq!(events.len(), 1);
+        let runtimes = crate::storage::list_observed_states(&config.database_path, "runtime")
+            .unwrap();
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0].1["source"], "nvm");
+
+        let coverage = list_collector_coverage(&config.database_path)
+            .unwrap()
+            .into_iter()
+            .map(|record| (record.collector_id.clone(), record))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(coverage["nvm"].delivery_mode, DeliveryMode::LiveWatched);
+        assert_eq!(coverage["nvm"].coverage_status, CoverageStatus::Healthy);
     }
 }
