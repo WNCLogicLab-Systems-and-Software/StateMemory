@@ -139,6 +139,27 @@ That run verified the original V1-parity surface plus:
 
 Python V1 remains the active service. This checkpoint verifies the Core V2 batch; it is not service-promotion evidence.
 
+## Phase 4 Developer V2
+
+Phase 4 begins from the verified Core checkpoint `bb4ba8c`.
+
+The first Developer V2 slice is additive and remains isolated from the V1 compatibility collector:
+
+- V2 extension schema 2 adds durable `v2_checkpoints`;
+- `developer-preview` reads existing V1-observed project identity without mutating V2 state;
+- `developer-scan` fingerprints fixed Dockerfile/Compose/devcontainer/build-system descriptors into V2-only state;
+- file contents are never published; only bounded relative-path class, size, and SHA-256 are retained;
+- descriptors larger than 8 MiB degrade coverage rather than being read;
+- Developer V2 state adds the `developer` profile to `current-v2.json`;
+- `project-checkpoint` records a known-good project state only with an explicit success source;
+- checkpoint evidence stores hashes/references, not project paths, source contents, command output, or logs;
+- runtime checkpoint references use opaque IDs plus bounded name/manager labels rather than path-bearing runtime subjects;
+- identical checkpoint recordings are idempotent;
+- `project-checkpoint --diff-latest` deterministically compares current project/environment/runtime evidence to the latest known-good checkpoint;
+- checkpoint diffs explicitly report `causation: not-inferred`.
+
+This Phase 4 slice is **implemented but not yet locally verified**. The last green fallback remains `bb4ba8c` with `PASS=29 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
