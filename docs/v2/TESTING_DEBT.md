@@ -103,8 +103,10 @@ Everything listed below must therefore be considered **implemented but awaiting 
 
 - [ ] no-argument daemon identity smoke passes
 - [ ] `statememoryd help` passes
+- [ ] `statememoryd scan --dry-run` creates no database, snapshot, or generated output
 - [ ] `statememoryd scan` passes
 - [ ] `statememoryd reconstruct-apt --dry-run` passes
+- [ ] `statememoryd history --summary` matches V1 aggregate counts
 - [ ] `statememoryd observe` startup/shutdown passes
 - [ ] `statememoryd systemd-install --dry-run` writes nothing
 - [ ] real systemd install writes exactly the three approved user units
