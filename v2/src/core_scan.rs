@@ -192,6 +192,8 @@ fn coverage_status(result: &CoreCollectorResult) -> &'static str {
 mod tests {
     use super::*;
     use crate::collectors::core::CorePaths;
+    use crate::snapshot::publish_current_snapshot;
+    use crate::storage::{put_observed_state, record_event, NewEvent};
     use crate::v2_storage::{get_v2_state, list_v2_states};
     use std::fs;
     use tempfile::tempdir;
@@ -264,6 +266,74 @@ mod tests {
             .parent()
             .unwrap()
             .join("export/current-v1.json")
+            .exists());
+    }
+
+    #[test]
+    fn core_scan_preserves_existing_v1_revision_and_snapshot_bytes() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let paths = paths(root.path());
+        seed_minimal_core(&paths);
+        initialize_database(&database).unwrap();
+
+        let runtime = serde_json::json!({
+            "name": "rust",
+            "version": "1.93.1",
+            "executable_path": "/usr/bin/rustc",
+            "real_path": "/usr/bin/rustc",
+            "manager": "system",
+            "source": "path",
+            "scope": "system",
+            "project": null,
+            "active_on_path": true
+        });
+        put_observed_state(
+            &database,
+            "runtime",
+            "runtime:test-rust",
+            "2026-09-20T19:59:00Z",
+            &runtime,
+        )
+        .unwrap();
+        record_event(
+            &database,
+            NewEvent {
+                occurred_at: "2026-09-20T19:59:00Z",
+                recorded_at: "2026-09-20T19:59:00Z",
+                event_type: "runtime_discovered",
+                category: "software",
+                subject: "runtime:test-rust",
+                source: "statememory-scan",
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&runtime),
+                details: None,
+                event_key: None,
+            },
+        )
+        .unwrap();
+
+        let v1_path = database.parent().unwrap().join("export/current-v1.json");
+        publish_current_snapshot(&database, &v1_path, "2026-09-20T19:59:01Z").unwrap();
+        let revision_before = current_revision(&database).unwrap();
+        let snapshot_before = fs::read(&v1_path).unwrap();
+
+        let result = run_core_scan_with_paths(
+            &database,
+            "2026-09-20T20:00:00Z",
+            &paths,
+        )
+        .unwrap();
+
+        assert_eq!(result.v1_revision_before, revision_before);
+        assert_eq!(result.v1_revision_after, revision_before);
+        assert_eq!(fs::read(&v1_path).unwrap(), snapshot_before);
+        assert!(database
+            .parent()
+            .unwrap()
+            .join("export/current-v2.json")
             .exists());
     }
 
