@@ -383,6 +383,16 @@ Add Steam/Proton/Wine/GPU/controller/game state and known-good gaming checkpoint
 
 Add deterministic timeline correlation and the `what changed since this last worked?` query surface.
 
+Initial implementation:
+
+- `project-diagnose` anchors on the latest explicit known-good project checkpoint;
+- current hash-level checkpoint diff and post-checkpoint event history are reported separately but together;
+- relevant V1 and V2 events are merged chronologically and bounded;
+- every candidate carries a durable event ID, source stream, timestamp, event type, subject, and source;
+- path-bearing runtime subjects are sanitized before presentation;
+- current coverage gaps are surfaced explicitly;
+- temporal adjacency is labeled as candidate context only; causation remains `not-inferred`.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
