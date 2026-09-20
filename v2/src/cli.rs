@@ -385,7 +385,7 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
 fn install_observe_signal_handlers() {
     unsafe {
         libc::signal(libc::SIGINT, request_observe_stop as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, request_observe_stop as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, request_observe_stop as *const () as libc::sighandler_t);
     }
 }
 
