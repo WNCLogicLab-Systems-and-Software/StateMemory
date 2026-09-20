@@ -82,10 +82,16 @@ Current preview collectors:
 - bounded machine model/firmware identity without serials or UUIDs;
 - CPU model/logical processor count and total memory;
 - block-device shape/capacity/vendor/model without drive serials;
-- DRM graphics card PCI IDs and driver without device serials;
-- network interface/link/driver capability without MAC, IP, SSID, or credentials;
+- DRM graphics PCI identity/driver and display connector state without EDID;
+- physical network interface/link/driver state without MAC, IP, SSID, or credentials;
 - power/battery state and bounded health counters without serial identity;
-- thermal-zone type and temperature for diagnostics.
+- thermal-zone type and temperature;
+- CPU/memory/I/O pressure averages as coalesced current health;
+- KDE/desktop/session identity from an allowlisted environment subset only;
+- audio and input-device identity aggregated independently of kernel card/event numbering;
+- USB peripheral vendor/product/class identity with identical devices aggregated and serials excluded;
+- mounted-filesystem class/type/read-only state without retaining arbitrary mount paths;
+- failed user and system service unit/state identity without journal/log contents.
 
 Inspect the current machine with:
 
@@ -103,6 +109,8 @@ Persistent Phase 3 scans now use a separate additive SQLite namespace:
 - `v2_collector_coverage`.
 
 `statememoryd core-scan` persists only into that V2 namespace and publishes `current-v2.json`. It does not advance the V1 event revision or publish/modify `current-v1.json`.
+
+The V2 snapshot protocol is separately validated before publication. V2 storage also rejects forbidden secret/identifier fields before they enter the V2 state/event journal. `statememoryd v2-history --summary` reads the isolated V2 event history without initializing or changing V2 state.
 
 ## Offline-verification mode
 
