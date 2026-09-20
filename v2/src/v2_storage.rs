@@ -1,0 +1,372 @@
+use crate::storage::{make_event_key, StorageError};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct V2StateRecord {
+    pub state_type: String,
+    pub subject: String,
+    pub observed_at: String,
+    pub state: Value,
+}
+
+pub struct NewV2Event<'a> {
+    pub occurred_at: &'a str,
+    pub recorded_at: &'a str,
+    pub event_type: &'a str,
+    pub category: &'a str,
+    pub subject: &'a str,
+    pub source: &'a str,
+    pub confidence: &'a str,
+    pub before_state: Option<&'a Value>,
+    pub after_state: Option<&'a Value>,
+    pub details: Option<&'a Value>,
+}
+
+pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError> {
+    let connection = Connection::open(database_path)?;
+    connection.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS v2_schema_version (
+            version INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS v2_events (
+            id INTEGER PRIMARY KEY,
+            occurred_at TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            category TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            source TEXT NOT NULL,
+            confidence TEXT NOT NULL,
+            before_state TEXT,
+            after_state TEXT,
+            details TEXT,
+            event_key TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS v2_states (
+            state_type TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            state_json TEXT NOT NULL,
+            state_hash TEXT NOT NULL,
+            PRIMARY KEY (state_type, subject)
+        );
+
+        CREATE TABLE IF NOT EXISTS v2_collector_coverage (
+            collector_id TEXT PRIMARY KEY,
+            coverage_status TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            reason_code TEXT
+        );
+        ",
+    )?;
+
+    let version: Option<i64> = connection
+        .query_row(
+            "SELECT version FROM v2_schema_version LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    match version {
+        None => {
+            connection.execute(
+                "INSERT INTO v2_schema_version (version) VALUES (?)",
+                params![V2_EXTENSION_SCHEMA_VERSION],
+            )?;
+        }
+        Some(current) if current > V2_EXTENSION_SCHEMA_VERSION => {
+            return Err(StorageError::Invalid(
+                "V2 extension schema is newer than supported",
+            ));
+        }
+        Some(current) if current < V2_EXTENSION_SCHEMA_VERSION => {
+            connection.execute(
+                "UPDATE v2_schema_version SET version = ?",
+                params![V2_EXTENSION_SCHEMA_VERSION],
+            )?;
+        }
+        Some(_) => {}
+    }
+
+    Ok(())
+}
+
+pub fn v2_current_revision(database_path: &Path) -> Result<i64, StorageError> {
+    let connection = Connection::open(database_path)?;
+    connection
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM v2_events", [], |row| {
+            row.get(0)
+        })
+        .map_err(StorageError::from)
+}
+
+pub fn get_v2_state(
+    database_path: &Path,
+    state_type: &str,
+    subject: &str,
+) -> Result<Option<Value>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let text: Option<String> = connection
+        .query_row(
+            "
+            SELECT state_json
+            FROM v2_states
+            WHERE state_type = ? AND subject = ?
+            ",
+            params![state_type, subject],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    text.map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map_err(StorageError::from)
+}
+
+pub fn put_v2_state(
+    database_path: &Path,
+    state_type: &str,
+    subject: &str,
+    observed_at: &str,
+    state: &Value,
+) -> Result<(), StorageError> {
+    if !state.is_object() {
+        return Err(StorageError::Invalid("V2 observed state must be an object"));
+    }
+
+    let state_json = serde_json::to_string(state)?;
+    let state_hash = sha256_hex(state_json.as_bytes());
+    let connection = Connection::open(database_path)?;
+    connection.execute(
+        "
+        INSERT INTO v2_states (
+            state_type, subject, observed_at, state_json, state_hash
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(state_type, subject) DO UPDATE SET
+            observed_at = excluded.observed_at,
+            state_json = excluded.state_json,
+            state_hash = excluded.state_hash
+        ",
+        params![state_type, subject, observed_at, state_json, state_hash],
+    )?;
+    Ok(())
+}
+
+pub fn list_v2_states(
+    database_path: &Path,
+    state_type: &str,
+) -> Result<Vec<V2StateRecord>, StorageError> {
+    let connection = Connection::open(database_path)?;
+    let mut statement = connection.prepare(
+        "
+        SELECT state_type, subject, observed_at, state_json
+        FROM v2_states
+        WHERE state_type = ?
+        ORDER BY subject ASC
+        ",
+    )?;
+    let rows = statement.query_map(params![state_type], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+
+    let mut result = Vec::new();
+    for row in rows {
+        let (state_type, subject, observed_at, state_json) = row?;
+        result.push(V2StateRecord {
+            state_type,
+            subject,
+            observed_at,
+            state: serde_json::from_str(&state_json)?,
+        });
+    }
+    Ok(result)
+}
+
+pub fn record_v2_event(
+    database_path: &Path,
+    event: NewV2Event<'_>,
+) -> Result<i64, StorageError> {
+    let event_key = make_event_key(
+        event.occurred_at,
+        event.event_type,
+        event.subject,
+        event.source,
+        event.before_state,
+        event.after_state,
+    )?;
+    let connection = Connection::open(database_path)?;
+    let row: Option<i64> = connection
+        .query_row(
+            "
+            INSERT INTO v2_events (
+                occurred_at, recorded_at, event_type, category, subject,
+                source, confidence, before_state, after_state, details, event_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_key) DO NOTHING
+            RETURNING id
+            ",
+            params![
+                event.occurred_at,
+                event.recorded_at,
+                event.event_type,
+                event.category,
+                event.subject,
+                event.source,
+                event.confidence,
+                encode_optional(event.before_state)?,
+                encode_optional(event.after_state)?,
+                encode_optional(event.details)?,
+                event_key,
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    if let Some(id) = row {
+        return Ok(id);
+    }
+
+    connection
+        .query_row(
+            "SELECT id FROM v2_events WHERE event_key = ?",
+            params![event_key],
+            |row| row.get(0),
+        )
+        .map_err(StorageError::from)
+}
+
+pub fn put_v2_coverage(
+    database_path: &Path,
+    collector_id: &str,
+    coverage_status: &str,
+    observed_at: &str,
+    reason_code: Option<&str>,
+) -> Result<(), StorageError> {
+    if !matches!(coverage_status, "healthy" | "degraded" | "unavailable") {
+        return Err(StorageError::Invalid("invalid V2 coverage status"));
+    }
+
+    let connection = Connection::open(database_path)?;
+    connection.execute(
+        "
+        INSERT INTO v2_collector_coverage (
+            collector_id, coverage_status, observed_at, reason_code
+        ) VALUES (?, ?, ?, ?)
+        ON CONFLICT(collector_id) DO UPDATE SET
+            coverage_status = excluded.coverage_status,
+            observed_at = excluded.observed_at,
+            reason_code = excluded.reason_code
+        ",
+        params![collector_id, coverage_status, observed_at, reason_code],
+    )?;
+    Ok(())
+}
+
+fn encode_optional(value: Option<&Value>) -> Result<Option<String>, StorageError> {
+    value
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(StorageError::from)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{
+        current_revision, initialize_database, list_observed_states, SCHEMA_VERSION,
+    };
+    use rusqlite::Connection;
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    #[test]
+    fn extension_tables_do_not_change_v1_schema_version() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        let connection = Connection::open(&database).unwrap();
+        let v1_version: i64 = connection
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        let v2_version: i64 = connection
+            .query_row("SELECT version FROM v2_schema_version", [], |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(v1_version, SCHEMA_VERSION);
+        assert_eq!(v2_version, V2_EXTENSION_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn v2_events_have_independent_revision_counter() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        let state = json!({"kernel_release": "7.0.0-31-generic"});
+        let id = record_v2_event(
+            &database,
+            NewV2Event {
+                occurred_at: "2026-09-20T19:30:00Z",
+                recorded_at: "2026-09-20T19:30:00Z",
+                event_type: "core_state_discovered",
+                category: "system",
+                subject: "system:os",
+                source: "statememory-v2-core",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&state),
+                details: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(id, 1);
+        assert_eq!(v2_current_revision(&database).unwrap(), 1);
+        assert_eq!(current_revision(&database).unwrap(), 0);
+    }
+
+    #[test]
+    fn v2_states_do_not_appear_in_v1_observed_state_namespace() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_state(
+            &database,
+            "core",
+            "system:hardware",
+            "2026-09-20T19:30:00Z",
+            &json!({"cpu_model": "Example CPU"}),
+        )
+        .unwrap();
+
+        assert_eq!(list_v2_states(&database, "core").unwrap().len(), 1);
+        assert!(list_observed_states(&database, "core").unwrap().is_empty());
+        assert_eq!(current_revision(&database).unwrap(), 0);
+    }
+}
