@@ -1,6 +1,6 @@
 use crate::v2_protocol::validate_v2_subject_text;
 use chrono::{DateTime, FixedOffset};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::fmt;
 use std::path::Path;
@@ -78,7 +78,15 @@ pub fn list_project_incidents(
         limit.min(MAX_INCIDENT_LIMIT)
     };
 
-    let connection = Connection::open(database_path)?;
+    if !database_path.exists() {
+        return Ok(ProjectIncidentIndex {
+            project_id: project_id.to_owned(),
+            incidents: Vec::new(),
+            truncated: false,
+        });
+    }
+
+    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if !has_table(&connection, "v2_checkpoints")? || !has_table(&connection, "v2_events")? {
         return Ok(ProjectIncidentIndex {
             project_id: project_id.to_owned(),
@@ -133,13 +141,13 @@ fn derive_incidents(
     let mut incidents = Vec::new();
 
     for (index, anchor) in checkpoints.iter().enumerate() {
-        let anchor_time = checkpoint_times[index];
+        let anchor_time = &checkpoint_times[index];
         let recovery = checkpoints.get(index + 1);
-        let recovery_time = checkpoint_times.get(index + 1).copied();
+        let recovery_time = checkpoint_times.get(index + 1);
 
         let interval_outcomes = outcomes
             .iter()
-            .zip(outcome_times.iter().copied())
+            .zip(outcome_times.iter())
             .filter(|(_, outcome_time)| {
                 *outcome_time > anchor_time
                     && recovery_time
@@ -420,6 +428,16 @@ mod tests {
             index.incidents[1].recovery.as_ref().unwrap().checkpoint_id,
             second.checkpoint_id
         );
+    }
+
+    #[test]
+    fn missing_database_query_is_non_mutating() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("missing/statememory.db");
+
+        let index = list_project_incidents(&database, "demo", 20).unwrap();
+        assert!(index.incidents.is_empty());
+        assert!(!database.exists());
     }
 
     #[test]
