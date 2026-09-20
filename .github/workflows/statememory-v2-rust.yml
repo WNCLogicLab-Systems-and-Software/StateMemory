@@ -44,3 +44,12 @@ jobs:
 
       - name: Daemon identity smoke
         run: cargo run --manifest-path v2/Cargo.toml --locked --quiet
+
+      - name: V1 to V2 shadow snapshot parity
+        run: |
+          python3 v2/tools/shadow_compare.py \
+            --v2-binary "$GITHUB_WORKSPACE/v2/target/debug/statememoryd" \
+            --projects-root "$GITHUB_WORKSPACE"
+
+      - name: Require committed rustfmt output
+        run: git diff --exit-code -- v2
