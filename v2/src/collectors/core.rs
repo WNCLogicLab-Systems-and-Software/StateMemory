@@ -56,6 +56,13 @@ impl Default for CorePaths {
 }
 
 pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
+    let mut results = collect_core_path_preview(paths);
+    results.push(collect_desktop_session_from_env());
+    results.push(collect_user_service_failures());
+    results
+}
+
+pub fn collect_core_path_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
     vec![
         collect_os_kernel(paths),
         collect_hardware(paths),
@@ -64,10 +71,8 @@ pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
         collect_network(paths),
         collect_power(paths),
         collect_thermal(paths),
-        collect_desktop_session_from_env(),
         collect_audio(paths),
         collect_input_peripherals(paths),
-        collect_user_service_failures(),
     ]
 }
 
