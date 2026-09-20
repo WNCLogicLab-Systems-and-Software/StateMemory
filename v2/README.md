@@ -47,15 +47,30 @@ The branch now contains Rust implementations for:
 - observation-only resident service assembly with live and BEAR provenance sockets;
 - explicit user-systemd unit generation/install that never enables or starts units automatically.
 
-These are migration implementations, **not promotion evidence**. The active Python service remains unchanged.
+These remain migration implementations; the active Python service is unchanged.
 
-## Verification state
+## Verified V1-parity checkpoint
 
-The latest runner-backed green baseline verified formatting, locked dependencies, Rust tests, and the `statememoryd` identity smoke test through the observer/project foundation.
+Commit `f36fbcf` is the first locally verified Rust V2 parity baseline.
 
-The newer runtime/descriptor commits are awaiting a runner-backed verification. Current GitHub Actions attempts are terminating before execution with no assigned runner (`runner_id: 0`, zero job steps), so those failures are not compiler/test results.
+On September 20, 2026, the full local verification bundle completed on Kubuntu with:
 
-Do not interpret an unverified migration commit as parity-complete.
+- `SUMMARY PASS=19 FAIL=0 SKIP=0`;
+- `cargo fmt --check`;
+- `cargo check --locked`;
+- `cargo test --locked`;
+- `cargo build --locked`;
+- `cargo clippy --locked --all-targets -- -D warnings`;
+- daemon and CLI smoke tests;
+- true non-mutating scan dry-run;
+- one-shot scan and V1 snapshot validation;
+- APT dry-run/import/idempotency;
+- history summary;
+- V1↔V2 shadow snapshot parity;
+- systemd install dry-run;
+- complete Python V1 regression suite.
+
+This is **local parity evidence**, not service-promotion evidence. Python V1 remains active authority until shadow-operation and explicit promotion gates pass.
 
 ## Offline-verification mode
 
@@ -89,20 +104,20 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
 
 ## Migration order
 
-1. core models and contract fixtures — **RUNNER-VERIFIED**
-2. V1 storage, coverage and privacy parity — **RUNNER-VERIFIED**
-3. snapshot, Unix IPC and BEAR-ingest parity — **RUNNER-VERIFIED**
-4. lifecycle, observer and debounce parity — **RUNNER-VERIFIED FOUNDATION**
-5. existing developer/runtime/package collectors — **IN PROGRESS**
+1. core models and contract fixtures — **LOCALLY VERIFIED**
+2. V1 storage, coverage and privacy parity — **LOCALLY VERIFIED**
+3. snapshot, Unix IPC and BEAR-ingest parity — **LOCALLY VERIFIED**
+4. lifecycle, observer and debounce parity — **LOCALLY VERIFIED**
+5. existing developer/runtime/package collectors — **LOCALLY VERIFIED**
    - projects/Git — implemented
-   - nvm/uv/rustup/project venvs/PATH runtimes — implemented, verification pending
-   - project descriptor fingerprints — implemented, verification pending
-   - APT/package history — implemented, verification pending
-   - full scan/reconciliation parity — implemented, verification pending
-   - executable CLI/service wiring — implemented, verification pending
-   - live-event/resident service wiring — implemented, verification pending
-   - user-systemd deployment units — implemented, verification pending
-6. Core PC profile — pending
+   - nvm/uv/rustup/project venvs/PATH runtimes — verified
+   - project descriptor fingerprints — verified
+   - APT/package history — verified
+   - full scan/reconciliation parity — verified
+   - executable CLI/service wiring — verified
+   - live-event/resident service wiring — verified by Rust test suite
+   - user-systemd deployment units — verified by Rust test suite + dry-run
+6. Core PC profile — **IN PROGRESS**
 7. Personal Desktop and Developer V2 profiles — pending
 8. Gaming profile — pending
 9. known-good checkpoints and historical correlation — pending
