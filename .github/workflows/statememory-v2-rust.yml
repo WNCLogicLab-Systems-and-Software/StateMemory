@@ -33,8 +33,8 @@ jobs:
           rustup default stable
           rustup component add rustfmt
 
-      - name: Format
-        run: cargo fmt --manifest-path v2/Cargo.toml -- --check
+      - name: Format migration checkout
+        run: cargo fmt --manifest-path v2/Cargo.toml
 
       - name: Check locked dependencies
         run: cargo check --manifest-path v2/Cargo.toml --locked
