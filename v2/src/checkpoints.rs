@@ -11,6 +11,7 @@ use crate::v2_storage::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -65,6 +66,22 @@ pub struct ProjectCheckpointRequest<'a> {
     pub project_id: &'a str,
     pub observed_at: &'a str,
     pub success_source: CheckpointSuccessSource,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectCheckpointDiff {
+    pub checkpoint_id: String,
+    pub project_id: String,
+    pub checkpoint_observed_at: String,
+    pub project_state_changed: bool,
+    pub project_environment_changed: bool,
+    pub git_head_before: Option<String>,
+    pub git_head_now: Option<String>,
+    pub git_head_changed: bool,
+    pub runtime_added: Vec<Value>,
+    pub runtime_removed: Vec<Value>,
+    pub runtime_changed: Vec<Value>,
+    pub changed: bool,
 }
 
 #[derive(Debug)]
@@ -129,13 +146,7 @@ pub fn record_project_checkpoint(
         get_observed_state(database_path, "project_environment", request.project_id)?;
     let runtime_evidence = runtime_evidence(database_path, request.project_id)?;
 
-    let git_head = project_state
-        .get("git")
-        .and_then(Value::as_object)
-        .and_then(|git| git.get("head"))
-        .and_then(Value::as_str)
-        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .map(ToOwned::to_owned);
+    let git_head = project_git_head(&project_state);
 
     let evidence = json!({
         "project_state_hash": hash_json(&project_state)?,
@@ -239,7 +250,7 @@ pub fn latest_project_checkpoint(
                    v1_revision, v2_revision, evidence_json, evidence_hash
             FROM v2_checkpoints
             WHERE checkpoint_type = 'project' AND subject = ?
-            ORDER BY observed_at DESC, id DESC
+            ORDER BY datetime(observed_at) DESC, id DESC
             LIMIT 1
             ",
             params![project_id],
@@ -247,6 +258,92 @@ pub fn latest_project_checkpoint(
         )
         .optional()
         .map_err(CheckpointError::from)
+}
+
+pub fn compare_project_to_latest_checkpoint(
+    database_path: &Path,
+    project_id: &str,
+) -> Result<Option<ProjectCheckpointDiff>, CheckpointError> {
+    let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
+        return Ok(None);
+    };
+
+    let current_project = get_observed_state(database_path, "project", project_id)?;
+    let current_environment =
+        get_observed_state(database_path, "project_environment", project_id)?;
+    let current_runtime = runtime_evidence(database_path, project_id)?;
+
+    let project_hash_now = current_project.as_ref().map(hash_json).transpose()?;
+    let environment_hash_now = current_environment.as_ref().map(hash_json).transpose()?;
+    let project_hash_before = checkpoint
+        .evidence
+        .get("project_state_hash")
+        .and_then(Value::as_str);
+    let environment_hash_before = checkpoint
+        .evidence
+        .get("project_environment_hash")
+        .and_then(Value::as_str);
+    let git_head_before = checkpoint
+        .evidence
+        .get("git_head")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let git_head_now = current_project.as_ref().and_then(project_git_head);
+
+    let before_runtime = runtime_evidence_map(
+        checkpoint
+            .evidence
+            .get("runtime_evidence")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+    );
+    let now_runtime = runtime_evidence_map(&current_runtime);
+
+    let runtime_added = now_runtime
+        .iter()
+        .filter(|(runtime_id, _)| !before_runtime.contains_key(*runtime_id))
+        .map(|(_, value)| runtime_label(value))
+        .collect::<Vec<_>>();
+    let runtime_removed = before_runtime
+        .iter()
+        .filter(|(runtime_id, _)| !now_runtime.contains_key(*runtime_id))
+        .map(|(_, value)| runtime_label(value))
+        .collect::<Vec<_>>();
+    let runtime_changed = now_runtime
+        .iter()
+        .filter_map(|(runtime_id, current)| {
+            let before = before_runtime.get(runtime_id)?;
+            (before.get("state_hash") != current.get("state_hash"))
+                .then(|| runtime_label(current))
+        })
+        .collect::<Vec<_>>();
+
+    let project_state_changed = project_hash_now.as_deref() != project_hash_before;
+    let project_environment_changed =
+        environment_hash_now.as_deref() != environment_hash_before;
+    let git_head_changed = git_head_now != git_head_before;
+    let changed = project_state_changed
+        || project_environment_changed
+        || git_head_changed
+        || !runtime_added.is_empty()
+        || !runtime_removed.is_empty()
+        || !runtime_changed.is_empty();
+
+    Ok(Some(ProjectCheckpointDiff {
+        checkpoint_id: checkpoint.checkpoint_id,
+        project_id: checkpoint.project_id,
+        checkpoint_observed_at: checkpoint.observed_at,
+        project_state_changed,
+        project_environment_changed,
+        git_head_before,
+        git_head_now,
+        git_head_changed,
+        runtime_added,
+        runtime_removed,
+        runtime_changed,
+        changed,
+    }))
 }
 
 pub fn get_project_checkpoint(
@@ -285,8 +382,19 @@ fn runtime_evidence(
                     .unwrap_or(false)
         })
         .map(|(subject, state)| {
+            let name = state
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| state.get("kind").and_then(Value::as_str))
+                .unwrap_or("runtime");
+            let manager = state
+                .get("manager")
+                .and_then(Value::as_str)
+                .unwrap_or("path");
             Ok(json!({
-                "subject": subject,
+                "runtime_id": opaque_runtime_id(&subject),
+                "name": name,
+                "manager": manager,
                 "state_hash": hash_json(&state)?,
             }))
         })
@@ -294,13 +402,50 @@ fn runtime_evidence(
 
     evidence.sort_by_key(|entry| {
         entry
-            .get("subject")
+            .get("runtime_id")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned()
     });
     evidence.truncate(MAX_RUNTIME_EVIDENCE);
     Ok(evidence)
+}
+
+fn project_git_head(project_state: &Value) -> Option<String> {
+    project_state
+        .get("git")
+        .and_then(Value::as_object)
+        .and_then(|git| git.get("head"))
+        .and_then(Value::as_str)
+        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(ToOwned::to_owned)
+}
+
+fn opaque_runtime_id(subject: &str) -> String {
+    let digest = Sha256::digest(subject.as_bytes());
+    let suffix = digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("runtime-{suffix}")
+}
+
+fn runtime_evidence_map(entries: &[Value]) -> BTreeMap<String, Value> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let runtime_id = entry.get("runtime_id")?.as_str()?.to_owned();
+            Some((runtime_id, entry.clone()))
+        })
+        .collect()
+}
+
+fn runtime_label(entry: &Value) -> Value {
+    json!({
+        "runtime_id": entry.get("runtime_id").cloned().unwrap_or(Value::Null),
+        "name": entry.get("name").cloned().unwrap_or(Value::Null),
+        "manager": entry.get("manager").cloned().unwrap_or(Value::Null),
+    })
 }
 
 fn decode_checkpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectCheckpoint> {
@@ -456,6 +601,8 @@ mod tests {
         assert!(!serialized.contains("example.invalid"));
         assert!(serialized.contains("project_state_hash"));
         assert!(serialized.contains("runtime_evidence"));
+        assert!(!serialized.contains("/usr/bin"));
+        assert!(!serialized.contains("runtime:rustc"));
     }
 
     #[test]
@@ -518,6 +665,77 @@ mod tests {
             .unwrap();
         assert_ne!(first.checkpoint_id, second.checkpoint_id);
         assert_eq!(latest.checkpoint_id, second.checkpoint_id);
+    }
+
+    #[test]
+    fn compares_current_project_to_latest_known_good_without_claiming_causation() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_project(&database);
+
+        record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::BuildAndTestsPassed,
+            },
+        )
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/home/user/Projects/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "fedcba9876543210fedcba9876543210fedcba98",
+                    "last_commit_at": "2026-09-20T20:06:00Z",
+                    "remote": "https://example.invalid/demo.git",
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+        put_observed_state(
+            &database,
+            "runtime",
+            "runtime:rustc",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "rustc",
+                "version": "rustc 1.94.0",
+                "active_on_path": true,
+                "project": null
+            }),
+        )
+        .unwrap();
+
+        let diff = compare_project_to_latest_checkpoint(&database, "demo")
+            .unwrap()
+            .unwrap();
+
+        assert!(diff.changed);
+        assert!(diff.project_state_changed);
+        assert!(diff.git_head_changed);
+        assert_eq!(
+            diff.git_head_before.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert_eq!(
+            diff.git_head_now.as_deref(),
+            Some("fedcba9876543210fedcba9876543210fedcba98")
+        );
+        assert_eq!(diff.runtime_changed.len(), 1);
+        assert_eq!(diff.runtime_changed[0]["name"], "rustc");
+        assert!(diff.runtime_added.is_empty());
+        assert!(diff.runtime_removed.is_empty());
     }
 
     #[test]
