@@ -13,6 +13,7 @@ pub mod coverage;
 pub mod v2_storage;
 pub mod v2_snapshot;
 pub mod v2_observation;
+pub mod v2_history;
 pub mod v2_protocol;
 pub mod core_scan;
 pub mod history;
