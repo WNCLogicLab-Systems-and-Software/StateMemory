@@ -1,11 +1,11 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
-use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
 };
+use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
 use crate::resident_service::{run_resident_service, ResidentServiceError};
@@ -131,12 +131,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(
-        args,
-        &["--database", "--observed-at"],
-        &[],
-        &["--dry-run"],
-    )?;
+    let options = parse_options(args, &["--database", "--observed-at"], &[], &["--dry-run"])?;
     if options.flag("--dry-run") {
         let results = collect_core_preview(&CorePaths::default());
         return Ok(CommandOutput {

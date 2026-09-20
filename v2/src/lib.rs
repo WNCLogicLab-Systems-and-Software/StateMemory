@@ -9,13 +9,8 @@ pub mod bear_ingest;
 pub mod cli;
 pub mod collectors;
 pub mod config;
-pub mod coverage;
-pub mod v2_storage;
-pub mod v2_snapshot;
-pub mod v2_observation;
-pub mod v2_history;
-pub mod v2_protocol;
 pub mod core_scan;
+pub mod coverage;
 pub mod history;
 pub mod importer;
 pub mod ipc;
@@ -32,6 +27,11 @@ pub mod snapshot;
 pub mod storage;
 pub mod systemd;
 pub mod targeted_observation;
+pub mod v2_history;
+pub mod v2_observation;
+pub mod v2_protocol;
+pub mod v2_snapshot;
+pub mod v2_storage;
 
 /// StateMemory ingestion profiles.
 ///

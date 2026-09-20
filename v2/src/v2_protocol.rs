@@ -58,9 +58,7 @@ pub fn validate_v2_timestamp_text(value: &str) -> Result<(), V2ProtocolError> {
 }
 
 pub fn validate_v2_subject_text(value: &str) -> Result<(), V2ProtocolError> {
-    if value.is_empty()
-        || value.len() > MAX_V2_SUBJECT_BYTES
-        || value.chars().any(char::is_control)
+    if value.is_empty() || value.len() > MAX_V2_SUBJECT_BYTES || value.chars().any(char::is_control)
     {
         return Err(V2ProtocolError::field("invalid_subject", "subject"));
     }
@@ -68,10 +66,7 @@ pub fn validate_v2_subject_text(value: &str) -> Result<(), V2ProtocolError> {
 }
 
 pub fn validate_v2_label_text(value: &str) -> Result<(), V2ProtocolError> {
-    if value.is_empty()
-        || value.len() > 128
-        || value.chars().any(char::is_control)
-    {
+    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
         return Err(V2ProtocolError::field("invalid_label", "label"));
     }
     Ok(())
@@ -152,10 +147,7 @@ fn validate_coverage(value: &Value) -> Result<(), V2ProtocolError> {
     for (collector_id, record) in coverage {
         validate_key(collector_id, "coverage.collector_id")?;
         let record = object(record, "coverage.record")?;
-        reject_unknown_fields(
-            record,
-            &["coverage_status", "observed_at", "reason_code"],
-        )?;
+        reject_unknown_fields(record, &["coverage_status", "observed_at", "reason_code"])?;
 
         let status = bounded_text(
             require(record, "coverage_status")?,
@@ -205,10 +197,7 @@ fn validate_states(value: &Value) -> Result<(), V2ProtocolError> {
                 "state_record.subject",
                 MAX_V2_SUBJECT_BYTES,
             )?;
-            rfc3339(
-                require(record, "observed_at")?,
-                "state_record.observed_at",
-            )?;
+            rfc3339(require(record, "observed_at")?, "state_record.observed_at")?;
             let state = require(record, "state")?;
             if !state.is_object() {
                 return Err(V2ProtocolError::field(
@@ -216,21 +205,13 @@ fn validate_states(value: &Value) -> Result<(), V2ProtocolError> {
                     format!("states.{collector_id}.state"),
                 ));
             }
-            validate_state_value(
-                state,
-                &format!("states.{collector_id}.state"),
-                0,
-            )?;
+            validate_state_value(state, &format!("states.{collector_id}.state"), 0)?;
         }
     }
     Ok(())
 }
 
-fn validate_state_value(
-    value: &Value,
-    field: &str,
-    depth: usize,
-) -> Result<(), V2ProtocolError> {
+fn validate_state_value(value: &Value, field: &str, depth: usize) -> Result<(), V2ProtocolError> {
     if depth > MAX_V2_STATE_DEPTH {
         return Err(V2ProtocolError::field("state_too_deep", field));
     }
@@ -345,19 +326,13 @@ fn is_forbidden_state_key(key: &str) -> bool {
         || normalized.starts_with("uuid_")
 }
 
-fn object<'a>(
-    value: &'a Value,
-    field: &str,
-) -> Result<&'a Map<String, Value>, V2ProtocolError> {
+fn object<'a>(value: &'a Value, field: &str) -> Result<&'a Map<String, Value>, V2ProtocolError> {
     value
         .as_object()
         .ok_or_else(|| V2ProtocolError::field("invalid_type", field))
 }
 
-fn require<'a>(
-    object: &'a Map<String, Value>,
-    field: &str,
-) -> Result<&'a Value, V2ProtocolError> {
+fn require<'a>(object: &'a Map<String, Value>, field: &str) -> Result<&'a Value, V2ProtocolError> {
     object
         .get(field)
         .ok_or_else(|| V2ProtocolError::field("missing_field", field))
@@ -367,20 +342,14 @@ fn reject_unknown_fields(
     object: &Map<String, Value>,
     allowed: &[&str],
 ) -> Result<(), V2ProtocolError> {
-    if let Some(field) = object
-        .keys()
-        .find(|key| !allowed.contains(&key.as_str()))
-    {
+    if let Some(field) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(V2ProtocolError::field("unknown_field", field));
     }
     Ok(())
 }
 
 fn validate_key(key: &str, field: &str) -> Result<(), V2ProtocolError> {
-    if key.is_empty()
-        || key.len() > MAX_V2_KEY_BYTES
-        || key.chars().any(char::is_control)
-    {
+    if key.is_empty() || key.len() > MAX_V2_KEY_BYTES || key.chars().any(char::is_control) {
         return Err(V2ProtocolError::field("invalid_key", field));
     }
     Ok(())

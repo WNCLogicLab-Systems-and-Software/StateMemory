@@ -2,11 +2,9 @@ use crate::collectors::core::{
     collect_core_path_preview, collect_core_preview, CoreCollectorResult, CorePaths,
 };
 use crate::storage::{current_revision, initialize_database, StorageError};
-use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
-use crate::v2_observation::{
-    record_v2_observation, remove_v2_observation, RemoveV2Observation,
-};
+use crate::v2_observation::{record_v2_observation, remove_v2_observation, RemoveV2Observation};
 use crate::v2_protocol::validate_v2_timestamp_text;
+use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
 use crate::v2_storage::{
     initialize_v2_extension, list_v2_states, put_v2_coverage, v2_current_revision,
 };
@@ -76,8 +74,9 @@ fn persist_core_results(
     observed_at: &str,
     results: Vec<CoreCollectorResult>,
 ) -> Result<CoreScanResult, CoreScanError> {
-    validate_v2_timestamp_text(observed_at)
-        .map_err(|_| CoreScanError::Storage(StorageError::Invalid("invalid Core scan observed_at")))?;
+    validate_v2_timestamp_text(observed_at).map_err(|_| {
+        CoreScanError::Storage(StorageError::Invalid("invalid Core scan observed_at"))
+    })?;
     initialize_database(database_path)?;
     initialize_v2_extension(database_path)?;
 
@@ -230,10 +229,7 @@ mod tests {
     fn seed_minimal_core(paths: &CorePaths) {
         write(&paths.os_release, "ID=kubuntu\nVERSION_ID=26.04\n");
         write(&paths.kernel_release, "7.0.0-31-generic\n");
-        write(
-            &paths.boot_id,
-            "11111111-2222-3333-4444-555555555555\n",
-        );
+        write(&paths.boot_id, "11111111-2222-3333-4444-555555555555\n");
         write(&paths.dmi_root.join("sys_vendor"), "Example Vendor\n");
         write(&paths.cpuinfo, "processor : 0\nmodel name : Example CPU\n");
         write(&paths.meminfo, "MemTotal: 16000000 kB\n");
@@ -251,12 +247,7 @@ mod tests {
         let paths = paths(root.path());
         seed_minimal_core(&paths);
 
-        let result = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        let result = run_core_scan_with_paths(&database, "2026-09-20T20:00:00Z", &paths).unwrap();
 
         assert_eq!(result.v1_revision_before, 0);
         assert_eq!(result.v1_revision_after, 0);
@@ -323,12 +314,7 @@ mod tests {
         let revision_before = current_revision(&database).unwrap();
         let snapshot_before = fs::read(&v1_path).unwrap();
 
-        let result = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        let result = run_core_scan_with_paths(&database, "2026-09-20T20:00:00Z", &paths).unwrap();
 
         assert_eq!(result.v1_revision_before, revision_before);
         assert_eq!(result.v1_revision_after, revision_before);
@@ -361,20 +347,10 @@ mod tests {
         let battery = paths.power_root.join("BAT0");
         write(&battery.join("type"), "Battery\n");
         write(&battery.join("capacity"), "80\n");
-        let first = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        let first = run_core_scan_with_paths(&database, "2026-09-20T20:00:00Z", &paths).unwrap();
 
         write(&battery.join("capacity"), "79\n");
-        let second = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:01:00Z",
-            &paths,
-        )
-        .unwrap();
+        let second = run_core_scan_with_paths(&database, "2026-09-20T20:01:00Z", &paths).unwrap();
 
         assert_eq!(first.v2_revision, second.v2_revision);
         assert_eq!(
@@ -399,12 +375,7 @@ mod tests {
                 "some avg10=0.10 avg60=0.20 avg300=0.30 total=10\n",
             );
         }
-        let first = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        let first = run_core_scan_with_paths(&database, "2026-09-20T20:00:00Z", &paths).unwrap();
 
         for resource in ["cpu", "memory", "io"] {
             write(
@@ -412,12 +383,7 @@ mod tests {
                 "some avg10=1.10 avg60=1.20 avg300=1.30 total=20\n",
             );
         }
-        let second = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:01:00Z",
-            &paths,
-        )
-        .unwrap();
+        let second = run_core_scan_with_paths(&database, "2026-09-20T20:01:00Z", &paths).unwrap();
 
         assert_eq!(first.v2_revision, second.v2_revision);
         let pressure = get_v2_state(&database, "core-pressure", "pressure:cpu")
@@ -440,21 +406,11 @@ mod tests {
         write(&device.join("queue/rotational"), "0\n");
         write(&device.join("size"), "1000\n");
 
-        run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        run_core_scan_with_paths(&database, "2026-09-20T20:00:00Z", &paths).unwrap();
         assert_eq!(list_v2_states(&database, "core-storage").unwrap().len(), 1);
 
         fs::remove_dir_all(&paths.block_root).unwrap();
-        run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:01:00Z",
-            &paths,
-        )
-        .unwrap();
+        run_core_scan_with_paths(&database, "2026-09-20T20:01:00Z", &paths).unwrap();
 
         assert_eq!(list_v2_states(&database, "core-storage").unwrap().len(), 1);
     }
@@ -469,20 +425,10 @@ mod tests {
         let zone = paths.thermal_root.join("thermal_zone0");
         write(&zone.join("type"), "x86_pkg_temp\n");
         write(&zone.join("temp"), "45000\n");
-        let first = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        let first = run_core_scan_with_paths(&database, "2026-09-20T20:00:00Z", &paths).unwrap();
 
         write(&zone.join("temp"), "47000\n");
-        let second = run_core_scan_with_paths(
-            &database,
-            "2026-09-20T20:01:00Z",
-            &paths,
-        )
-        .unwrap();
+        let second = run_core_scan_with_paths(&database, "2026-09-20T20:01:00Z", &paths).unwrap();
 
         assert_eq!(first.v2_revision, second.v2_revision);
         assert_eq!(

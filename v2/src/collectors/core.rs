@@ -175,7 +175,10 @@ pub fn collect_hardware(paths: &CorePaths) -> CoreCollectorResult {
     match fs::read_to_string(&paths.meminfo) {
         Ok(text) => {
             if let Some(total_kib) = parse_mem_total_kib(&text) {
-                state.insert("memory_total_kib".to_owned(), Value::Number(total_kib.into()));
+                state.insert(
+                    "memory_total_kib".to_owned(),
+                    Value::Number(total_kib.into()),
+                );
             } else {
                 missing.push("mem-total");
             }
@@ -351,7 +354,6 @@ pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
     }
 }
 
-
 pub fn collect_displays(paths: &CorePaths) -> CoreCollectorResult {
     let entries = match fs::read_dir(&paths.drm_root) {
         Ok(entries) => entries,
@@ -469,10 +471,14 @@ pub fn collect_network(paths: &CorePaths) -> CoreCollectorResult {
             None => partial = true,
         }
 
-        if let Some(value) = read_trimmed(&interface.join("carrier")).and_then(|value| parse_bool01(&value)) {
+        if let Some(value) =
+            read_trimmed(&interface.join("carrier")).and_then(|value| parse_bool01(&value))
+        {
             state.insert("carrier".to_owned(), Value::Bool(value));
         }
-        if let Some(value) = read_trimmed(&interface.join("speed")).and_then(|value| value.parse::<u64>().ok()) {
+        if let Some(value) =
+            read_trimmed(&interface.join("speed")).and_then(|value| value.parse::<u64>().ok())
+        {
             state.insert("speed_mbps".to_owned(), Value::Number(value.into()));
         }
         if let Some(driver) = symlink_basename(&interface.join("device/driver")) {
@@ -536,15 +542,21 @@ pub fn collect_power(paths: &CorePaths) -> CoreCollectorResult {
         if let Some(value) = read_trimmed(&supply.join("status")) {
             state.insert("status".to_owned(), Value::String(value));
         }
-        if let Some(value) = read_trimmed(&supply.join("online")).and_then(|value| parse_bool01(&value)) {
+        if let Some(value) =
+            read_trimmed(&supply.join("online")).and_then(|value| parse_bool01(&value))
+        {
             state.insert("online".to_owned(), Value::Bool(value));
         }
-        if let Some(value) = read_trimmed(&supply.join("capacity")).and_then(|value| value.parse::<u64>().ok()) {
+        if let Some(value) =
+            read_trimmed(&supply.join("capacity")).and_then(|value| value.parse::<u64>().ok())
+        {
             if value <= 100 {
                 state.insert("capacity_percent".to_owned(), Value::Number(value.into()));
             }
         }
-        if let Some(value) = read_trimmed(&supply.join("cycle_count")).and_then(|value| value.parse::<u64>().ok()) {
+        if let Some(value) =
+            read_trimmed(&supply.join("cycle_count")).and_then(|value| value.parse::<u64>().ok())
+        {
             state.insert("cycle_count".to_owned(), Value::Number(value.into()));
         }
 
@@ -601,8 +613,8 @@ pub fn collect_thermal(paths: &CorePaths) -> CoreCollectorResult {
             partial = true;
             continue;
         };
-        let Some(temp_millicelsius) = read_trimmed(&zone.join("temp"))
-            .and_then(|value| value.parse::<i64>().ok())
+        let Some(temp_millicelsius) =
+            read_trimmed(&zone.join("temp")).and_then(|value| value.parse::<i64>().ok())
         else {
             partial = true;
             continue;
@@ -629,8 +641,6 @@ pub fn collect_thermal(paths: &CorePaths) -> CoreCollectorResult {
         evidence,
     }
 }
-
-
 
 pub fn collect_usb_peripherals(paths: &CorePaths) -> CoreCollectorResult {
     let entries = match fs::read_dir(&paths.usb_root) {
@@ -672,13 +682,7 @@ pub fn collect_usb_peripherals(paths: &CorePaths) -> CoreCollectorResult {
             .unwrap_or_default();
 
         *grouped
-            .entry((
-                vendor_id,
-                product_id,
-                device_class,
-                manufacturer,
-                product,
-            ))
+            .entry((vendor_id, product_id, device_class, manufacturer, product))
             .or_insert(0) += 1;
     }
 
@@ -757,16 +761,9 @@ pub fn collect_filesystems_from_mountinfo(text: &str) -> CoreCollectorResult {
         let Some(mount_class) = classify_mount(&parsed.mount_point, &parsed.source) else {
             continue;
         };
-        let read_only = parsed
-            .mount_options
-            .split(',')
-            .any(|option| option == "ro");
+        let read_only = parsed.mount_options.split(',').any(|option| option == "ro");
         *grouped
-            .entry((
-                mount_class.to_owned(),
-                parsed.filesystem_type,
-                read_only,
-            ))
+            .entry((mount_class.to_owned(), parsed.filesystem_type, read_only))
             .or_insert(0) += 1;
     }
 
@@ -777,11 +774,7 @@ pub fn collect_filesystems_from_mountinfo(text: &str) -> CoreCollectorResult {
             CoreEvidence {
                 subject: format!(
                     "filesystem:{}",
-                    stable_fingerprint(&[
-                        &mount_class,
-                        &filesystem_type,
-                        read_only_text,
-                    ])
+                    stable_fingerprint(&[&mount_class, &filesystem_type, read_only_text,])
                 ),
                 state: json!({
                     "mount_class": mount_class,
@@ -857,7 +850,6 @@ fn unescape_mountinfo(value: &str) -> String {
         .replace("\\012", "\n")
         .replace("\\134", "\\")
 }
-
 
 pub fn collect_resource_pressure(paths: &CorePaths) -> CoreCollectorResult {
     let mut evidence = Vec::new();
@@ -1087,10 +1079,7 @@ pub fn collect_input_peripherals(paths: &CorePaths) -> CoreCollectorResult {
     let evidence = grouped
         .into_iter()
         .map(|((device_name, modalias), count)| {
-            let subject = format!(
-                "input:{}",
-                stable_fingerprint(&[&device_name, &modalias])
-            );
+            let subject = format!("input:{}", stable_fingerprint(&[&device_name, &modalias]));
             let mut state = Map::new();
             state.insert("device_name".to_owned(), Value::String(device_name));
             if !modalias.is_empty() {
@@ -1124,10 +1113,7 @@ pub fn collect_system_service_failures() -> CoreCollectorResult {
     collect_service_failures_command(false, "core-system-services")
 }
 
-fn collect_service_failures_command(
-    user_scope: bool,
-    collector_id: &str,
-) -> CoreCollectorResult {
+fn collect_service_failures_command(user_scope: bool, collector_id: &str) -> CoreCollectorResult {
     const MAX_SYSTEMCTL_OUTPUT_BYTES: usize = 64 * 1024;
     const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -1137,11 +1123,7 @@ fn collect_service_failures_command(
     }
     command.args(["--failed", "--no-legend", "--plain", "--no-pager"]);
 
-    let mut child = match command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    let mut child = match command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(child) => child,
         Err(_) => return unavailable_service_result(collector_id, "systemctl-unavailable"),
     };
@@ -1293,8 +1275,7 @@ fn parse_os_release(text: &str) -> std::collections::BTreeMap<String, String> {
         let value = raw_value.trim();
         let value = if value.len() >= 2
             && ((value.starts_with('"') && value.ends_with('"'))
-                || (value.as_bytes().first() == Some(&39)
-                    && value.as_bytes().last() == Some(&39)))
+                || (value.as_bytes().first() == Some(&39) && value.as_bytes().last() == Some(&39)))
         {
             &value[1..value.len() - 1]
         } else {
@@ -1318,7 +1299,9 @@ fn parse_cpuinfo(text: &str) -> (Option<String>, u64) {
         if key == "processor" {
             logical_processors += 1;
         }
-        if model.is_none() && matches!(key, "model name" | "Hardware" | "Processor") && !value.is_empty()
+        if model.is_none()
+            && matches!(key, "model name" | "Hardware" | "Processor")
+            && !value.is_empty()
         {
             model = Some(value.to_owned());
         }
@@ -1350,7 +1333,6 @@ fn include_block_device(path: &Path) -> bool {
     !(name.starts_with("loop") || name.starts_with("ram"))
 }
 
-
 fn bounded_identity_value(value: &str, max_chars: usize) -> Option<String> {
     let value = value.trim();
     if value.is_empty()
@@ -1376,9 +1358,7 @@ fn stable_fingerprint(parts: &[&str]) -> String {
 }
 
 fn is_drm_connector_name(name: &str) -> bool {
-    name.starts_with("card")
-        && name.contains('-')
-        && !name.contains("-render")
+    name.starts_with("card") && name.contains('-') && !name.contains("-render")
 }
 
 fn is_sound_card_name(name: &str) -> bool {
@@ -1399,8 +1379,7 @@ fn safe_systemd_unit_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
         && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'.' | b'_' | b'-' | b'@' | b':' | b'\\')
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'@' | b':' | b'\\')
         })
         && (value.ends_with(".service")
             || value.ends_with(".socket")
@@ -1420,7 +1399,11 @@ fn is_drm_card_name(name: &str) -> bool {
 fn symlink_basename(path: &Path) -> Option<String> {
     fs::read_link(path)
         .ok()
-        .and_then(|target| target.file_name().map(|value| value.to_string_lossy().into_owned()))
+        .and_then(|target| {
+            target
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+        })
         .filter(|value| !value.is_empty())
 }
 
@@ -1562,11 +1545,7 @@ mod tests {
         write(&card.join("device/serial"), "must-not-be-read\n");
         let drivers = root.path().join("sys/bus/pci/drivers/nvidia");
         fs::create_dir_all(&drivers).unwrap();
-        std::os::unix::fs::symlink(
-            &drivers,
-            card.join("device/driver"),
-        )
-        .unwrap();
+        std::os::unix::fs::symlink(&drivers, card.join("device/driver")).unwrap();
 
         let result = collect_graphics(&paths);
         assert!(result.complete);
@@ -1604,7 +1583,9 @@ mod tests {
         let paths = fixture_paths(root.path());
         fs::create_dir_all(&paths.net_root).unwrap();
 
-        let physical_target = root.path().join("sys/devices/pci0000:00/0000:00:01.0/net/eno1");
+        let physical_target = root
+            .path()
+            .join("sys/devices/pci0000:00/0000:00:01.0/net/eno1");
         write(&physical_target.join("operstate"), "up\n");
         std::os::unix::fs::symlink(&physical_target, paths.net_root.join("eno1")).unwrap();
 
@@ -1649,10 +1630,7 @@ mod tests {
         let result = collect_thermal(&paths);
         assert!(result.complete);
         assert_eq!(result.evidence.len(), 1);
-        assert_eq!(
-            result.evidence[0].state["temperature_millicelsius"],
-            47500
-        );
+        assert_eq!(result.evidence[0].state["temperature_millicelsius"], 47500);
     }
 
     #[test]
@@ -1805,7 +1783,10 @@ mod tests {
         let paths = fixture_paths(root.path());
         let event = paths.input_root.join("event4");
         write(&event.join("device/name"), "Example Keyboard\n");
-        write(&event.join("device/modalias"), "input:b0003v1234p5678e0001\n");
+        write(
+            &event.join("device/modalias"),
+            "input:b0003v1234p5678e0001\n",
+        );
         write(&event.join("device/uniq"), "must-not-be-read\n");
 
         let result = collect_input_peripherals(&paths);
@@ -1825,7 +1806,10 @@ mod tests {
         for event_name in ["event4", "event9"] {
             let event = paths.input_root.join(event_name);
             write(&event.join("device/name"), "Example Keyboard\n");
-            write(&event.join("device/modalias"), "input:b0003v1234p5678e0001\n");
+            write(
+                &event.join("device/modalias"),
+                "input:b0003v1234p5678e0001\n",
+            );
         }
 
         let result = collect_input_peripherals(&paths);
@@ -1868,7 +1852,10 @@ helper.timer loaded failed failed Another description\n",
         assert_eq!(result.collector_id, "core-system-services");
         assert_eq!(result.evidence.len(), 1);
         assert_eq!(result.evidence[0].state["unit"], "NetworkManager.service");
-        assert!(!result.evidence[0].state.to_string().contains("ignored description"));
+        assert!(!result.evidence[0]
+            .state
+            .to_string()
+            .contains("ignored description"));
     }
 
     #[test]

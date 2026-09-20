@@ -81,11 +81,9 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
     )?;
 
     let version: Option<i64> = connection
-        .query_row(
-            "SELECT version FROM v2_schema_version LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT version FROM v2_schema_version LIMIT 1", [], |row| {
+            row.get(0)
+        })
         .optional()?;
 
     match version {
@@ -226,9 +224,7 @@ pub fn list_v2_states(
     Ok(result)
 }
 
-pub fn list_all_v2_states(
-    database_path: &Path,
-) -> Result<Vec<V2StateRecord>, StorageError> {
+pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = Connection::open(database_path)?;
     let mut statement = connection.prepare(
         "
@@ -259,9 +255,7 @@ pub fn list_all_v2_states(
     Ok(result)
 }
 
-pub fn list_v2_coverage(
-    database_path: &Path,
-) -> Result<Vec<V2CoverageRecord>, StorageError> {
+pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, StorageError> {
     let connection = Connection::open(database_path)?;
     let mut statement = connection.prepare(
         "
@@ -278,24 +272,30 @@ pub fn list_v2_coverage(
             reason_code: row.get(3)?,
         })
     })?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(StorageError::from)
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StorageError::from)
 }
 
-pub fn record_v2_event(
-    database_path: &Path,
-    event: NewV2Event<'_>,
-) -> Result<i64, StorageError> {
+pub fn record_v2_event(database_path: &Path, event: NewV2Event<'_>) -> Result<i64, StorageError> {
     validate_v2_timestamp_text(event.occurred_at)
         .map_err(|_| StorageError::Invalid("invalid V2 event occurred_at"))?;
     validate_v2_timestamp_text(event.recorded_at)
         .map_err(|_| StorageError::Invalid("invalid V2 event recorded_at"))?;
-    for value in [event.event_type, event.category, event.source, event.confidence] {
+    for value in [
+        event.event_type,
+        event.category,
+        event.source,
+        event.confidence,
+    ] {
         validate_v2_label_text(value)
             .map_err(|_| StorageError::Invalid("invalid V2 event label"))?;
     }
     validate_v2_subject_text(event.subject)
         .map_err(|_| StorageError::Invalid("invalid V2 event subject"))?;
-    for state in [event.before_state, event.after_state].into_iter().flatten() {
+    for state in [event.before_state, event.after_state]
+        .into_iter()
+        .flatten()
+    {
         validate_v2_structural_object(state)
             .map_err(|_| StorageError::Invalid("V2 event state violates privacy protocol"))?;
     }
@@ -365,10 +365,7 @@ pub fn put_v2_coverage(
     validate_v2_timestamp_text(observed_at)
         .map_err(|_| StorageError::Invalid("invalid V2 coverage observed_at"))?;
     if let Some(reason) = reason_code {
-        if reason.is_empty()
-            || reason.len() > 128
-            || reason.chars().any(char::is_control)
-        {
+        if reason.is_empty() || reason.len() > 128 || reason.chars().any(char::is_control) {
             return Err(StorageError::Invalid("invalid V2 coverage reason"));
         }
     }
@@ -448,7 +445,9 @@ mod tests {
             .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .unwrap();
         let v2_version: i64 = connection
-            .query_row("SELECT version FROM v2_schema_version", [], |row| row.get(0))
+            .query_row("SELECT version FROM v2_schema_version", [], |row| {
+                row.get(0)
+            })
             .unwrap();
 
         assert_eq!(v1_version, SCHEMA_VERSION);

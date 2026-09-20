@@ -1,10 +1,6 @@
 use crate::storage::{current_revision, StorageError};
-use crate::v2_protocol::{
-    validate_v2_snapshot, V2ProtocolError, MAX_V2_SNAPSHOT_BYTES,
-};
-use crate::v2_storage::{
-    list_all_v2_states, list_v2_coverage, v2_current_revision, V2StateRecord,
-};
+use crate::v2_protocol::{validate_v2_snapshot, V2ProtocolError, MAX_V2_SNAPSHOT_BYTES};
+use crate::v2_storage::{list_all_v2_states, list_v2_coverage, v2_current_revision, V2StateRecord};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;

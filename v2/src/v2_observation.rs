@@ -1,7 +1,5 @@
 use crate::storage::StorageError;
-use crate::v2_storage::{
-    delete_v2_state, get_v2_state, put_v2_state, record_v2_event, NewV2Event,
-};
+use crate::v2_storage::{delete_v2_state, get_v2_state, put_v2_state, record_v2_event, NewV2Event};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
