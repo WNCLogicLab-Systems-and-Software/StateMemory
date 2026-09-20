@@ -12,6 +12,7 @@ use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
+use crate::v2_history::{summarize_v2_history, v2_history_summary_to_json};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -115,6 +116,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
         "observe" => execute_observe(&args[1..]),
         "history" => execute_history(&args[1..]),
+        "v2-history" => execute_v2_history(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
@@ -187,6 +189,22 @@ fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
             "profile": "core",
             "collectors": preview_to_json(&results),
         }),
+    })
+}
+
+fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &["--summary"])?;
+    if !options.flag("--summary") {
+        return Err(CliError::Usage(
+            "v2-history currently requires --summary".to_owned(),
+        ));
+    }
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let summary = summarize_v2_history(&database)?;
+    Ok(CommandOutput {
+        value: v2_history_summary_to_json(&summary),
     })
 }
 
@@ -582,7 +600,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -600,6 +618,23 @@ mod tests {
             "two".to_owned(),
         ];
         assert!(parse_options(&args, &["--database"], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn v2_history_summary_is_empty_without_initializing_extension_tables() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+
+        let output = execute(&[
+            "v2-history".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--summary".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["total"], 0);
     }
 
     #[test]
