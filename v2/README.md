@@ -403,7 +403,33 @@ Recovery uses only the existing explicit known-good checkpoint contract. StateMe
 
 The recovery checkpoint and failure boundary are excluded from candidate event evidence. The recovery interval is temporal context only and reports `causation: not-inferred`; it does not identify which change fixed the problem.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `a9cc1f8` with `PASS=36 FAIL=0 SKIP=0`.
+This slice is **locally verified at `2e02448` with `PASS=36 FAIL=0 SKIP=0`**.
+
+## Verified recovery correlation checkpoint
+
+Commit `2e02448` is the locally verified recovery-correlation diagnostics baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+That run verified the previous diagnostic surfaces plus:
+
+- explicit historical incident replay through `--checkpoint-id`;
+- current/latest diagnosis preserving latest-checkpoint semantics;
+- explicit checkpoint comparison without silently following the latest checkpoint;
+- first later known-good checkpoint as the observed recovery boundary;
+- bounded failure-to-recovery V1/V2 event-reference intervals;
+- strict exclusion of failure/outcome and checkpoint-bookkeeping events from recovery candidates;
+- explicit `interpretation: observed-known-good-recovery-boundary`;
+- explicit `interpretation: bounded-failure-to-recovery-interval`;
+- explicit `causation: not-inferred`;
+- end-to-end proof that historical replay retains the completed incident while ordinary diagnosis advances to the recovery checkpoint;
+- full Rust format/check/test/build/Clippy and all earlier regression gates.
+
+Python V1 remains the active service. This checkpoint verifies recovery correlation only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
