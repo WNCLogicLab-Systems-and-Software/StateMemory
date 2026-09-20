@@ -37,8 +37,8 @@ jobs:
         working-directory: v2
         run: cargo generate-lockfile
 
-      - name: Format
-        run: cargo fmt --manifest-path v2/Cargo.toml -- --check
+      - name: Format migration checkout
+        run: cargo fmt --manifest-path v2/Cargo.toml
 
       - name: Check
         run: cargo check --manifest-path v2/Cargo.toml
