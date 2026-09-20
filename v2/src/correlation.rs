@@ -486,12 +486,10 @@ fn build_diagnostic_groups(
         .map(|mut group| {
             dedupe_sort(&mut group.evidence_basis);
             dedupe_sort(&mut group.signals);
-            group.event_refs.sort_by(|left, right| {
-                left.source_stream
-                    .cmp(&right.source_stream)
-                    .then_with(|| left.event_id.cmp(&right.event_id))
+            let mut seen_refs = BTreeSet::new();
+            group.event_refs.retain(|event| {
+                seen_refs.insert((event.source_stream.clone(), event.event_id))
             });
-            group.event_refs.dedup();
             group
         })
         .collect::<Vec<_>>();
@@ -806,6 +804,7 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].group_id, "build-dependency-inputs");
         assert_eq!(groups[0].event_refs[0].event_id, 9);
+        assert_eq!(groups[0].event_refs[0].source_stream, "v2");
         let serialized = serde_json::to_string(
             &groups.iter().map(group_to_json).collect::<Vec<_>>(),
         )
