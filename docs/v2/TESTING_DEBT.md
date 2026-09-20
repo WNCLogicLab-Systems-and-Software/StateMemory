@@ -153,6 +153,15 @@ These checks apply to work added after the locally verified `f36fbcf` parity bas
 - [ ] unavailable Core sources report degraded/unavailable coverage rather than false absence
 - [ ] Phase 3 tests pass under `cargo test --locked`
 - [ ] Phase 3 remains Clippy-clean with `-D warnings`
+- [ ] V2 extension schema coexists with V1 schema version 3 without modifying it
+- [ ] V2 events advance only the V2 revision counter
+- [ ] Core persistence writes only `v2_*` tables
+- [ ] complete Core collectors reconcile removed evidence; degraded/unavailable collectors preserve prior evidence
+- [ ] thermal-only changes refresh current state without adding history events
+- [ ] power capacity-only changes refresh current state without adding history events
+- [ ] `current-v2.json` is private, atomic, bounded, and contains only V2 state
+- [ ] Core scan does not create or modify `current-v1.json`
+- [ ] Core scan leaves the V1 event revision unchanged in an isolated database
 
 ## One-command local verification
 
