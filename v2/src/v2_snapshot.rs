@@ -1,0 +1,259 @@
+use crate::storage::{current_revision, StorageError};
+use crate::v2_storage::{
+    list_all_v2_states, list_v2_coverage, v2_current_revision, V2StateRecord,
+};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
+
+pub const MAX_V2_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum V2SnapshotError {
+    Storage(StorageError),
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    Security(&'static str),
+    TooLarge,
+}
+
+impl fmt::Display for V2SnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::Json(error) => write!(formatter, "{error}"),
+            Self::Security(message) => formatter.write_str(message),
+            Self::TooLarge => formatter.write_str("V2 snapshot exceeds bounded size"),
+        }
+    }
+}
+
+impl std::error::Error for V2SnapshotError {}
+
+impl From<StorageError> for V2SnapshotError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<std::io::Error> for V2SnapshotError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<serde_json::Error> for V2SnapshotError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Json(value)
+    }
+}
+
+pub fn build_v2_snapshot(
+    database_path: &Path,
+    generated_at: &str,
+) -> Result<Value, V2SnapshotError> {
+    let mut coverage = Map::new();
+    for record in list_v2_coverage(database_path)? {
+        coverage.insert(
+            record.collector_id,
+            json!({
+                "coverage_status": record.coverage_status,
+                "observed_at": record.observed_at,
+                "reason_code": record.reason_code,
+            }),
+        );
+    }
+
+    let mut grouped = BTreeMap::<String, Vec<Value>>::new();
+    for record in list_all_v2_states(database_path)? {
+        grouped
+            .entry(record.state_type.clone())
+            .or_default()
+            .push(state_record_to_json(record));
+    }
+
+    for records in grouped.values_mut() {
+        records.sort_by(|left, right| {
+            left.get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .cmp(
+                    right
+                        .get("subject")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                )
+        });
+    }
+
+    let v1_revision = current_revision(database_path)?;
+    let v2_revision = v2_current_revision(database_path)?;
+    let snapshot = json!({
+        "protocol": "logiclab-statememory-v2",
+        "schema_version": 1,
+        "snapshot_id": format!("v2-snap-{v2_revision}"),
+        "v1_compat_revision": v1_revision,
+        "revision": v2_revision,
+        "generated_at": generated_at,
+        "profiles": ["core"],
+        "coverage": coverage,
+        "states": grouped,
+    });
+
+    let bytes = serde_json::to_vec(&snapshot)?;
+    if bytes.len() > MAX_V2_SNAPSHOT_BYTES {
+        return Err(V2SnapshotError::TooLarge);
+    }
+    Ok(snapshot)
+}
+
+pub fn publish_v2_snapshot(
+    database_path: &Path,
+    export_path: &Path,
+    generated_at: &str,
+) -> Result<PathBuf, V2SnapshotError> {
+    let snapshot = build_v2_snapshot(database_path, generated_at)?;
+    let payload = serde_json::to_vec(&snapshot)?;
+    if payload.len() > MAX_V2_SNAPSHOT_BYTES {
+        return Err(V2SnapshotError::TooLarge);
+    }
+
+    let parent = export_path
+        .parent()
+        .ok_or(V2SnapshotError::Security("V2 export path has no parent"))?;
+
+    if is_symlink(parent)? {
+        return Err(V2SnapshotError::Security(
+            "V2 export directory must not be a symlink",
+        ));
+    }
+    fs::create_dir_all(parent)?;
+    if is_symlink(parent)? {
+        return Err(V2SnapshotError::Security(
+            "V2 export directory must not be a symlink",
+        ));
+    }
+
+    let metadata = fs::metadata(parent)?;
+    let current_uid = unsafe { libc::geteuid() };
+    if metadata.uid() != current_uid {
+        return Err(V2SnapshotError::Security(
+            "V2 export directory is not owned by the current user",
+        ));
+    }
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+
+    let mut temporary = NamedTempFile::new_in(parent)?;
+    temporary.write_all(&payload)?;
+    temporary.flush()?;
+    temporary.as_file().sync_all()?;
+
+    let persisted = temporary
+        .persist(export_path)
+        .map_err(|error| V2SnapshotError::Io(error.error))?;
+    persisted.sync_all()?;
+    drop(persisted);
+    fs::set_permissions(export_path, fs::Permissions::from_mode(0o600))?;
+    Ok(export_path.to_path_buf())
+}
+
+fn state_record_to_json(record: V2StateRecord) -> Value {
+    json!({
+        "subject": record.subject,
+        "observed_at": record.observed_at,
+        "state": record.state,
+    })
+}
+
+fn is_symlink(path: &Path) -> Result<bool, std::io::Error> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.file_type().is_symlink()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{initialize_database, put_observed_state};
+    use crate::v2_storage::{initialize_v2_extension, put_v2_coverage, put_v2_state};
+    use tempfile::tempdir;
+
+    #[test]
+    fn v2_snapshot_is_separate_from_v1_compatibility_surface() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_observed_state(
+            &database,
+            "runtime",
+            "rust",
+            "2026-09-20T20:00:00Z",
+            &json!({"name": "rust", "active_on_path": true}),
+        )
+        .unwrap();
+        put_v2_state(
+            &database,
+            "core-os",
+            "system:os",
+            "2026-09-20T20:00:00Z",
+            &json!({"kernel_release": "7.0.0-31-generic"}),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            "core-os",
+            "healthy",
+            "2026-09-20T20:00:00Z",
+            None,
+        )
+        .unwrap();
+
+        let snapshot = build_v2_snapshot(&database, "2026-09-20T20:00:01Z").unwrap();
+        assert_eq!(snapshot["protocol"], "logiclab-statememory-v2");
+        assert_eq!(snapshot["states"]["core-os"][0]["subject"], "system:os");
+        assert!(snapshot["states"].get("runtime").is_none());
+    }
+
+    #[test]
+    fn v2_snapshot_publishes_private_atomic_file() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        put_v2_state(
+            &database,
+            "core-os",
+            "system:os",
+            "2026-09-20T20:00:00Z",
+            &json!({"kernel_release": "7.0.0-31-generic"}),
+        )
+        .unwrap();
+
+        let export = database.parent().unwrap().join("export/current-v2.json");
+        publish_v2_snapshot(&database, &export, "2026-09-20T20:00:01Z").unwrap();
+
+        assert!(export.exists());
+        assert_eq!(
+            fs::metadata(export.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&export).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
