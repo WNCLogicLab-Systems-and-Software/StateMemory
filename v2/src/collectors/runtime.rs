@@ -487,7 +487,8 @@ fn kind_for_name(name: &str) -> &str {
 }
 
 fn scope_for_path(path: &Path) -> &'static str {
-    if path.starts_with("/usr") || path.starts_with("/bin") || path.starts_with("/sbin") {
+    let text = path.to_string_lossy();
+    if text.starts_with("/usr/") || text.starts_with("/bin/") || text.starts_with("/sbin/") {
         return "system";
     }
     if let Ok(home) = env::var("HOME") {
@@ -508,7 +509,7 @@ fn provenance_for_path(path: &Path) -> String {
         "uv"
     } else if text.starts_with("/snap/bin/") {
         "snap"
-    } else if path.starts_with("/usr") || path.starts_with("/bin") || path.starts_with("/sbin") {
+    } else if text.starts_with("/usr/") || text.starts_with("/bin/") || text.starts_with("/sbin/") {
         "system-path"
     } else {
         "path"
@@ -530,7 +531,7 @@ fn manager_for_path(provenance_hint: &str) -> String {
 
 fn install_root(path: &Path, real_path: &Path, manager: &str) -> String {
     if manager == "system" {
-        if real_path.starts_with("/usr") {
+        if real_path.to_string_lossy().starts_with("/usr/") {
             return "/usr".to_owned();
         }
         return "/".to_owned();
