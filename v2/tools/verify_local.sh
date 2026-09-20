@@ -95,9 +95,11 @@ BIN="$V2/target/debug/statememoryd"
 if [[ -x "$BIN" ]]; then
   run_step "daemon identity smoke" "$BIN" || true
   run_step "CLI help smoke" "$BIN" help || true
+  run_step "Core PC preview smoke" "$BIN" core-preview || true
 else
   skip_step "daemon identity smoke" "debug binary was not built"
   skip_step "CLI help smoke" "debug binary was not built"
+  skip_step "Core PC preview smoke" "debug binary was not built"
 fi
 
 TMP="$(mktemp -d -t statememory-v2-verify-XXXXXX)"
