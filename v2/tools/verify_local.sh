@@ -620,6 +620,135 @@ assert near_candidates
 assert window_ids == near_candidates
 assert not (window_ids & older_candidates)
 
+incident_checkpoint_id = with_failure["checkpoint"]["checkpoint_id"]
+
+dockerfile.write_text(
+    "FROM rust:1.95\nRUN echo recovery-content-must-never-be-published\n",
+    encoding="utf-8",
+)
+subprocess.run(
+    [
+        str(binary),
+        "developer-scan",
+        "--database",
+        str(database),
+        "--observed-at",
+        "2026-09-20T20:26:00Z",
+    ],
+    check=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+post_failure = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-diagnose",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--checkpoint-id",
+            incident_checkpoint_id,
+            "--limit",
+            "64",
+        ],
+        text=True,
+    )
+)["diagnostic"]
+post_failure_candidates = [
+    item for item in post_failure["candidate_changes"]
+    if item["occurred_at"] == "2026-09-20T20:26:00Z"
+]
+assert post_failure_candidates
+post_failure_candidate_id = post_failure_candidates[-1]["event_id"]
+
+recovery = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-checkpoint",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--success-source",
+            "build-and-tests-passed",
+            "--observed-at",
+            "2026-09-20T20:27:00Z",
+        ],
+        text=True,
+    )
+)
+recovery_checkpoint_id = recovery["checkpoint"]["checkpoint_id"]
+
+historical = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-diagnose",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--checkpoint-id",
+            incident_checkpoint_id,
+            "--limit",
+            "64",
+        ],
+        text=True,
+    )
+)["diagnostic"]
+
+recovery_boundary = historical["first_known_good_after_failure"]
+assert recovery_boundary is not None
+assert recovery_boundary["checkpoint_id"] == recovery_checkpoint_id
+assert recovery_boundary["observed_at"] == "2026-09-20T20:27:00Z"
+assert recovery_boundary["success_source"] == "build-and-tests-passed"
+assert recovery_boundary["relation"] == "first-observed-known-good-after-failure"
+assert recovery_boundary["interpretation"] == "observed-known-good-recovery-boundary"
+assert recovery_boundary["causation"] == "not-inferred"
+
+recovery_interval = historical["recovery_evidence_interval"]
+assert recovery_interval is not None
+assert recovery_interval["start_at"] == "2026-09-20T20:25:00Z"
+assert recovery_interval["end_at"] == "2026-09-20T20:27:00Z"
+assert recovery_interval["truncated"] is False
+assert recovery_interval["interpretation"] == "bounded-failure-to-recovery-interval"
+assert recovery_interval["causation"] == "not-inferred"
+recovery_refs = {
+    (item["source_stream"], item["event_id"])
+    for item in recovery_interval["candidate_event_refs"]
+}
+assert ("v2", post_failure_candidate_id) in recovery_refs
+assert ("v2", failure_event_id) not in recovery_refs
+
+latest_after_recovery = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-diagnose",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--limit",
+            "64",
+        ],
+        text=True,
+    )
+)["diagnostic"]
+assert latest_after_recovery["checkpoint"]["checkpoint_id"] == recovery_checkpoint_id
+assert latest_after_recovery["first_observed_failure_or_degradation"] is None
+assert latest_after_recovery["first_known_good_after_failure"] is None
+assert latest_after_recovery["recovery_evidence_interval"] is None
+
+historical_serialized = json.dumps(historical)
+assert "recovery-content-must-never-be-published" not in historical_serialized
+assert str(projects) not in historical_serialized
+
 print(
     "first failure",
     failure["occurred_at"],
@@ -629,6 +758,10 @@ print(
     len(failure_ids),
     "1-minute window candidates",
     len(window_ids),
+    "recovery",
+    recovery_boundary["observed_at"],
+    "recovery interval candidates",
+    len(recovery_refs),
 )
 PY
 
