@@ -148,7 +148,7 @@ pub fn run_scan_with_specs(
             SCAN_SOURCE,
             &[],
         )?;
-        changes += usize::from(outcome.changed);
+        changes += if outcome.changed { 1 } else { 0 };
     }
 
     for runtime in &runtimes {
@@ -171,7 +171,7 @@ pub fn run_scan_with_specs(
             SCAN_SOURCE,
             &["active_on_path"],
         )?;
-        changes += usize::from(outcome.changed);
+        changes += if outcome.changed { 1 } else { 0 };
     }
 
     let mut descriptor_subjects = HashSet::new();
@@ -196,7 +196,7 @@ pub fn run_scan_with_specs(
             SCAN_SOURCE,
             &[],
         )?;
-        changes += usize::from(outcome.changed);
+        changes += if outcome.changed { 1 } else { 0 };
     }
 
     let project_subjects = projects
