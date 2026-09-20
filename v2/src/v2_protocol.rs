@@ -168,8 +168,15 @@ fn validate_states(value: &Value) -> Result<(), V2ProtocolError> {
                 require(record, "observed_at")?,
                 "state_record.observed_at",
             )?;
+            let state = require(record, "state")?;
+            if !state.is_object() {
+                return Err(V2ProtocolError::field(
+                    "invalid_state_type",
+                    format!("states.{collector_id}.state"),
+                ));
+            }
             validate_state_value(
-                require(record, "state")?,
+                state,
                 &format!("states.{collector_id}.state"),
                 0,
             )?;
@@ -228,7 +235,7 @@ fn is_forbidden_state_key(key: &str) -> bool {
         .replace('-', "_")
         .replace(' ', "_");
 
-    matches!(
+    if matches!(
         normalized.as_str(),
         "password"
             | "passwd"
@@ -254,6 +261,7 @@ fn is_forbidden_state_key(key: &str) -> bool {
             | "product_serial"
             | "uuid"
             | "product_uuid"
+            | "machine_id"
             | "wwn"
             | "ssid"
             | "bssid"
@@ -262,11 +270,31 @@ fn is_forbidden_state_key(key: &str) -> bool {
             | "psk"
             | "mac"
             | "mac_address"
+            | "ip"
+            | "ip_address"
+            | "ipv4"
+            | "ipv6"
+            | "gateway"
+            | "hostname"
+            | "host_name"
+            | "username"
+            | "user_name"
             | "edid"
             | "uniq"
             | "imei"
             | "imsi"
-    )
+    ) {
+        return true;
+    }
+
+    normalized.ends_with("_password")
+        || normalized.ends_with("_token")
+        || normalized.ends_with("_secret")
+        || normalized.ends_with("_serial")
+        || normalized.ends_with("_serial_number")
+        || normalized.ends_with("_uuid")
+        || normalized.starts_with("serial_")
+        || normalized.starts_with("uuid_")
 }
 
 fn object<'a>(
@@ -390,6 +418,10 @@ mod tests {
             "product_uuid",
             "ssid",
             "mac_address",
+            "hostname",
+            "machine_id",
+            "device_serial",
+            "monitor_uuid",
             "edid",
             "uniq",
         ] {
@@ -400,6 +432,16 @@ mod tests {
                 "forbidden_state_field"
             );
         }
+    }
+
+    #[test]
+    fn rejects_scalar_state_records() {
+        let mut snapshot = valid_snapshot();
+        snapshot["states"]["core-os"][0]["state"] = json!("not-an-object");
+        assert_eq!(
+            validate_v2_snapshot(&snapshot).unwrap_err().code,
+            "invalid_state_type"
+        );
     }
 
     #[test]
