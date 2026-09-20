@@ -13,7 +13,7 @@ The Python V1 implementation remains the behavioral authority until the parity a
 - default profile: `core`
 - optional profile vocabulary: personal desktop, developer, gaming
 
-## Phase 1 parity implementation
+## Implemented parity surface
 
 The branch now contains Rust implementations for:
 
@@ -25,34 +25,56 @@ The branch now contains Rust implementations for:
 - observed-state and collector-coverage persistence;
 - V1 bounded `current-v1.json` projection and atomic publication;
 - same-user Unix IPC runtime-directory and `SO_PEERCRED` checks;
-- typed/idempotent BEAR provenance ingestion and ACK framing.
+- typed/idempotent BEAR provenance ingestion and ACK framing;
+- lifecycle/removal reconciliation;
+- Linux inotify observation and debounce routing;
+- resident/targeted observation foundations;
+- bounded project discovery and Git state;
+- PATH runtime inventory;
+- nvm-managed Node inventory;
+- uv-managed Python inventory;
+- rustup toolchain inventory;
+- project-local Python environment inventory;
+- stable runtime installation identity and evidence reconciliation;
+- bounded project descriptor fingerprints and requirement selectors;
+- targeted refresh for projects, descriptors, project environments, nvm, uv, and rustup.
 
-These are migration implementations, **not yet promotion evidence**. The active Python service remains unchanged.
+These are migration implementations, **not promotion evidence**. The active Python service remains unchanged.
+
+## Verification state
+
+The latest runner-backed green baseline verified formatting, locked dependencies, Rust tests, and the `statememoryd` identity smoke test through the observer/project foundation.
+
+The newer runtime/descriptor commits are awaiting a runner-backed verification. Current GitHub Actions attempts are terminating before execution with no assigned runner (`runner_id: 0`, zero job steps), so those failures are not compiler/test results.
+
+Do not interpret an unverified migration commit as parity-complete.
 
 ## Local verification
 
-This branch intentionally does not contain a fabricated lockfile. On a Rust-enabled Kubuntu development machine, run:
+The dependency lockfile is committed. On a Rust-enabled Linux development machine:
 
 ```bash
 cd v2
-cargo generate-lockfile
 cargo fmt --check
-cargo check
-cargo test
-cargo run --quiet
+cargo check --locked
+cargo test --locked
+cargo run --locked --quiet
 ```
-
-After the dependency set is confirmed, commit the generated `Cargo.lock` and switch the final gates to `--locked`.
 
 Expected daemon identity includes `authority=observation-only` and `profiles=core`.
 
 ## Migration order
 
-1. core models and contract fixtures — **IMPLEMENTED / NEEDS CARGO VERIFICATION**
-2. V1 storage, coverage and privacy parity — **IMPLEMENTED / NEEDS CARGO VERIFICATION**
-3. snapshot, Unix IPC and BEAR-ingest parity — **IMPLEMENTED / NEEDS CARGO VERIFICATION**
-4. lifecycle, observer and debounce parity — pending
-5. existing developer/runtime/package collectors — pending
+1. core models and contract fixtures — **RUNNER-VERIFIED**
+2. V1 storage, coverage and privacy parity — **RUNNER-VERIFIED**
+3. snapshot, Unix IPC and BEAR-ingest parity — **RUNNER-VERIFIED**
+4. lifecycle, observer and debounce parity — **RUNNER-VERIFIED FOUNDATION**
+5. existing developer/runtime/package collectors — **IN PROGRESS**
+   - projects/Git — implemented
+   - nvm/uv/rustup/project venvs/PATH runtimes — implemented, verification pending
+   - project descriptor fingerprints — implemented, verification pending
+   - APT/package history — pending
+   - remaining V1 scan/reconciliation parity — pending
 6. Core PC profile — pending
 7. Personal Desktop and Developer V2 profiles — pending
 8. Gaming profile — pending
