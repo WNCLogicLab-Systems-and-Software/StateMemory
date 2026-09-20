@@ -743,13 +743,9 @@ mod tests {
         )
         .unwrap();
 
-        let recovery = first_project_checkpoint_after(
-            &database,
-            "demo",
-            "2026-09-20T20:07:00Z",
-        )
-        .unwrap()
-        .unwrap();
+        let recovery = first_project_checkpoint_after(&database, "demo", "2026-09-20T20:07:00Z")
+            .unwrap()
+            .unwrap();
         assert_ne!(first.checkpoint_id, recovery.checkpoint_id);
         assert_eq!(second.checkpoint_id, recovery.checkpoint_id);
         assert_eq!(recovery.observed_at, "2026-09-20T20:10:00Z");

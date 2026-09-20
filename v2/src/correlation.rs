@@ -276,14 +276,15 @@ fn diagnose_project_from_checkpoint(
         }
         None => None,
     };
-    let first_known_good_after_failure = recovery_checkpoint.as_ref().map(|recovery| {
-        ProjectRecoveryBoundary {
-            checkpoint_id: recovery.checkpoint_id.clone(),
-            observed_at: recovery.observed_at.clone(),
-            success_source: recovery.success_source.clone(),
-            relation: "first-observed-known-good-after-failure".to_owned(),
-        }
-    });
+    let first_known_good_after_failure =
+        recovery_checkpoint
+            .as_ref()
+            .map(|recovery| ProjectRecoveryBoundary {
+                checkpoint_id: recovery.checkpoint_id.clone(),
+                observed_at: recovery.observed_at.clone(),
+                success_source: recovery.success_source.clone(),
+                relation: "first-observed-known-good-after-failure".to_owned(),
+            });
     let recovery_evidence_interval = match (
         first_failure_or_degradation.as_ref(),
         first_known_good_after_failure.as_ref(),
