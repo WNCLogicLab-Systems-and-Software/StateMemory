@@ -1,0 +1,568 @@
+use crate::checkpoints::{
+    compare_project_to_latest_checkpoint, latest_project_checkpoint, CheckpointError,
+    ProjectCheckpointDiff,
+};
+use crate::coverage::CoverageStatus;
+use crate::storage::{list_collector_coverage, StorageError};
+use crate::v2_storage::list_v2_coverage;
+use chrono::{DateTime, FixedOffset};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
+use std::fmt;
+use std::path::Path;
+
+const DEFAULT_TIMELINE_LIMIT: usize = 128;
+const MAX_TIMELINE_LIMIT: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticCandidate {
+    pub occurred_at: String,
+    pub source_stream: String,
+    pub event_type: String,
+    pub category: String,
+    pub subject: String,
+    pub source: String,
+    pub relevance: String,
+    pub relation: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectDiagnosticReport {
+    pub project_id: String,
+    pub checkpoint_id: String,
+    pub checkpoint_observed_at: String,
+    pub checkpoint_success_source: String,
+    pub changed: bool,
+    pub diff: ProjectCheckpointDiff,
+    pub candidates: Vec<DiagnosticCandidate>,
+    pub truncated: bool,
+    pub coverage_limitations: Vec<Value>,
+}
+
+#[derive(Debug)]
+pub enum CorrelationError {
+    Storage(StorageError),
+    Checkpoint(CheckpointError),
+    Sql(rusqlite::Error),
+    Invalid(&'static str),
+}
+
+impl fmt::Display for CorrelationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Checkpoint(error) => write!(formatter, "{error}"),
+            Self::Sql(error) => write!(formatter, "{error}"),
+            Self::Invalid(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for CorrelationError {}
+
+impl From<StorageError> for CorrelationError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<CheckpointError> for CorrelationError {
+    fn from(value: CheckpointError) -> Self {
+        Self::Checkpoint(value)
+    }
+}
+
+impl From<rusqlite::Error> for CorrelationError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Sql(value)
+    }
+}
+
+pub fn diagnose_project_since_known_good(
+    database_path: &Path,
+    project_id: &str,
+    limit: usize,
+) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
+        return Ok(None);
+    };
+    let diff = compare_project_to_latest_checkpoint(database_path, project_id)?
+        .ok_or(CorrelationError::Invalid("checkpoint disappeared during diagnostic query"))?;
+    let effective_limit = if limit == 0 {
+        DEFAULT_TIMELINE_LIMIT
+    } else {
+        limit.min(MAX_TIMELINE_LIMIT)
+    };
+
+    let mut candidates = Vec::new();
+    candidates.extend(list_relevant_v1_events(
+        database_path,
+        project_id,
+        &checkpoint.observed_at,
+        effective_limit + 1,
+    )?);
+    candidates.extend(list_relevant_v2_events(
+        database_path,
+        project_id,
+        &checkpoint.observed_at,
+        effective_limit + 1,
+    )?);
+    candidates.sort_by(compare_candidates);
+
+    let truncated = candidates.len() > effective_limit;
+    candidates.truncate(effective_limit);
+
+    Ok(Some(ProjectDiagnosticReport {
+        project_id: project_id.to_owned(),
+        checkpoint_id: checkpoint.checkpoint_id,
+        checkpoint_observed_at: checkpoint.observed_at,
+        checkpoint_success_source: checkpoint.success_source,
+        changed: diff.changed || !candidates.is_empty(),
+        diff,
+        candidates,
+        truncated,
+        coverage_limitations: coverage_limitations(database_path)?,
+    }))
+}
+
+pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
+    json!({
+        "project_id": report.project_id,
+        "checkpoint": {
+            "checkpoint_id": report.checkpoint_id,
+            "observed_at": report.checkpoint_observed_at,
+            "success_source": report.checkpoint_success_source,
+        },
+        "changed_since_known_good": report.changed,
+        "diff": {
+            "project_state_changed": report.diff.project_state_changed,
+            "project_environment_changed": report.diff.project_environment_changed,
+            "git_head_before": report.diff.git_head_before,
+            "git_head_now": report.diff.git_head_now,
+            "git_head_changed": report.diff.git_head_changed,
+            "runtime_added": report.diff.runtime_added,
+            "runtime_removed": report.diff.runtime_removed,
+            "runtime_changed": report.diff.runtime_changed,
+        },
+        "candidate_changes": report.candidates.iter().map(candidate_to_json).collect::<Vec<_>>(),
+        "timeline_truncated": report.truncated,
+        "coverage_limitations": report.coverage_limitations,
+        "causation": "not-inferred",
+    })
+}
+
+fn list_relevant_v1_events(
+    database_path: &Path,
+    project_id: &str,
+    after: &str,
+    limit: usize,
+) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
+    let connection = Connection::open(database_path)?;
+    let mut statement = connection.prepare(
+        "
+        SELECT occurred_at, event_type, category, subject, source,
+               before_state, after_state
+        FROM events
+        WHERE datetime(occurred_at) > datetime(?)
+        ORDER BY datetime(occurred_at) ASC, id ASC
+        LIMIT ?
+        ",
+    )?;
+    let rows = statement.query_map(params![after, limit as i64], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+
+    let mut result = Vec::new();
+    for row in rows {
+        let (occurred_at, event_type, category, subject, source, before, after_state) = row?;
+        let before = parse_optional_json(before)?;
+        let after_state = parse_optional_json(after_state)?;
+        let relevance = v1_relevance(project_id, &category, &subject, before.as_ref(), after_state.as_ref());
+        let Some(relevance) = relevance else {
+            continue;
+        };
+
+        result.push(DiagnosticCandidate {
+            occurred_at,
+            source_stream: "v1".to_owned(),
+            event_type,
+            category: category.clone(),
+            subject: sanitize_v1_subject(&category, &subject, before.as_ref(), after_state.as_ref()),
+            source,
+            relevance: relevance.to_owned(),
+            relation: "observed-after-known-good".to_owned(),
+        });
+    }
+    Ok(result)
+}
+
+fn list_relevant_v2_events(
+    database_path: &Path,
+    project_id: &str,
+    after: &str,
+    limit: usize,
+) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
+    let connection = Connection::open(database_path)?;
+    let has_events: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_events {
+        return Ok(Vec::new());
+    }
+
+    let mut statement = connection.prepare(
+        "
+        SELECT occurred_at, event_type, category, subject, source
+        FROM v2_events
+        WHERE datetime(occurred_at) > datetime(?)
+        ORDER BY datetime(occurred_at) ASC, id ASC
+        LIMIT ?
+        ",
+    )?;
+    let rows = statement.query_map(params![after, limit as i64], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+
+    let developer_subject = format!("developer-project:{project_id}");
+    let mut result = Vec::new();
+    for row in rows {
+        let (occurred_at, event_type, category, subject, source) = row?;
+        if event_type == "project_checkpoint_recorded" {
+            continue;
+        }
+
+        let relevance = if subject == developer_subject || subject == project_id {
+            "project"
+        } else if source == "statememory-v2-developer" {
+            "developer-context"
+        } else if source == "statememory-v2-core" {
+            "system-context"
+        } else {
+            continue;
+        };
+
+        result.push(DiagnosticCandidate {
+            occurred_at,
+            source_stream: "v2".to_owned(),
+            event_type,
+            category,
+            subject,
+            source,
+            relevance: relevance.to_owned(),
+            relation: "observed-after-known-good".to_owned(),
+        });
+    }
+    Ok(result)
+}
+
+fn v1_relevance<'a>(
+    project_id: &str,
+    category: &str,
+    subject: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> Option<&'a str> {
+    if category == "project" && subject == project_id {
+        return Some("project");
+    }
+
+    if category == "software" {
+        if state_mentions_project(before, project_id) || state_mentions_project(after, project_id) {
+            return Some("project-runtime");
+        }
+        return Some("system-software");
+    }
+
+    None
+}
+
+fn state_mentions_project(state: Option<&Value>, project_id: &str) -> bool {
+    state
+        .and_then(|value| value.get("project"))
+        .and_then(Value::as_str)
+        == Some(project_id)
+}
+
+fn sanitize_v1_subject(
+    category: &str,
+    subject: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> String {
+    if category != "software" {
+        return subject.to_owned();
+    }
+
+    let state = after.or(before);
+    let name = state
+        .and_then(|value| value.get("name"))
+        .and_then(Value::as_str)
+        .or_else(|| state.and_then(|value| value.get("kind")).and_then(Value::as_str));
+    let manager = state
+        .and_then(|value| value.get("manager"))
+        .and_then(Value::as_str);
+
+    match (name, manager) {
+        (Some(name), Some(manager)) => format!("{name} [{manager}]"),
+        (Some(name), None) => name.to_owned(),
+        _ => format!("software:{}", short_hash(subject)),
+    }
+}
+
+fn coverage_limitations(database_path: &Path) -> Result<Vec<Value>, CorrelationError> {
+    let mut limitations = Vec::new();
+    for record in list_collector_coverage(database_path)? {
+        if record.coverage_status == CoverageStatus::Healthy {
+            continue;
+        }
+        limitations.push(json!({
+            "stream": "v1",
+            "collector_id": record.collector_id,
+            "coverage_status": record.coverage_status.as_str(),
+            "reason_code": record.reason_code,
+        }));
+    }
+
+    if database_path.exists() {
+        for record in list_v2_coverage(database_path)? {
+            if record.coverage_status == "healthy" {
+                continue;
+            }
+            limitations.push(json!({
+                "stream": "v2",
+                "collector_id": record.collector_id,
+                "coverage_status": record.coverage_status,
+                "reason_code": record.reason_code,
+            }));
+        }
+    }
+
+    Ok(limitations)
+}
+
+fn candidate_to_json(candidate: &DiagnosticCandidate) -> Value {
+    json!({
+        "occurred_at": candidate.occurred_at,
+        "source_stream": candidate.source_stream,
+        "event_type": candidate.event_type,
+        "category": candidate.category,
+        "subject": candidate.subject,
+        "source": candidate.source,
+        "relevance": candidate.relevance,
+        "relation": candidate.relation,
+    })
+}
+
+fn compare_candidates(left: &DiagnosticCandidate, right: &DiagnosticCandidate) -> Ordering {
+    let left_time = parse_time(&left.occurred_at);
+    let right_time = parse_time(&right.occurred_at);
+    left_time
+        .cmp(&right_time)
+        .then_with(|| left.source_stream.cmp(&right.source_stream))
+        .then_with(|| left.event_type.cmp(&right.event_type))
+        .then_with(|| left.subject.cmp(&right.subject))
+}
+
+fn parse_time(value: &str) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(value).ok()
+}
+
+fn parse_optional_json(value: Option<String>) -> Result<Option<Value>, CorrelationError> {
+    value
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|_| CorrelationError::Invalid("invalid JSON in stored V1 event"))
+}
+
+fn short_hash(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkpoints::{
+        record_project_checkpoint, CheckpointSuccessSource, ProjectCheckpointRequest,
+    };
+    use crate::storage::{initialize_database, put_observed_state, record_event, NewEvent};
+    use crate::v2_storage::{initialize_v2_extension, record_v2_event, NewV2Event};
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    fn seed_known_good(database: &Path) {
+        initialize_database(database).unwrap();
+        put_observed_state(
+            database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "head": "0123456789abcdef0123456789abcdef01234567",
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+        put_observed_state(
+            database,
+            "runtime",
+            "python [/tmp/private/venv/bin/python] @ /tmp/private/venv",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "python",
+                "manager": "venv",
+                "project": "demo",
+                "active_on_path": true,
+                "real_path": "/tmp/private/venv/bin/python"
+            }),
+        )
+        .unwrap();
+        record_project_checkpoint(
+            database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn diagnostic_timeline_orders_v1_and_v2_candidates_after_checkpoint() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_known_good(&database);
+
+        record_event(
+            &database,
+            NewEvent {
+                occurred_at: "2026-09-20T20:06:00Z",
+                recorded_at: "2026-09-20T20:06:00Z",
+                event_type: "runtime_changed",
+                category: "software",
+                subject: "python [/tmp/private/venv/bin/python] @ /tmp/private/venv",
+                source: "statememory-scan",
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&json!({
+                    "name": "python",
+                    "manager": "venv",
+                    "project": "demo",
+                    "real_path": "/tmp/private/venv/bin/python"
+                })),
+                details: None,
+                event_key: None,
+            },
+        )
+        .unwrap();
+
+        initialize_v2_extension(&database).unwrap();
+        let developer_state = json!({
+            "project_id": "demo",
+            "descriptors": []
+        });
+        record_v2_event(
+            &database,
+            NewV2Event {
+                occurred_at: "2026-09-20T20:07:00Z",
+                recorded_at: "2026-09-20T20:07:00Z",
+                event_type: "developer_state_changed",
+                category: "project",
+                subject: "developer-project:demo",
+                source: "statememory-v2-developer",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&developer_state),
+                details: None,
+            },
+        )
+        .unwrap();
+
+        let report = diagnose_project_since_known_good(&database, "demo", 20)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.candidates.len(), 2);
+        assert_eq!(report.candidates[0].occurred_at, "2026-09-20T20:06:00Z");
+        assert_eq!(report.candidates[1].occurred_at, "2026-09-20T20:07:00Z");
+        let serialized = diagnostic_report_to_json(&report).to_string();
+        assert!(!serialized.contains("/tmp/private"));
+        assert!(serialized.contains("python [venv]"));
+        assert!(serialized.contains("\"causation\":\"not-inferred\""));
+    }
+
+    #[test]
+    fn diagnostic_timeline_excludes_checkpoint_bookkeeping_event() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_known_good(&database);
+
+        let report = diagnose_project_since_known_good(&database, "demo", 20)
+            .unwrap()
+            .unwrap();
+        assert!(report.candidates.is_empty());
+        assert!(!report.changed);
+    }
+
+    #[test]
+    fn diagnostic_timeline_is_bounded_and_reports_truncation() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_known_good(&database);
+
+        for index in 0..5 {
+            let state = json!({"name": format!("pkg-{index}")});
+            record_event(
+                &database,
+                NewEvent {
+                    occurred_at: &format!("2026-09-20T20:0{}:00Z", 6 + index),
+                    recorded_at: &format!("2026-09-20T20:0{}:00Z", 6 + index),
+                    event_type: "software_updated",
+                    category: "software",
+                    subject: &format!("pkg-{index}"),
+                    source: "apt",
+                    observation_type: "observed",
+                    confidence: "direct",
+                    before_state: None,
+                    after_state: Some(&state),
+                    details: None,
+                    event_key: None,
+                },
+            )
+            .unwrap();
+        }
+
+        let report = diagnose_project_since_known_good(&database, "demo", 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.candidates.len(), 2);
+        assert!(report.truncated);
+    }
+}
