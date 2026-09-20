@@ -260,6 +260,26 @@ These checks apply to work added after the locally verified Developer checkpoint
 - [x] historical diagnostics remain Clippy-clean with `-D warnings`
 - [x] V1/Core/Developer regression gates remain green
 
+## Grouped diagnostics verification debt
+
+These checks apply to work added after the locally verified historical-diagnostics checkpoint `acba868`.
+
+- [ ] grouped diagnostic evidence is derived deterministically from checkpoint diff + candidate timeline
+- [ ] project/Git changes map to `project-state`
+- [ ] Developer descriptor/environment changes map to `build-dependency-inputs`
+- [ ] runtime additions/removals/state changes map to `runtime-toolchain`
+- [ ] system software and Core system evidence remain context groups rather than causal claims
+- [ ] grouped evidence includes durable V1/V2 event references
+- [ ] grouped event references preserve candidate-timeline order
+- [ ] evidence-basis and signal lists are deterministic and deduplicated
+- [ ] group output contains no score, probability, likelihood, severity, ranking, or preferred suspect
+- [ ] every group reports `interpretation: candidate-change-group`
+- [ ] every group reports `causation: not-inferred`
+- [ ] mixed V1/V2 integration verification exposes the expected grouped evidence
+- [ ] grouped diagnostics remain privacy-safe and do not expose project-root paths or descriptor contents
+- [ ] Rust tests and Clippy remain green
+- [ ] V1/Core/Developer/historical regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
