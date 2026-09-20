@@ -11,6 +11,9 @@ use crate::config::{
     load_observer_config, ConfigError,
 };
 use crate::core_scan::{run_core_scan, CoreScanError};
+use crate::correlation::{
+    diagnose_project_since_known_good, diagnostic_report_to_json, CorrelationError,
+};
 use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
 use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
@@ -37,6 +40,7 @@ pub enum CliError {
     CoreScan(CoreScanError),
     DeveloperScan(DeveloperScanError),
     Checkpoint(CheckpointError),
+    Correlation(CorrelationError),
     Import(ImportError),
     Resident(ResidentServiceError),
     Systemd(SystemdError),
@@ -53,6 +57,7 @@ impl fmt::Display for CliError {
             Self::CoreScan(error) => write!(formatter, "{error}"),
             Self::DeveloperScan(error) => write!(formatter, "{error}"),
             Self::Checkpoint(error) => write!(formatter, "{error}"),
+            Self::Correlation(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
             Self::Systemd(error) => write!(formatter, "{error}"),
@@ -96,6 +101,12 @@ impl From<DeveloperScanError> for CliError {
 impl From<CheckpointError> for CliError {
     fn from(value: CheckpointError) -> Self {
         Self::Checkpoint(value)
+    }
+}
+
+impl From<CorrelationError> for CliError {
+    fn from(value: CorrelationError) -> Self {
+        Self::Correlation(value)
     }
 }
 
@@ -144,6 +155,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "developer-preview" => execute_developer_preview(&args[1..]),
         "developer-scan" => execute_developer_scan(&args[1..]),
         "project-checkpoint" => execute_project_checkpoint(&args[1..]),
+        "project-diagnose" => execute_project_diagnose(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
@@ -207,6 +219,35 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "v1_revision_after": result.v1_revision_after,
             "v2_revision": result.v2_revision,
             "snapshot_path": result.snapshot_path.to_string_lossy(),
+        }),
+    })
+}
+
+fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database", "--project", "--limit"], &[], &[])?;
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-diagnose requires --project".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let limit = match options.one("--limit") {
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| CliError::Usage("--limit must be a positive integer".to_owned()))?,
+        None => 128,
+    };
+    if limit == 0 {
+        return Err(CliError::Usage(
+            "--limit must be greater than zero".to_owned(),
+        ));
+    }
+
+    let report = diagnose_project_since_known_good(&database, project_id, limit)?;
+    Ok(CommandOutput {
+        value: json!({
+            "project": project_id,
+            "diagnostic": report.as_ref().map(diagnostic_report_to_json),
         }),
     })
 }
@@ -794,7 +835,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-diagnose --project NAME [--database PATH] [--limit N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -1022,6 +1063,86 @@ mod tests {
         assert_eq!(output.value["diff"]["changed"], true);
         assert_eq!(output.value["diff"]["git_head_changed"], true);
         assert_eq!(output.value["diff"]["causation"], "not-inferred");
+    }
+
+    #[test]
+    fn project_diagnose_requires_known_good_checkpoint() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let output = execute(&[
+            "project-diagnose".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+        ])
+        .unwrap();
+
+        assert!(output.value["diagnostic"].is_null());
+    }
+
+    #[test]
+    fn project_diagnose_reports_candidate_changes_without_causal_claim() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--success-source".to_owned(),
+            "tests-passed".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "fedcba9876543210fedcba9876543210fedcba98",
+                    "last_commit_at": "2026-09-20T20:06:00Z",
+                    "remote": null,
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "project-diagnose".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--limit".to_owned(),
+            "16".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            output.value["diagnostic"]["changed_since_known_good"],
+            true
+        );
+        assert_eq!(output.value["diagnostic"]["causation"], "not-inferred");
+        assert_eq!(
+            output.value["diagnostic"]["diff"]["git_head_changed"],
+            true
+        );
     }
 
     #[test]
