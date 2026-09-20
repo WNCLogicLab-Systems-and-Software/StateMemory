@@ -12,7 +12,8 @@ use crate::config::{
 };
 use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::correlation::{
-    diagnose_project_since_known_good, diagnostic_report_to_json, CorrelationError,
+    diagnose_project_since_known_good_with_window, diagnostic_report_to_json, CorrelationError,
+    MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
 use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
 use crate::history::{summarize_history, summary_to_json};
@@ -299,7 +300,17 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--project", "--limit"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &[
+            "--database",
+            "--project",
+            "--limit",
+            "--pre-failure-window-minutes",
+        ],
+        &[],
+        &[],
+    )?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-diagnose requires --project".to_owned()))?;
@@ -318,7 +329,29 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         ));
     }
 
-    let report = diagnose_project_since_known_good(&database, project_id, limit)?;
+    let pre_failure_window_minutes = match options.one("--pre-failure-window-minutes") {
+        Some(value) => {
+            let minutes = value.parse::<u64>().map_err(|_| {
+                CliError::Usage(
+                    "--pre-failure-window-minutes must be a positive integer".to_owned(),
+                )
+            })?;
+            if minutes == 0 || minutes > MAX_PRE_FAILURE_WINDOW_MINUTES {
+                return Err(CliError::Usage(format!(
+                    "--pre-failure-window-minutes must be between 1 and {MAX_PRE_FAILURE_WINDOW_MINUTES}"
+                )));
+            }
+            Some(minutes)
+        }
+        None => None,
+    };
+
+    let report = diagnose_project_since_known_good_with_window(
+        &database,
+        project_id,
+        limit,
+        pre_failure_window_minutes,
+    )?;
     Ok(CommandOutput {
         value: json!({
             "project": project_id,
@@ -910,7 +943,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-diagnose --project NAME [--database PATH] [--limit N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-diagnose --project NAME [--database PATH] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -1263,6 +1296,26 @@ mod tests {
         assert_eq!(output.value["diagnostic"]["changed_since_known_good"], true);
         assert_eq!(output.value["diagnostic"]["causation"], "not-inferred");
         assert_eq!(output.value["diagnostic"]["diff"]["git_head_changed"], true);
+    }
+
+    #[test]
+    fn project_diagnose_rejects_invalid_pre_failure_window() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        for value in ["0", "10081", "not-a-number"] {
+            let result = execute(&[
+                "project-diagnose".to_owned(),
+                "--database".to_owned(),
+                database.to_string_lossy().into_owned(),
+                "--project".to_owned(),
+                "demo".to_owned(),
+                "--pre-failure-window-minutes".to_owned(),
+                value.to_owned(),
+            ]);
+            assert!(result.is_err(), "{value}");
+        }
     }
 
     #[test]
