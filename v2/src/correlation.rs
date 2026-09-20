@@ -1,6 +1,6 @@
 use crate::checkpoints::{
-    compare_project_to_latest_checkpoint, latest_project_checkpoint, CheckpointError,
-    ProjectCheckpointDiff,
+    compare_project_to_checkpoint, first_project_checkpoint_after, get_project_checkpoint,
+    latest_project_checkpoint, CheckpointError, ProjectCheckpoint, ProjectCheckpointDiff,
 };
 use crate::coverage::CoverageStatus;
 use crate::storage::{list_collector_coverage, StorageError};
@@ -68,6 +68,22 @@ pub struct PreFailureEvidenceWindow {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRecoveryBoundary {
+    pub checkpoint_id: String,
+    pub observed_at: String,
+    pub success_source: String,
+    pub relation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryEvidenceInterval {
+    pub start_at: String,
+    pub end_at: String,
+    pub candidate_event_refs: Vec<DiagnosticEventRef>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectDiagnosticReport {
     pub project_id: String,
@@ -81,6 +97,8 @@ pub struct ProjectDiagnosticReport {
     pub first_failure_or_degradation: Option<ProjectFailureBoundary>,
     pub candidate_event_refs_before_failure: Vec<DiagnosticEventRef>,
     pub pre_failure_evidence_window: Option<PreFailureEvidenceWindow>,
+    pub first_known_good_after_failure: Option<ProjectRecoveryBoundary>,
+    pub recovery_evidence_interval: Option<RecoveryEvidenceInterval>,
     pub truncated: bool,
     pub coverage_limitations: Vec<Value>,
 }
@@ -138,6 +156,49 @@ pub fn diagnose_project_since_known_good_with_window(
     limit: usize,
     pre_failure_window_minutes: Option<u64>,
 ) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    validate_pre_failure_window(pre_failure_window_minutes)?;
+    let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
+        return Ok(None);
+    };
+    diagnose_project_from_checkpoint(
+        database_path,
+        project_id,
+        checkpoint,
+        limit,
+        pre_failure_window_minutes,
+    )
+    .map(Some)
+}
+
+pub fn diagnose_project_since_checkpoint_with_window(
+    database_path: &Path,
+    project_id: &str,
+    checkpoint_id: &str,
+    limit: usize,
+    pre_failure_window_minutes: Option<u64>,
+) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    validate_pre_failure_window(pre_failure_window_minutes)?;
+    let Some(checkpoint) = get_project_checkpoint(database_path, checkpoint_id)? else {
+        return Err(CorrelationError::Invalid("project checkpoint not found"));
+    };
+    if checkpoint.project_id != project_id {
+        return Err(CorrelationError::Invalid(
+            "project checkpoint does not belong to requested project",
+        ));
+    }
+    diagnose_project_from_checkpoint(
+        database_path,
+        project_id,
+        checkpoint,
+        limit,
+        pre_failure_window_minutes,
+    )
+    .map(Some)
+}
+
+fn validate_pre_failure_window(
+    pre_failure_window_minutes: Option<u64>,
+) -> Result<(), CorrelationError> {
     if pre_failure_window_minutes
         .is_some_and(|minutes| minutes == 0 || minutes > MAX_PRE_FAILURE_WINDOW_MINUTES)
     {
@@ -145,12 +206,17 @@ pub fn diagnose_project_since_known_good_with_window(
             "pre-failure window must be between 1 and 10080 minutes",
         ));
     }
-    let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
-        return Ok(None);
-    };
-    let diff = compare_project_to_latest_checkpoint(database_path, project_id)?.ok_or(
-        CorrelationError::Invalid("checkpoint disappeared during diagnostic query"),
-    )?;
+    Ok(())
+}
+
+fn diagnose_project_from_checkpoint(
+    database_path: &Path,
+    project_id: &str,
+    checkpoint: ProjectCheckpoint,
+    limit: usize,
+    pre_failure_window_minutes: Option<u64>,
+) -> Result<ProjectDiagnosticReport, CorrelationError> {
+    let diff = compare_project_to_checkpoint(database_path, &checkpoint)?;
     let effective_limit = if limit == 0 {
         DEFAULT_TIMELINE_LIMIT
     } else {
@@ -204,7 +270,34 @@ pub fn diagnose_project_since_known_good_with_window(
         _ => None,
     };
 
-    Ok(Some(ProjectDiagnosticReport {
+    let recovery_checkpoint = match first_failure_or_degradation.as_ref() {
+        Some(failure) => {
+            first_project_checkpoint_after(database_path, project_id, &failure.occurred_at)?
+        }
+        None => None,
+    };
+    let first_known_good_after_failure = recovery_checkpoint.as_ref().map(|recovery| {
+        ProjectRecoveryBoundary {
+            checkpoint_id: recovery.checkpoint_id.clone(),
+            observed_at: recovery.observed_at.clone(),
+            success_source: recovery.success_source.clone(),
+            relation: "first-observed-known-good-after-failure".to_owned(),
+        }
+    });
+    let recovery_evidence_interval = match (
+        first_failure_or_degradation.as_ref(),
+        first_known_good_after_failure.as_ref(),
+    ) {
+        (Some(failure), Some(recovery)) => Some(build_recovery_interval(
+            database_path,
+            project_id,
+            failure,
+            recovery,
+        )?),
+        _ => None,
+    };
+
+    Ok(ProjectDiagnosticReport {
         project_id: project_id.to_owned(),
         checkpoint_id: checkpoint.checkpoint_id,
         checkpoint_observed_at: checkpoint.observed_at,
@@ -216,9 +309,11 @@ pub fn diagnose_project_since_known_good_with_window(
         first_failure_or_degradation,
         candidate_event_refs_before_failure,
         pre_failure_evidence_window,
+        first_known_good_after_failure,
+        recovery_evidence_interval,
         truncated,
         coverage_limitations: coverage_limitations(database_path)?,
-    }))
+    })
 }
 
 pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
@@ -255,6 +350,14 @@ pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
             .pre_failure_evidence_window
             .as_ref()
             .map(pre_failure_window_to_json),
+        "first_known_good_after_failure": report
+            .first_known_good_after_failure
+            .as_ref()
+            .map(recovery_boundary_to_json),
+        "recovery_evidence_interval": report
+            .recovery_evidence_interval
+            .as_ref()
+            .map(recovery_interval_to_json),
         "timeline_truncated": report.truncated,
         "coverage_limitations": report.coverage_limitations,
         "causation": "not-inferred",
