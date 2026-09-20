@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, historical/grouped diagnostics, and failure-boundary diagnostics locally verified; pre-failure windowing now accumulates debt from `43d634b`**
+Status: **V1 parity, Core, Developer foundation, historical/grouped/failure diagnostics, and pre-failure windows locally verified; recovery correlation now accumulates debt from `a9cc1f8`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -77,6 +77,16 @@ SUMMARY PASS=36 FAIL=0 SKIP=0
 ```
 
 This verifies bounded project outcome observations and first-failure boundary correlation while preserving all earlier guarantees. New pre-failure windowing work creates verification debt from this baseline.
+
+## Locally verified pre-failure window baseline
+
+Commit `a9cc1f8` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+This verifies bounded independent pre-failure windows while preserving all earlier guarantees. New recovery-correlation work creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -328,22 +338,22 @@ These checks apply to work added after the locally verified grouped-diagnostics 
 
 These checks apply to work added after the locally verified failure-boundary checkpoint `43d634b`.
 
-- [ ] no pre-failure window is produced unless explicitly requested
-- [ ] requested window is restricted to 1–10,080 minutes
-- [ ] pre-failure interval is inclusive at the start and exclusive at the failure boundary
-- [ ] pre-failure evidence is queried independently of the ordinary diagnostic timeline limit
-- [ ] a truncated full timeline cannot hide a near-failure event from the window
-- [ ] window candidates remain bounded to the most recent 512 relevant events
-- [ ] window reports truncation when more than 512 candidates exist
-- [ ] project outcome/failure events remain excluded from window candidate evidence
-- [ ] window returns durable source-stream + event-ID references only
-- [ ] full candidate timeline and grouped diagnostics remain unchanged by requesting a window
-- [ ] window reports `interpretation: bounded-pre-failure-temporal-window`
-- [ ] window reports `causation: not-inferred`
-- [ ] integration fixture includes the 20:24 V2 Developer event in a 1-minute window before the 20:25 failure
-- [ ] integration fixture excludes the older 20:23 V1 event from that 1-minute window
-- [ ] Rust tests and Clippy remain green
-- [ ] V1/Core/Developer/historical/grouped/failure-boundary regression gates remain green
+- [x] no pre-failure window is produced unless explicitly requested
+- [x] requested window is restricted to 1–10,080 minutes
+- [x] pre-failure interval is inclusive at the start and exclusive at the failure boundary
+- [x] pre-failure evidence is queried independently of the ordinary diagnostic timeline limit
+- [x] a truncated full timeline cannot hide a near-failure event from the window
+- [x] window candidates remain bounded to the most recent 512 relevant events
+- [x] window reports truncation when more than 512 candidates exist
+- [x] project outcome/failure events remain excluded from window candidate evidence
+- [x] window returns durable source-stream + event-ID references only
+- [x] full candidate timeline and grouped diagnostics remain unchanged by requesting a window
+- [x] window reports `interpretation: bounded-pre-failure-temporal-window`
+- [x] window reports `causation: not-inferred`
+- [x] integration fixture includes the 20:24 V2 Developer event in a 1-minute window before the 20:25 failure
+- [x] integration fixture excludes the older 20:23 V1 event from that 1-minute window
+- [x] Rust tests and Clippy remain green
+- [x] V1/Core/Developer/historical/grouped/failure-boundary regression gates remain green
 
 ## One-command local verification
 
