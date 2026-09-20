@@ -22,6 +22,7 @@ pub mod linux_inotify;
 pub mod live_server;
 pub mod observation;
 pub mod protocol;
+pub mod project_outcome;
 pub mod resident_observer;
 pub mod resident_service;
 pub mod runtime_identity;
