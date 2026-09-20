@@ -461,6 +461,6 @@ mod tests {
         let rejected = make_ack("bear-1", "rejected", Some("invalid_origin")).unwrap();
         assert!(persisted.get("reason_code").is_none());
         assert_eq!(rejected["reason_code"], "invalid_origin");
-        assert!(canonical_json_bytes(&rejected).len() + 1 <= MAX_ACK_BYTES);
+        assert!(canonical_json_bytes(&rejected).len() < MAX_ACK_BYTES);
     }
 }
