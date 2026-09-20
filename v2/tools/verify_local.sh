@@ -83,7 +83,13 @@ record "Rust toolchain available" PASS
 run_step "cargo fmt check" cargo fmt --manifest-path "$V2/Cargo.toml" -- --check || true
 run_step "cargo check locked" cargo check --manifest-path "$V2/Cargo.toml" --locked || true
 run_step "cargo test locked" cargo test --manifest-path "$V2/Cargo.toml" --locked || true
-run_step "cargo build locked" cargo build --manifest-path "$V2/Cargo.toml" --locked || true
+
+BIN="$V2/target/debug/statememoryd"
+rm -f "$BIN"
+BUILD_OK=0
+if run_step "cargo build locked" cargo build --manifest-path "$V2/Cargo.toml" --locked; then
+  BUILD_OK=1
+fi
 
 if cargo clippy --version >/dev/null 2>&1; then
   run_step "cargo clippy" cargo clippy --manifest-path "$V2/Cargo.toml" --locked --all-targets -- -D warnings || true
@@ -91,8 +97,7 @@ else
   skip_step "cargo clippy" "clippy component is not installed"
 fi
 
-BIN="$V2/target/debug/statememoryd"
-if [[ -x "$BIN" ]]; then
+if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
   run_step "daemon identity smoke" "$BIN" || true
   run_step "CLI help smoke" "$BIN" help || true
   run_step "Core PC preview smoke" "$BIN" core-preview || true
@@ -149,7 +154,7 @@ version = "0.1.0"
 edition = "2021"
 EOF
 
-if [[ -x "$BIN" ]]; then
+if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
   run_step "scan dry-run smoke" \
     "$BIN" scan \
     --database "$TMP/dry/state/statememory.db" \
