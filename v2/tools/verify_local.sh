@@ -111,11 +111,34 @@ edition = "2021"
 EOF
 
 if [[ -x "$BIN" ]]; then
-  run_step "one-shot scan smoke"     "$BIN" scan     --database "$TMP/scan/state/statememory.db"     --projects-root "$TMP/Projects"     --generated-root "$TMP/scan/Generated"     --observed-at "2026-09-20T18:00:00Z" || true
+  run_step "scan dry-run smoke" \
+    "$BIN" scan \
+    --database "$TMP/dry/state/statememory.db" \
+    --projects-root "$TMP/Projects" \
+    --generated-root "$TMP/dry/Generated" \
+    --observed-at "2026-09-20T17:59:00Z" \
+    --dry-run || true
+
+  if [[ -e "$TMP/dry/state/statememory.db" ]]; then
+    record "scan dry-run leaves database absent" FAIL
+    log "dry-run unexpectedly created $TMP/dry/state/statememory.db"
+  else
+    record "scan dry-run leaves database absent" PASS
+  fi
+
+  run_step "one-shot scan smoke" \
+    "$BIN" scan \
+    --database "$TMP/scan/state/statememory.db" \
+    --projects-root "$TMP/Projects" \
+    --generated-root "$TMP/scan/Generated" \
+    --observed-at "2026-09-20T18:00:00Z" || true
 
   SNAP="$TMP/scan/state/export/current-v1.json"
   if [[ -f "$SNAP" ]]; then
-    run_step "snapshot V1 protocol validation"       env PYTHONPATH="$ROOT/src" python3 -c       'import json,sys; from statememory.protocol import validate_snapshot; p=json.load(open(sys.argv[1], encoding="utf-8")); validate_snapshot(p); print("revision", p["revision"])'       "$SNAP" || true
+    run_step "snapshot V1 protocol validation" \
+      env PYTHONPATH="$ROOT/src" python3 -c \
+      'import json,sys; from statememory.protocol import validate_snapshot; p=json.load(open(sys.argv[1], encoding="utf-8")); validate_snapshot(p); print("revision", p["revision"])' \
+      "$SNAP" || true
   else
     skip_step "snapshot V1 protocol validation" "scan did not produce current-v1.json"
   fi
@@ -127,20 +150,53 @@ Install: alpha:amd64 (1.2.3)
 End-Date: 2026-09-20  12:00:01
 EOF
 
-  run_step "APT reconstruction dry-run"     "$BIN" reconstruct-apt     --database "$TMP/apt/statememory.db"     --apt-log "$TMP/history.log"     --utc-offset "-04:00"     --dry-run || true
+  run_step "APT reconstruction dry-run" \
+    "$BIN" reconstruct-apt \
+    --database "$TMP/apt/statememory.db" \
+    --apt-log "$TMP/history.log" \
+    --utc-offset "-04:00" \
+    --dry-run || true
 
-  run_step "APT reconstruction first import"     "$BIN" reconstruct-apt     --database "$TMP/apt/statememory.db"     --apt-log "$TMP/history.log"     --utc-offset "-04:00"     --recorded-at "2026-09-20T18:01:00Z" || true
+  run_step "APT reconstruction first import" \
+    "$BIN" reconstruct-apt \
+    --database "$TMP/apt/statememory.db" \
+    --apt-log "$TMP/history.log" \
+    --utc-offset "-04:00" \
+    --recorded-at "2026-09-20T18:01:00Z" || true
 
-  run_step "APT reconstruction idempotent reimport"     "$BIN" reconstruct-apt     --database "$TMP/apt/statememory.db"     --apt-log "$TMP/history.log"     --utc-offset "-04:00"     --recorded-at "2026-09-20T18:02:00Z" || true
+  run_step "APT reconstruction idempotent reimport" \
+    "$BIN" reconstruct-apt \
+    --database "$TMP/apt/statememory.db" \
+    --apt-log "$TMP/history.log" \
+    --utc-offset "-04:00" \
+    --recorded-at "2026-09-20T18:02:00Z" || true
 
-  run_step "V1 V2 shadow snapshot parity"     python3 "$V2/tools/shadow_compare.py"     --v2-binary "$BIN"     --projects-root "$ROOT"     --workspace "$TMP/shadow" || true
+  run_step "history summary smoke" \
+    "$BIN" history \
+    --database "$TMP/apt/statememory.db" \
+    --summary || true
 
-  run_step "systemd install dry-run"     "$BIN" systemd-install     --executable "$BIN"     --unit-dir "$TMP/systemd/user"     --interval-minutes 15     --dry-run || true
+  run_step "V1 V2 shadow snapshot parity" \
+    python3 "$V2/tools/shadow_compare.py" \
+    --v2-binary "$BIN" \
+    --projects-root "$ROOT" \
+    --workspace "$TMP/shadow" || true
+
+  run_step "systemd install dry-run" \
+    "$BIN" systemd-install \
+    --executable "$BIN" \
+    --unit-dir "$TMP/systemd/user" \
+    --interval-minutes 15 \
+    --dry-run || true
 else
+  skip_step "scan dry-run smoke" "debug binary was not built"
+  skip_step "scan dry-run leaves database absent" "debug binary was not built"
   skip_step "one-shot scan smoke" "debug binary was not built"
+  skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "APT reconstruction dry-run" "debug binary was not built"
   skip_step "APT reconstruction first import" "debug binary was not built"
   skip_step "APT reconstruction idempotent reimport" "debug binary was not built"
+  skip_step "history summary smoke" "debug binary was not built"
   skip_step "V1 V2 shadow snapshot parity" "debug binary was not built"
   skip_step "systemd install dry-run" "debug binary was not built"
 fi
