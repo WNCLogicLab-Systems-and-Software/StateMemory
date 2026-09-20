@@ -239,6 +239,75 @@ EOF
     --database "$TMP/core/state/statememory.db" \
     --observed-at "2026-09-20T20:11:00Z" || true
 
+  run_step "Core scan preserves populated V1 compatibility state" \
+    python3 - "$BIN" "$TMP/Projects" "$TMP/core-compat/state/statememory.db" "$TMP/core-compat/Generated" <<'PY'
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+projects = Path(sys.argv[2])
+database = Path(sys.argv[3])
+generated = Path(sys.argv[4])
+
+subprocess.run(
+    [
+        str(binary),
+        "scan",
+        "--database",
+        str(database),
+        "--projects-root",
+        str(projects),
+        "--generated-root",
+        str(generated),
+        "--observed-at",
+        "2026-09-20T20:11:30Z",
+    ],
+    check=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+v1_snapshot = database.parent / "export" / "current-v1.json"
+before_bytes = v1_snapshot.read_bytes()
+before_hash = hashlib.sha256(before_bytes).hexdigest()
+connection = sqlite3.connect(database)
+before_revision = connection.execute("select coalesce(max(id), 0) from events").fetchone()[0]
+connection.close()
+assert before_revision > 0
+
+subprocess.run(
+    [
+        str(binary),
+        "core-scan",
+        "--database",
+        str(database),
+        "--observed-at",
+        "2026-09-20T20:12:00Z",
+    ],
+    check=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+after_hash = hashlib.sha256(v1_snapshot.read_bytes()).hexdigest()
+connection = sqlite3.connect(database)
+after_revision = connection.execute("select coalesce(max(id), 0) from events").fetchone()[0]
+v2_revision = connection.execute("select coalesce(max(id), 0) from v2_events").fetchone()[0]
+connection.close()
+
+assert after_hash == before_hash, (before_hash, after_hash)
+assert after_revision == before_revision, (before_revision, after_revision)
+assert v2_revision > 0
+assert (database.parent / "export" / "current-v2.json").exists()
+print("v1 revision", before_revision, "unchanged; v2 revision", v2_revision)
+PY
+
   run_step "Core V2 namespace isolation" \
     python3 - "$TMP/core/state/statememory.db" <<'PY'
 import sqlite3
@@ -349,6 +418,7 @@ else
   skip_step "Core scan dry-run isolation" "debug binary was not built"
   skip_step "Core scan dry-run leaves database absent" "debug binary was not built"
   skip_step "Core scan isolated V2 persistence" "debug binary was not built"
+  skip_step "Core scan preserves populated V1 compatibility state" "debug binary was not built"
   skip_step "Core V2 namespace isolation" "debug binary was not built"
   skip_step "Core current-v2 protocol and privacy surface" "debug binary was not built"
   skip_step "V2 history summary smoke" "debug binary was not built"
