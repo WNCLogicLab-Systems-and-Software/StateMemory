@@ -10,6 +10,7 @@ pub mod cli;
 pub mod collectors;
 pub mod config;
 pub mod coverage;
+pub mod history;
 pub mod importer;
 pub mod ipc;
 pub mod lifecycle;
