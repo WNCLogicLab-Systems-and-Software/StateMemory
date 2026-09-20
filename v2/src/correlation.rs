@@ -1589,6 +1589,107 @@ mod tests {
     }
 
     #[test]
+    fn historical_anchor_exposes_recovery_while_latest_baseline_moves_forward() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_known_good(&database);
+
+        let original = latest_project_checkpoint(&database, "demo")
+            .unwrap()
+            .unwrap();
+
+        record_project_outcome(
+            &database,
+            ProjectOutcomeRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:07:00Z",
+                kind: ProjectOutcomeKind::Tests,
+                status: ProjectOutcomeStatus::Failed,
+                source_label: "cargo-test",
+            },
+        )
+        .unwrap();
+
+        record_event(
+            &database,
+            NewEvent {
+                occurred_at: "2026-09-20T20:08:00Z",
+                recorded_at: "2026-09-20T20:08:00Z",
+                event_type: "software_updated",
+                category: "software",
+                subject: "rustc",
+                source: "test",
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&json!({
+                    "name": "rustc",
+                    "project": "demo"
+                })),
+                details: None,
+                event_key: None,
+            },
+        )
+        .unwrap();
+        let recovery_candidate_id = crate::storage::current_revision(&database).unwrap();
+
+        let recovery = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:09:00Z",
+                success_source: CheckpointSuccessSource::BuildAndTestsPassed,
+            },
+        )
+        .unwrap();
+
+        let incident = diagnose_project_since_checkpoint_with_window(
+            &database,
+            "demo",
+            &original.checkpoint_id,
+            20,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+        let failure = incident.first_failure_or_degradation.as_ref().unwrap();
+        assert_eq!(failure.occurred_at, "2026-09-20T20:07:00Z");
+
+        let recovery_boundary = incident.first_known_good_after_failure.as_ref().unwrap();
+        assert_eq!(recovery_boundary.checkpoint_id, recovery.checkpoint_id);
+        assert_eq!(recovery_boundary.observed_at, "2026-09-20T20:09:00Z");
+        assert_eq!(
+            recovery_boundary.relation,
+            "first-observed-known-good-after-failure"
+        );
+
+        let interval = incident.recovery_evidence_interval.as_ref().unwrap();
+        assert_eq!(interval.start_at, "2026-09-20T20:07:00Z");
+        assert_eq!(interval.end_at, "2026-09-20T20:09:00Z");
+        assert_eq!(
+            interval.candidate_event_refs,
+            vec![DiagnosticEventRef {
+                source_stream: "v1".to_owned(),
+                event_id: recovery_candidate_id,
+            }]
+        );
+
+        let latest = diagnose_project_since_known_good(&database, "demo", 20)
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.checkpoint_id, recovery.checkpoint_id);
+        assert!(latest.first_failure_or_degradation.is_none());
+        assert!(latest.first_known_good_after_failure.is_none());
+        assert!(latest.recovery_evidence_interval.is_none());
+
+        let serialized = diagnostic_report_to_json(&incident).to_string();
+        assert!(serialized.contains("observed-known-good-recovery-boundary"));
+        assert!(serialized.contains("bounded-failure-to-recovery-interval"));
+        assert!(serialized.contains("\"causation\":\"not-inferred\""));
+    }
+
+    #[test]
     fn pre_failure_window_is_independent_of_full_timeline_limit() {
         let root = tempdir().unwrap();
         let database = root.path().join("statememory.db");
