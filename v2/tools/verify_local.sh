@@ -184,6 +184,45 @@ EOF
     --projects-root "$ROOT" \
     --workspace "$TMP/shadow" || true
 
+  run_step "Core scan dry-run isolation" \
+    "$BIN" core-scan \
+    --database "$TMP/core-dry/state/statememory.db" \
+    --observed-at "2026-09-20T20:10:00Z" \
+    --dry-run || true
+
+  if [[ -e "$TMP/core-dry/state/statememory.db" ]]; then
+    record "Core scan dry-run leaves database absent" FAIL
+    log "core dry-run unexpectedly created $TMP/core-dry/state/statememory.db"
+  else
+    record "Core scan dry-run leaves database absent" PASS
+  fi
+
+  run_step "Core scan isolated V2 persistence" \
+    "$BIN" core-scan \
+    --database "$TMP/core/state/statememory.db" \
+    --observed-at "2026-09-20T20:11:00Z" || true
+
+  run_step "Core V2 namespace isolation" \
+    python3 - "$TMP/core/state/statememory.db" <<'PY'
+import sqlite3
+import sys
+from pathlib import Path
+
+database = Path(sys.argv[1])
+connection = sqlite3.connect(database)
+v1_schema = connection.execute("select version from schema_version").fetchone()[0]
+v2_schema = connection.execute("select version from v2_schema_version").fetchone()[0]
+v1_revision = connection.execute("select coalesce(max(id), 0) from events").fetchone()[0]
+v2_revision = connection.execute("select coalesce(max(id), 0) from v2_events").fetchone()[0]
+assert v1_schema == 3, v1_schema
+assert v2_schema == 1, v2_schema
+assert v1_revision == 0, v1_revision
+assert v2_revision > 0, v2_revision
+assert not database.parent.joinpath("export/current-v1.json").exists()
+assert database.parent.joinpath("export/current-v2.json").exists()
+print("v1_schema", v1_schema, "v2_schema", v2_schema, "v1_revision", v1_revision, "v2_revision", v2_revision)
+PY
+
   run_step "systemd install dry-run" \
     "$BIN" systemd-install \
     --executable "$BIN" \
@@ -200,6 +239,10 @@ else
   skip_step "APT reconstruction idempotent reimport" "debug binary was not built"
   skip_step "history summary smoke" "debug binary was not built"
   skip_step "V1 V2 shadow snapshot parity" "debug binary was not built"
+  skip_step "Core scan dry-run isolation" "debug binary was not built"
+  skip_step "Core scan dry-run leaves database absent" "debug binary was not built"
+  skip_step "Core scan isolated V2 persistence" "debug binary was not built"
+  skip_step "Core V2 namespace isolation" "debug binary was not built"
   skip_step "systemd install dry-run" "debug binary was not built"
 fi
 
