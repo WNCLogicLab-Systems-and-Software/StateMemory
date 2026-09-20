@@ -130,8 +130,7 @@ impl LinuxInotify {
         while offset + HEADER_BYTES <= length {
             let wd = i32::from_ne_bytes(buffer[offset..offset + 4].try_into().unwrap());
             let mask = u32::from_ne_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
-            let cookie =
-                u32::from_ne_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
+            let cookie = u32::from_ne_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
             let name_length =
                 u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
             offset += HEADER_BYTES;
@@ -143,10 +142,7 @@ impl LinuxInotify {
 
             let raw_name = &buffer[offset..end];
             offset = end;
-            let name_bytes = raw_name
-                .split(|byte| *byte == 0)
-                .next()
-                .unwrap_or_default();
+            let name_bytes = raw_name.split(|byte| *byte == 0).next().unwrap_or_default();
             let name = String::from_utf8_lossy(name_bytes).into_owned();
             let root = self
                 .paths
