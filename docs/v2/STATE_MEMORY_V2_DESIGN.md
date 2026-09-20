@@ -393,6 +393,8 @@ Initial implementation:
 - current coverage gaps are surfaced explicitly;
 - temporal adjacency is labeled as candidate context only; causation remains `not-inferred`.
 
+Grouped diagnostic evidence is derived deterministically from those same facts. Grouping exists only to make the evidence understandable to downstream consumers such as TARS/BJARKI; it does not rank suspects or infer probability. Groups retain durable event references, source provenance, bounded signals, and first/last observed timestamps.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
