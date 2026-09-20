@@ -227,6 +227,29 @@ These checks apply to work added after the locally verified Core checkpoint `bb4
 - [x] Phase 4 remains Clippy-clean with `-D warnings`
 - [x] original V1 regression and V1↔V2 parity gates remain green
 
+## Historical diagnostics verification debt
+
+These checks apply to work added after the locally verified Developer checkpoint `95e52d9`.
+
+### Changed since known good
+
+- [ ] `project-diagnose` returns null when no known-good checkpoint exists
+- [ ] unchanged project immediately after a checkpoint reports no candidate changes
+- [ ] V1 and V2 candidate events are merged in timestamp order
+- [ ] candidate events expose durable event IDs and source streams
+- [ ] project-scoped V1 runtime subjects are sanitized so executable/install paths are not emitted
+- [ ] system software events are bounded and labeled as context rather than proof of causation
+- [ ] V2 Developer and Core events are included as bounded context
+- [ ] checkpoint bookkeeping events are excluded from diagnostic candidates
+- [ ] diagnostic timeline respects the configured limit and reports truncation
+- [ ] current degraded/unavailable collector coverage is surfaced as a limitation
+- [ ] diagnostic output reports `causation: not-inferred`
+- [ ] mixed V1 descriptor + V2 Developer changes are both visible after a known-good checkpoint
+- [ ] diagnostic JSON does not publish Dockerfile contents or project-root paths
+- [ ] historical diagnostics tests pass under `cargo test --locked`
+- [ ] historical diagnostics remain Clippy-clean with `-D warnings`
+- [ ] V1/Core/Developer regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
