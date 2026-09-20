@@ -398,7 +398,7 @@ fn bounded_text<'a>(
         || text.len() > max_bytes
         || text
             .chars()
-            .any(|character| character.is_control() && character != '	')
+            .any(|character| character.is_control() && character != '\t')
     {
         return Err(V2ProtocolError::field("invalid_text", field));
     }
