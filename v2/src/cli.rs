@@ -7,7 +7,7 @@ use crate::config::{
 use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
 use crate::resident_service::{run_resident_service, ResidentServiceError};
-use crate::scan::{run_scan, ScanError};
+use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -148,7 +148,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "--observed-at",
         ],
         &[],
-        &[],
+        &["--dry-run"],
     )?;
 
     let config_path = options.one_path("--config");
@@ -167,12 +167,16 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         generated.as_deref(),
     )?;
 
-    let result = run_scan(
-        &config.database_path,
-        &config,
-        &observed_at,
-        None,
-    )?;
+    let result = if options.flag("--dry-run") {
+        preview_scan(&config, None)
+    } else {
+        run_scan(
+            &config.database_path,
+            &config,
+            &observed_at,
+            None,
+        )?
+    };
 
     let coverage = result
         .coverage
@@ -192,7 +196,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         value: json!({
             "changes": result.changes,
             "coverage": coverage,
-            "dry_run": false,
+            "dry_run": result.dry_run,
             "project_descriptors": result.project_descriptors,
             "project_environments": result.project_environments,
             "projects": result.projects,
@@ -508,7 +512,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -555,6 +559,31 @@ End-Date: 2026-08-18  18:33:04\n",
         let output = execute(&args).unwrap();
         assert_eq!(output.value["eligible"], 1);
         assert_eq!(output.value["dry_run"], true);
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn scan_dry_run_does_not_create_database() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(projects.join("demo")).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        let args = vec![
+            "scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--dry-run".to_owned(),
+        ];
+
+        let output = execute(&args).unwrap();
+        assert_eq!(output.value["dry_run"], true);
+        assert_eq!(output.value["projects"], 1);
+        assert_eq!(output.value["changes"], 0);
         assert!(!database.exists());
     }
 
