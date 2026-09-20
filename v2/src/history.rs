@@ -1,5 +1,5 @@
 use crate::storage::StorageError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
