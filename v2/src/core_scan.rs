@@ -61,7 +61,7 @@ pub fn run_core_scan_with_paths(
                 "statememory-v2-core",
                 ignored_fields,
             )?;
-            changes += usize::from(outcome.changed);
+            changes += if outcome.changed { 1 } else { 0 };
         }
 
         if result.complete {
@@ -157,7 +157,7 @@ mod tests {
         fs::write(path, value).unwrap();
     }
 
-    fn seed_minimal_core(root: &Path, paths: &CorePaths) {
+    fn seed_minimal_core(paths: &CorePaths) {
         write(&paths.os_release, "ID=kubuntu\nVERSION_ID=26.04\n");
         write(&paths.kernel_release, "7.0.0-31-generic\n");
         write(
@@ -172,7 +172,6 @@ mod tests {
         fs::create_dir_all(&paths.net_root).unwrap();
         fs::create_dir_all(&paths.power_root).unwrap();
         fs::create_dir_all(&paths.thermal_root).unwrap();
-        let _ = root;
     }
 
     #[test]
@@ -180,7 +179,7 @@ mod tests {
         let root = tempdir().unwrap();
         let database = root.path().join("state/statememory.db");
         let paths = paths(root.path());
-        seed_minimal_core(root.path(), &paths);
+        seed_minimal_core(&paths);
 
         let result = run_core_scan_with_paths(
             &database,
@@ -202,7 +201,7 @@ mod tests {
         let root = tempdir().unwrap();
         let database = root.path().join("state/statememory.db");
         let paths = paths(root.path());
-        seed_minimal_core(root.path(), &paths);
+        seed_minimal_core(&paths);
 
         let device = paths.block_root.join("nvme0n1");
         write(&device.join("removable"), "0\n");
@@ -233,7 +232,7 @@ mod tests {
         let root = tempdir().unwrap();
         let database = root.path().join("state/statememory.db");
         let paths = paths(root.path());
-        seed_minimal_core(root.path(), &paths);
+        seed_minimal_core(&paths);
 
         let zone = paths.thermal_root.join("thermal_zone0");
         write(&zone.join("type"), "x86_pkg_temp\n");
