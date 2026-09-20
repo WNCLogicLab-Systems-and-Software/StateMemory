@@ -1222,14 +1222,19 @@ fn collect_service_failures_from_text(text: &str, collector_id: &str) -> CoreCol
 
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let columns = line.split_whitespace().collect::<Vec<_>>();
-        if columns.len() < 4 {
+        let offset = if matches!(columns.first().copied(), Some("●" | "×")) {
+            1
+        } else {
+            0
+        };
+        if columns.len() < offset + 4 {
             continue;
         }
 
-        let unit = columns[0];
-        let load = columns[1];
-        let active = columns[2];
-        let sub = columns[3];
+        let unit = columns[offset];
+        let load = columns[offset + 1];
+        let active = columns[offset + 2];
+        let sub = columns[offset + 3];
 
         if !safe_systemd_unit_name(unit) {
             continue;
@@ -1847,6 +1852,15 @@ helper.timer loaded failed failed Another description\n",
         assert!(serialized.contains("failed"));
         assert!(!serialized.contains("Secret description"));
         assert!(!serialized.contains("Another description"));
+    }
+
+    #[test]
+    fn service_parser_accepts_optional_systemctl_failure_marker() {
+        let result = collect_user_service_failures_from_text(
+            "● example.service loaded failed failed ignored description\n",
+        );
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(result.evidence[0].state["unit"], "example.service");
     }
 
     #[test]
