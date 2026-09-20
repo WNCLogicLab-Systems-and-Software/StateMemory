@@ -694,22 +694,6 @@ mod tests {
         let database = root.path().join("statememory.db");
         initialize_database(&database).unwrap();
 
-        let event = || NewEvent {
-            occurred_at: "2026-08-19T19:00:00Z",
-            recorded_at: "2026-08-19T19:00:00Z",
-            event_type: "project_state_changed",
-            category: "project",
-            subject: "WorkbenchOS",
-            source: "statememory-scan",
-            observation_type: "observed",
-            confidence: "direct",
-            before_state: None,
-            after_state: Some(&json!({"name": "WorkbenchOS"})),
-            details: None,
-            event_key: None,
-        };
-
-        // Keep owned JSON alive across each call instead of relying on a temporary.
         let after = json!({"name": "WorkbenchOS"});
         let make = || NewEvent {
             occurred_at: "2026-08-19T19:00:00Z",
@@ -730,8 +714,6 @@ mod tests {
         let second = record_event(&database, make()).unwrap();
         assert_eq!(first, second);
         assert_eq!(current_revision(&database).unwrap(), first);
-
-        let _ = event;
     }
 
     #[test]
