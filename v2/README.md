@@ -277,6 +277,36 @@ That run verified the historical diagnostic surface plus deterministic grouped e
 
 Python V1 remains the active service. This checkpoint verifies grouped diagnostics only; it is not service-promotion evidence.
 
+## First observed failure boundary
+
+Failure-boundary diagnostics continue from the verified grouped-diagnostics checkpoint `4e387e6`.
+
+StateMemory now supports the bounded observation command:
+
+```bash
+statememoryd project-outcome \
+  --project NAME \
+  --kind build|tests \
+  --status failed|degraded \
+  --source LABEL \
+  [--database PATH] \
+  [--observed-at RFC3339]
+```
+
+The outcome event intentionally stores only:
+
+- project identity;
+- build/test kind;
+- failed/degraded status;
+- timestamp;
+- a strict 1–64 byte source label using only letters, digits, dot, underscore, and hyphen.
+
+It does **not** accept or persist command lines, stdout/stderr, logs, stack traces, reason text, arbitrary messages, or free-form failure descriptions.
+
+`project-diagnose` now treats the earliest valid post-checkpoint outcome as `first_observed_failure_or_degradation`. The failure boundary is not inserted into candidate-change groups. Instead, the report exposes the candidate event references observed before that boundary.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `4e387e6` with `PASS=36 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
