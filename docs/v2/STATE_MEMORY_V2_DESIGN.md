@@ -366,6 +366,15 @@ Phase 3 publication is guarded twice: V2 storage rejects prohibited secret/uniqu
 
 Add containers, richer build/test/toolchain state and known-good project checkpoints.
 
+Initial implementation rules:
+
+- new Developer evidence lives only in the isolated V2 namespace;
+- V1 project paths may be used locally to locate allowlisted structural descriptors but are not copied into Developer V2 evidence;
+- Dockerfile/Compose/devcontainer/build descriptors are fingerprinted, not ingested;
+- known-good checkpoints require explicit success evidence and store bounded hashes/references;
+- runtime references inside checkpoints are opaque IDs plus safe labels, not executable paths;
+- checkpoint comparison reports deterministic temporal/state differences and explicitly does not infer causation.
+
 ### Phase 5 — Gaming profile
 Add Steam/Proton/Wine/GPU/controller/game state and known-good gaming checkpoints.
 
