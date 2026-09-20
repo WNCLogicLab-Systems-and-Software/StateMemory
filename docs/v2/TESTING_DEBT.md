@@ -133,6 +133,25 @@ Everything listed below must therefore be considered **implemented but awaiting 
 - [x] representative fixture comparison covers project/Git/runtime/environment data
 - [ ] representative real-workstation comparison is performed before promotion
 
+## Phase 3 verification debt
+
+These checks apply to work added after the locally verified `f36fbcf` parity baseline.
+
+### Core PC preview
+
+- [ ] `statememoryd core-preview` compiles and reports `persisted: false`
+- [ ] core preview does not create or modify the StateMemory database
+- [ ] core preview does not change V1 event revision or `current-v1.json`
+- [ ] OS/kernel/boot collector reports bounded structural identity
+- [ ] hardware collector excludes DMI serial numbers and product UUIDs
+- [ ] CPU/memory collector reports only bounded structural capacity/identity
+- [ ] storage collector excludes drive serial/WWN identity
+- [ ] graphics collector exposes bounded PCI IDs/driver without serial identity
+- [ ] network collector excludes MAC addresses, IP addresses, SSIDs, and credentials
+- [ ] unavailable Core sources report degraded/unavailable coverage rather than false absence
+- [ ] Phase 3 tests pass under `cargo test --locked`
+- [ ] Phase 3 remains Clippy-clean with `-D warnings`
+
 ## One-command local verification
 
 Run from the repository root:
