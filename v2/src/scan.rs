@@ -30,6 +30,7 @@ pub struct ScanResult {
     pub projects: usize,
     pub runtimes: usize,
     pub changes: usize,
+    pub dry_run: bool,
     pub project_environments: usize,
     pub project_descriptors: usize,
     pub coverage: BTreeMap<String, PeriodicCoverageInput>,
@@ -61,6 +62,66 @@ impl From<StorageError> for ScanError {
 impl From<SnapshotError> for ScanError {
     fn from(value: SnapshotError) -> Self {
         Self::Snapshot(value)
+    }
+}
+
+pub fn preview_scan(
+    config: &ObserverConfig,
+    runtime_search_path: Option<&str>,
+) -> ScanResult {
+    preview_scan_with_specs(config, runtime_search_path, DEFAULT_RUNTIME_SPECS)
+}
+
+pub fn preview_scan_with_specs(
+    config: &ObserverConfig,
+    runtime_search_path: Option<&str>,
+    runtime_specs: &[RuntimeSpec],
+) -> ScanResult {
+    let project_result = collect_projects(&config.projects_root);
+    let projects = project_result.projects.clone();
+    let path_runtimes = scan_path_runtimes(runtime_specs, runtime_search_path);
+
+    let manager_results = vec![
+        collect_nvm(&config.provenance),
+        collect_uv_pythons(&config.provenance),
+        collect_rustup_toolchains(&config.provenance),
+    ];
+
+    let project_environment_result = if config.provenance.project_environments_enabled {
+        collect_project_python_environments(
+            &projects,
+            &config.provenance.project_environment_names,
+        )
+    } else {
+        CollectorResult::disabled("project-python-environments")
+    };
+
+    let descriptor_result = if config.provenance.project_descriptors {
+        collect_project_descriptors(&projects)
+    } else {
+        CollectorResult::disabled("project-descriptors")
+    };
+
+    let mut managed_for_reconciliation = manager_results.clone();
+    managed_for_reconciliation.push(project_environment_result.clone());
+    let runtimes = reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
+
+    let coverage = build_coverage(
+        project_result.complete,
+        project_result.status,
+        &manager_results,
+        &project_environment_result,
+        &descriptor_result,
+    );
+
+    ScanResult {
+        projects: projects.len(),
+        runtimes: runtimes.len(),
+        changes: 0,
+        dry_run: true,
+        project_environments: project_environment_result.states.len(),
+        project_descriptors: descriptor_result.states.len(),
+        coverage,
     }
 }
 
@@ -309,6 +370,7 @@ pub fn run_scan_with_specs(
         projects: projects.len(),
         runtimes: runtimes.len(),
         changes,
+        dry_run: false,
         project_environments: project_environment_result.states.len(),
         project_descriptors: descriptor_states.len(),
         coverage,
@@ -584,6 +646,30 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("#!/bin/sh\necho {output}\n")).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn preview_scan_does_not_create_database_or_snapshot() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(config.projects_root.join("demo")).unwrap();
+        let bin = root.path().join("bin");
+        write_executable(&bin.join("demo-runtime"), "Demo-1.2.3");
+        let search_path = bin.to_string_lossy();
+        let specs = [RuntimeSpec {
+            name: "demo",
+            executables: &["demo-runtime"],
+            version_args: &["--version"],
+        }];
+
+        let result = preview_scan_with_specs(&config, Some(&search_path), &specs);
+
+        assert!(result.dry_run);
+        assert_eq!(result.projects, 1);
+        assert_eq!(result.runtimes, 1);
+        assert_eq!(result.changes, 0);
+        assert!(!config.database_path.exists());
+        assert!(!config.export_root().join("current-v1.json").exists());
     }
 
     #[test]
