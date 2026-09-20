@@ -1,7 +1,5 @@
 use crate::storage::{get_observed_state, StorageError};
-use crate::v2_protocol::{
-    validate_v2_subject_text, validate_v2_timestamp_text,
-};
+use crate::v2_protocol::{validate_v2_subject_text, validate_v2_timestamp_text};
 use crate::v2_storage::{initialize_v2_extension, record_v2_event, NewV2Event};
 use serde_json::json;
 use std::fmt;
@@ -89,7 +87,10 @@ impl fmt::Display for ProjectOutcomeError {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Invalid(message) => formatter.write_str(message),
             Self::ProjectNotObserved(project) => {
-                write!(formatter, "project has no observed StateMemory state: {project}")
+                write!(
+                    formatter,
+                    "project has no observed StateMemory state: {project}"
+                )
             }
         }
     }
@@ -210,10 +211,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(matches!(
-            error,
-            ProjectOutcomeError::ProjectNotObserved(_)
-        ));
+        assert!(matches!(error, ProjectOutcomeError::ProjectNotObserved(_)));
     }
 
     #[test]
@@ -278,7 +276,10 @@ mod tests {
             "contains/slash",
             "contains@symbol",
         ] {
-            assert!(validate_source_label(source_label).is_err(), "{source_label}");
+            assert!(
+                validate_source_label(source_label).is_err(),
+                "{source_label}"
+            );
         }
         assert!(validate_source_label("cargo-test").is_ok());
         assert!(validate_source_label("pytest_8.4").is_ok());

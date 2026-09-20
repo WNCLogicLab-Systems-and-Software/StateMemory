@@ -409,9 +409,9 @@ fn find_first_project_failure(
     };
     let state: Value = serde_json::from_str(&after_state)
         .map_err(|_| CorrelationError::Invalid("invalid project outcome state"))?;
-    let object = state
-        .as_object()
-        .ok_or(CorrelationError::Invalid("project outcome state must be an object"))?;
+    let object = state.as_object().ok_or(CorrelationError::Invalid(
+        "project outcome state must be an object",
+    ))?;
     let kind = object
         .get("kind")
         .and_then(Value::as_str)
