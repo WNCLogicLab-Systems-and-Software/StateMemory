@@ -47,9 +47,13 @@ pub fn render_user_units(
     let executable = executable
         .to_str()
         .ok_or(SystemdError::Invalid("statememoryd path must be UTF-8"))?;
-    if executable.contains('\n') || executable.contains('\r') {
+    if executable.contains('\n')
+        || executable.contains('\r')
+        || executable.contains(char::from(34))
+        || executable.contains(char::from(92))
+    {
         return Err(SystemdError::Invalid(
-            "statememoryd path must not contain newlines",
+            "statememoryd path contains unsupported systemd quoting characters",
         ));
     }
     let executable = quote_systemd_argument(executable);
@@ -97,10 +101,7 @@ pub fn install_user_units(
 }
 
 fn quote_systemd_argument(value: &str) -> String {
-    let escaped = value
-        .replace(char::from(92), "\\")
-        .replace('"', "\"");
-    format!("\"{escaped}\"")
+    format!("\"{value}\"")
 }
 
 #[cfg(test)]
