@@ -88,16 +88,12 @@ pub fn build_v2_snapshot(
     }
 
     for records in grouped.values_mut() {
-        records.sort_by(|left, right| {
-            left.get("subject")
+        records.sort_by_key(|record| {
+            record
+                .get("subject")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
-                .cmp(
-                    right
-                        .get("subject")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                )
+                .to_owned()
         });
     }
 
