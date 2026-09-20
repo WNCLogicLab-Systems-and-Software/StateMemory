@@ -397,6 +397,8 @@ Grouped diagnostic evidence is derived deterministically from those same facts. 
 
 Failure-boundary observations are separate from candidate changes. A bounded project outcome may record only build/test + failed/degraded + timestamp + a safe source label. The earliest valid outcome after the known-good checkpoint becomes the first observed failure/degradation boundary. Outcome events are endpoints for the diagnostic window, never candidate causes.
 
+Pre-failure windows are optional derived views over existing evidence. They are independently queried within a caller-selected bounded interval before the first failure so ordinary timeline truncation cannot hide near-failure candidates. Window membership is temporal only and does not imply greater likelihood or causal weight.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
