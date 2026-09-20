@@ -152,6 +152,20 @@ These checks apply to work added after the locally verified `f36fbcf` parity bas
 - [ ] thermal collector reports bounded zone type/temperature without arbitrary sensor content
 - [ ] unavailable Core sources report degraded/unavailable coverage rather than false absence
 - [ ] Phase 3 tests pass under `cargo test --locked`
+- [ ] desktop/session collector reads only allowlisted bounded environment identity
+- [ ] display collector never reads or publishes EDID
+- [ ] audio/input identities remain stable across kernel card/event renumbering
+- [ ] USB collector excludes serials and aggregates identical devices
+- [ ] filesystem collector stores safe mount classes/types rather than arbitrary mount paths
+- [ ] transient virtual/container network interfaces are excluded from Core
+- [ ] failed user/system service collection stores unit/load/active/sub only, with no descriptions or journals
+- [ ] service probes enforce timeout and output bounds
+- [ ] pressure metrics refresh current state without generating history churn
+- [ ] V2 storage rejects secret-prone/unique-identifier keys before persistence
+- [ ] corrupted unsafe V2 state is rejected again before current-v2 publication
+- [ ] V2 snapshot protocol enforces recursive bounds, profiles, timestamps, coverage, and state-object shape
+- [ ] invalid Core observed_at is rejected before database creation
+- [ ] `statememoryd v2-history --summary` is read-only and reports isolated V2 events
 - [ ] Phase 3 remains Clippy-clean with `-D warnings`
 - [ ] V2 extension schema coexists with V1 schema version 3 without modifying it
 - [ ] V2 events advance only the V2 revision counter
