@@ -72,7 +72,9 @@ pub fn collect_projects(projects_root: &Path) -> ProjectScanResult {
 fn detect_types(path: &Path) -> Vec<String> {
     let mut types = MANIFESTS
         .iter()
-        .filter_map(|(filename, project_type)| path.join(filename).exists().then_some(*project_type))
+        .filter_map(|(filename, project_type)| {
+            path.join(filename).exists().then_some(*project_type)
+        })
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     types.sort();
@@ -98,11 +100,7 @@ fn git_state(path: &Path) -> Value {
     let remote = sanitize_remote(&git(path, &["remote", "get-url", "origin"]))
         .map(Value::String)
         .unwrap_or(Value::Null);
-    let dirty = !git(
-        path,
-        &["status", "--porcelain", "--untracked-files=normal"],
-    )
-    .is_empty();
+    let dirty = !git(path, &["status", "--porcelain", "--untracked-files=normal"]).is_empty();
 
     json!({
         "is_repo": true,
@@ -152,9 +150,7 @@ fn sanitize_remote(remote: &str) -> Option<String> {
         return Some(remote.to_owned());
     };
 
-    let authority_end = remainder
-        .find(['/', '?', '#'])
-        .unwrap_or(remainder.len());
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
     let raw_authority = &remainder[..authority_end];
     let authority = raw_authority.rsplit('@').next().unwrap_or(raw_authority);
     let suffix = &remainder[authority_end..];
