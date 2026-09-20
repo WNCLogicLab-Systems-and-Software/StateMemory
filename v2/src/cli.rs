@@ -11,9 +11,7 @@ use crate::config::{
     load_observer_config, ConfigError,
 };
 use crate::core_scan::{run_core_scan, CoreScanError};
-use crate::developer_scan::{
-    preview_developer_scan, run_developer_scan, DeveloperScanError,
-};
+use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
 use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
 use crate::resident_service::{run_resident_service, ResidentServiceError};
@@ -174,12 +172,7 @@ fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError>
 }
 
 fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(
-        args,
-        &["--database", "--observed-at"],
-        &[],
-        &["--dry-run"],
-    )?;
+    let options = parse_options(args, &["--database", "--observed-at"], &[], &["--dry-run"])?;
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
@@ -221,7 +214,12 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--database", "--project", "--success-source", "--observed-at"],
+        &[
+            "--database",
+            "--project",
+            "--success-source",
+            "--observed-at",
+        ],
         &[],
         &["--latest", "--diff-latest"],
     )?;
@@ -277,9 +275,7 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
                 "project-checkpoint requires --success-source unless --latest is used".to_owned(),
             )
         })
-        .and_then(|value| {
-            CheckpointSuccessSource::parse(value).map_err(CliError::Checkpoint)
-        })?;
+        .and_then(|value| CheckpointSuccessSource::parse(value).map_err(CliError::Checkpoint))?;
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
@@ -916,8 +912,7 @@ mod tests {
 
         assert_eq!(output.value["persisted"], true);
         let snapshot_path = database.parent().unwrap().join("export/current-v2.json");
-        let snapshot: Value =
-            serde_json::from_slice(&fs::read(snapshot_path).unwrap()).unwrap();
+        let snapshot: Value = serde_json::from_slice(&fs::read(snapshot_path).unwrap()).unwrap();
         assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
     }
 
@@ -956,10 +951,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(recorded.value["recorded"], true);
-        assert_eq!(
-            recorded.value["checkpoint"]["status"],
-            "known_good"
-        );
+        assert_eq!(recorded.value["checkpoint"]["status"], "known_good");
 
         let latest = execute(&[
             "project-checkpoint".to_owned(),

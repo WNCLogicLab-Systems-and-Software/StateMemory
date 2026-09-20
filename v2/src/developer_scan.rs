@@ -2,9 +2,7 @@ use crate::collectors::developer::{
     collect_developer_descriptors, DeveloperCollectorResult, DeveloperEvidence,
 };
 use crate::storage::{current_revision, StorageError};
-use crate::v2_observation::{
-    record_v2_observation, remove_v2_observation, RemoveV2Observation,
-};
+use crate::v2_observation::{record_v2_observation, remove_v2_observation, RemoveV2Observation};
 use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
 use crate::v2_storage::{
@@ -65,9 +63,7 @@ pub fn run_developer_scan(
     observed_at: &str,
 ) -> Result<DeveloperScanResult, DeveloperScanError> {
     validate_v2_timestamp_text(observed_at).map_err(|_| {
-        DeveloperScanError::Storage(StorageError::Invalid(
-            "invalid Developer scan observed_at",
-        ))
+        DeveloperScanError::Storage(StorageError::Invalid("invalid Developer scan observed_at"))
     })?;
 
     let result = collect_developer_descriptors(database_path)?;
@@ -119,7 +115,11 @@ fn persist_developer_result(
     put_v2_coverage(
         database_path,
         &result.collector_id,
-        if result.complete { "healthy" } else { "degraded" },
+        if result.complete {
+            "healthy"
+        } else {
+            "degraded"
+        },
         observed_at,
         result.status.as_deref(),
     )?;
@@ -202,13 +202,11 @@ mod tests {
         assert_eq!(result.v1_revision_before, v1_before);
         assert_eq!(result.v1_revision_after, v1_before);
         assert!(result.v2_revision > 0);
-        assert!(get_v2_state(
-            &database,
-            "developer-descriptors",
-            "developer-project:demo"
-        )
-        .unwrap()
-        .is_some());
+        assert!(
+            get_v2_state(&database, "developer-descriptors", "developer-project:demo")
+                .unwrap()
+                .is_some()
+        );
         assert!(result.snapshot_path.exists());
     }
 
@@ -245,12 +243,10 @@ mod tests {
         let second = run_developer_scan(&database, "2026-09-20T20:11:00Z").unwrap();
 
         assert_eq!(second.removals, 0);
-        assert!(get_v2_state(
-            &database,
-            "developer-descriptors",
-            "developer-project:demo"
-        )
-        .unwrap()
-        .is_some());
+        assert!(
+            get_v2_state(&database, "developer-descriptors", "developer-project:demo")
+                .unwrap()
+                .is_some()
+        );
     }
 }

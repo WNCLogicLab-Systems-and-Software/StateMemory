@@ -456,7 +456,9 @@ mod tests {
 
         let connection = Connection::open(&database).unwrap();
         let version: i64 = connection
-            .query_row("SELECT version FROM v2_schema_version", [], |row| row.get(0))
+            .query_row("SELECT version FROM v2_schema_version", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         let checkpoint_table: bool = connection
             .query_row(

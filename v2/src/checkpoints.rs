@@ -1,6 +1,4 @@
-use crate::storage::{
-    current_revision, get_observed_state, list_observed_states, StorageError,
-};
+use crate::storage::{current_revision, get_observed_state, list_observed_states, StorageError};
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
     validate_v2_timestamp_text,
@@ -101,7 +99,10 @@ impl fmt::Display for CheckpointError {
             Self::Json(error) => write!(formatter, "{error}"),
             Self::Invalid(message) => formatter.write_str(message),
             Self::ProjectNotObserved(project) => {
-                write!(formatter, "project has no observed StateMemory state: {project}")
+                write!(
+                    formatter,
+                    "project has no observed StateMemory state: {project}"
+                )
             }
         }
     }
@@ -157,8 +158,9 @@ pub fn record_project_checkpoint(
         "git_head": git_head,
         "runtime_evidence": runtime_evidence,
     });
-    validate_v2_structural_object(&evidence)
-        .map_err(|_| CheckpointError::Invalid("checkpoint evidence violates V2 privacy protocol"))?;
+    validate_v2_structural_object(&evidence).map_err(|_| {
+        CheckpointError::Invalid("checkpoint evidence violates V2 privacy protocol")
+    })?;
     let evidence_hash = hash_json(&evidence)?;
     let v1_revision = current_revision(database_path)?;
     let v2_revision = v2_current_revision(database_path)?;
@@ -269,8 +271,7 @@ pub fn compare_project_to_latest_checkpoint(
     };
 
     let current_project = get_observed_state(database_path, "project", project_id)?;
-    let current_environment =
-        get_observed_state(database_path, "project_environment", project_id)?;
+    let current_environment = get_observed_state(database_path, "project_environment", project_id)?;
     let current_runtime = runtime_evidence(database_path, project_id)?;
 
     let project_hash_now = current_project.as_ref().map(hash_json).transpose()?;
@@ -314,14 +315,12 @@ pub fn compare_project_to_latest_checkpoint(
         .iter()
         .filter_map(|(runtime_id, current)| {
             let before = before_runtime.get(runtime_id)?;
-            (before.get("state_hash") != current.get("state_hash"))
-                .then(|| runtime_label(current))
+            (before.get("state_hash") != current.get("state_hash")).then(|| runtime_label(current))
         })
         .collect::<Vec<_>>();
 
     let project_state_changed = project_hash_now.as_deref() != project_hash_before;
-    let project_environment_changed =
-        environment_hash_now.as_deref() != environment_hash_before;
+    let project_environment_changed = environment_hash_now.as_deref() != environment_hash_before;
     let git_head_changed = git_head_now != git_head_before;
     let changed = project_state_changed
         || project_environment_changed
@@ -368,10 +367,7 @@ pub fn get_project_checkpoint(
         .map_err(CheckpointError::from)
 }
 
-fn runtime_evidence(
-    database_path: &Path,
-    project_id: &str,
-) -> Result<Vec<Value>, CheckpointError> {
+fn runtime_evidence(database_path: &Path, project_id: &str) -> Result<Vec<Value>, CheckpointError> {
     let mut evidence = list_observed_states(database_path, "runtime")?
         .into_iter()
         .filter(|(_, state)| {
@@ -762,7 +758,9 @@ mod tests {
 
         let connection = Connection::open(&database).unwrap();
         let version: i64 = connection
-            .query_row("SELECT version FROM v2_schema_version", [], |row| row.get(0))
+            .query_row("SELECT version FROM v2_schema_version", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(version, V2_EXTENSION_SCHEMA_VERSION);
     }

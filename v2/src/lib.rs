@@ -6,13 +6,13 @@
 pub mod apt_history;
 pub mod apt_logs;
 pub mod bear_ingest;
-pub mod cli;
 pub mod checkpoints;
+pub mod cli;
 pub mod collectors;
 pub mod config;
 pub mod core_scan;
-pub mod developer_scan;
 pub mod coverage;
+pub mod developer_scan;
 pub mod history;
 pub mod importer;
 pub mod ipc;
