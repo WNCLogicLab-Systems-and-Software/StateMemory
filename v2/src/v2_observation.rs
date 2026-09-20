@@ -76,35 +76,39 @@ pub fn record_v2_observation(
     })
 }
 
+pub struct RemoveV2Observation<'a> {
+    pub state_type: &'a str,
+    pub subject: &'a str,
+    pub previous_state: &'a Value,
+    pub observed_at: &'a str,
+    pub category: &'a str,
+    pub event_type: &'a str,
+    pub source: &'a str,
+}
+
 pub fn remove_v2_observation(
     database_path: &Path,
-    state_type: &str,
-    subject: &str,
-    previous_state: &Value,
-    observed_at: &str,
-    category: &str,
-    event_type: &str,
-    source: &str,
+    removal: RemoveV2Observation<'_>,
 ) -> Result<i64, StorageError> {
     let details = json!({
-        "state_type": state_type,
+        "state_type": removal.state_type,
     });
     let event_id = record_v2_event(
         database_path,
         NewV2Event {
-            occurred_at: observed_at,
-            recorded_at: observed_at,
-            event_type,
-            category,
-            subject,
-            source,
+            occurred_at: removal.observed_at,
+            recorded_at: removal.observed_at,
+            event_type: removal.event_type,
+            category: removal.category,
+            subject: removal.subject,
+            source: removal.source,
             confidence: "direct",
-            before_state: Some(previous_state),
+            before_state: Some(removal.previous_state),
             after_state: None,
             details: Some(&details),
         },
     )?;
-    delete_v2_state(database_path, state_type, subject)?;
+    delete_v2_state(database_path, removal.state_type, removal.subject)?;
     Ok(event_id)
 }
 
