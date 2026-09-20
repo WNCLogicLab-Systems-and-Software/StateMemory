@@ -1,8 +1,14 @@
+use crate::collectors::descriptor::collect_project_descriptors;
 use crate::collectors::project::{collect_projects, ProjectScanResult};
+use crate::collectors::runtime::{
+    collect_nvm, collect_project_python_environments, collect_rustup_toolchains,
+    collect_uv_pythons, CollectorResult,
+};
 use crate::config::ObserverConfig;
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::lifecycle::reconcile_removals;
 use crate::observation::record_observation;
+use crate::runtime_identity::runtime_subject;
 use crate::snapshot::publish_current_snapshot;
 use crate::storage::{
     initialize_database, list_collector_coverage, put_collector_coverage, StorageError,
@@ -57,6 +63,23 @@ pub fn run_targeted_observation(
 
     let (event_ids, complete, status) = match collector_key {
         "projects" => observe_projects(database_path, config, observed_at)?,
+        "project-descriptors" => {
+            if config.provenance.project_descriptors {
+                observe_descriptors(database_path, config, observed_at)?
+            } else {
+                (Vec::new(), true, Some("disabled".to_owned()))
+            }
+        }
+        "project-python-environments" => {
+            if config.provenance.project_environments_enabled {
+                observe_project_environments(database_path, config, observed_at)?
+            } else {
+                (Vec::new(), true, Some("disabled".to_owned()))
+            }
+        }
+        "nvm" | "uv" | "rustup" => {
+            observe_managed_runtime(database_path, collector_key, config, observed_at)?
+        }
         other => {
             return Err(TargetedObservationError::UnsupportedCollector(
                 other.to_owned(),
@@ -135,6 +158,154 @@ fn persist_project_result(
         "project_removed",
         LIVE_SOURCE,
         None::<fn(&str, &Value) -> bool>,
+    )?;
+    event_ids.extend(removals.into_iter().filter_map(|result| result.event_id));
+
+    Ok((event_ids, result.complete, result.status))
+}
+
+fn observe_descriptors(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
+    let projects = collect_projects(&config.projects_root);
+    if !projects.complete {
+        return Ok((Vec::new(), false, projects.status));
+    }
+
+    let result = collect_project_descriptors(&projects.projects);
+    let mut event_ids = Vec::new();
+    let mut subjects = HashSet::new();
+
+    for state in &result.states {
+        let subject = state
+            .get("project")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if subject.is_empty() {
+            continue;
+        }
+        subjects.insert(subject.clone());
+
+        let outcome = record_observation(
+            database_path,
+            "project_environment",
+            &subject,
+            state,
+            observed_at,
+            "project",
+            "project_environment_discovered",
+            "project_environment_changed",
+            LIVE_SOURCE,
+            &[],
+        )?;
+        if let Some(event_id) = outcome.event_id {
+            event_ids.push(event_id);
+        }
+    }
+
+    let authoritative = result.complete && result.status.as_deref() != Some("disabled");
+    let removals = reconcile_removals(
+        database_path,
+        "project_environment",
+        &subjects,
+        authoritative,
+        observed_at,
+        "project",
+        "project_environment_removed",
+        LIVE_SOURCE,
+        None::<fn(&str, &Value) -> bool>,
+    )?;
+    event_ids.extend(removals.into_iter().filter_map(|result| result.event_id));
+
+    Ok((event_ids, result.complete, result.status))
+}
+
+fn observe_project_environments(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
+    let projects = collect_projects(&config.projects_root);
+    if !projects.complete {
+        return Ok((Vec::new(), false, projects.status));
+    }
+
+    let result = collect_project_python_environments(
+        &projects.projects,
+        &config.provenance.project_environment_names,
+    );
+    persist_runtime_result(database_path, result, observed_at)
+}
+
+fn observe_managed_runtime(
+    database_path: &Path,
+    collector_key: &str,
+    config: &ObserverConfig,
+    observed_at: &str,
+) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
+    let result = match collector_key {
+        "nvm" => collect_nvm(&config.provenance),
+        "uv" => collect_uv_pythons(&config.provenance),
+        "rustup" => collect_rustup_toolchains(&config.provenance),
+        _ => return Err(StorageError::Invalid("unsupported managed runtime collector")),
+    };
+    persist_runtime_result(database_path, result, observed_at)
+}
+
+fn persist_runtime_result(
+    database_path: &Path,
+    result: CollectorResult,
+    observed_at: &str,
+) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
+    let mut event_ids = Vec::new();
+    let mut subjects = HashSet::new();
+
+    for state in &result.states {
+        let subject = runtime_subject(state);
+        subjects.insert(subject.clone());
+
+        let outcome = record_observation(
+            database_path,
+            "runtime",
+            &subject,
+            state,
+            observed_at,
+            "software",
+            "runtime_discovered",
+            "runtime_state_changed",
+            LIVE_SOURCE,
+            &["active_on_path"],
+        )?;
+        if let Some(event_id) = outcome.event_id {
+            event_ids.push(event_id);
+        }
+    }
+
+    let authoritative = result.complete && result.status.as_deref() != Some("disabled");
+    let owned_source = if result.collector_id == "project-python-environments" {
+        "project-venv".to_owned()
+    } else {
+        result.collector_id.clone()
+    };
+    let removals = reconcile_removals(
+        database_path,
+        "runtime",
+        &subjects,
+        authoritative,
+        observed_at,
+        "software",
+        "runtime_removed",
+        LIVE_SOURCE,
+        Some(|_subject: &str, state: &Value| {
+            state
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                == owned_source
+        }),
     )?;
     event_ids.extend(removals.into_iter().filter_map(|result| result.event_id));
 
