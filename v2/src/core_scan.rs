@@ -179,8 +179,7 @@ fn coverage_status(result: &CoreCollectorResult) -> &'static str {
         && result
             .status
             .as_deref()
-            .map(|status| status.contains("unavailable"))
-            .unwrap_or(false)
+            .is_some_and(|status| status.contains("unavailable"))
     {
         "unavailable"
     } else {
