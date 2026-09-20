@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, historical/grouped/failure diagnostics, and pre-failure windows locally verified; recovery correlation now accumulates debt from `a9cc1f8`**
+Status: **V1 parity, Core, Developer foundation, historical/grouped/failure/window/recovery diagnostics locally verified; project incident indexing now accumulates debt from `2e02448`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -87,6 +87,16 @@ SUMMARY PASS=36 FAIL=0 SKIP=0
 ```
 
 This verifies bounded independent pre-failure windows while preserving all earlier guarantees. New recovery-correlation work creates verification debt from this baseline.
+
+## Locally verified recovery correlation baseline
+
+Commit `2e02448` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+This verifies explicit historical incident replay and bounded failure-to-recovery correlation while preserving all earlier guarantees. New project-incident indexing work creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -359,26 +369,26 @@ These checks apply to work added after the locally verified failure-boundary che
 
 These checks apply to work added after the locally verified pre-failure-window checkpoint `a9cc1f8`.
 
-- [ ] ordinary `project-diagnose` remains anchored to the latest known-good checkpoint
-- [ ] `--checkpoint-id` explicitly anchors a historical incident to the requested project checkpoint
-- [ ] a checkpoint belonging to another project is rejected
-- [ ] explicit historical comparison does not silently follow the latest checkpoint
-- [ ] first recovery is the earliest known-good checkpoint strictly after the first observed failure
-- [ ] a later known-good checkpoint does not replace the first recovery boundary
-- [ ] recovery boundary reports checkpoint ID, observed timestamp, and explicit success source
-- [ ] recovery boundary reports `interpretation: observed-known-good-recovery-boundary`
-- [ ] recovery boundary reports `causation: not-inferred`
-- [ ] failure-to-recovery interval is strictly `(failure, recovery)`
-- [ ] outcome/failure events and checkpoint bookkeeping are excluded from recovery candidate evidence
-- [ ] recovery evidence contains durable V1/V2 source-stream + event-ID references only
-- [ ] recovery interval is independently bounded to at most 512 relevant events with explicit truncation
-- [ ] recovery interval reports `interpretation: bounded-failure-to-recovery-interval`
-- [ ] recovery interval reports `causation: not-inferred`
-- [ ] after recovery, ordinary latest-baseline diagnosis starts from the recovery checkpoint and does not resurrect the prior failure
-- [ ] historical anchored diagnosis still replays the completed failure/recovery incident
-- [ ] recovery diagnostic output remains privacy-safe and excludes descriptor contents/project-root paths
-- [ ] Rust tests and Clippy remain green
-- [ ] all V1/Core/Developer/historical/grouped/failure/window regression gates remain green
+- [x] ordinary `project-diagnose` remains anchored to the latest known-good checkpoint
+- [x] `--checkpoint-id` explicitly anchors a historical incident to the requested project checkpoint
+- [x] a checkpoint belonging to another project is rejected
+- [x] explicit historical comparison does not silently follow the latest checkpoint
+- [x] first recovery is the earliest known-good checkpoint strictly after the first observed failure
+- [x] a later known-good checkpoint does not replace the first recovery boundary
+- [x] recovery boundary reports checkpoint ID, observed timestamp, and explicit success source
+- [x] recovery boundary reports `interpretation: observed-known-good-recovery-boundary`
+- [x] recovery boundary reports `causation: not-inferred`
+- [x] failure-to-recovery interval is strictly `(failure, recovery)`
+- [x] outcome/failure events and checkpoint bookkeeping are excluded from recovery candidate evidence
+- [x] recovery evidence contains durable V1/V2 source-stream + event-ID references only
+- [x] recovery interval is independently bounded to at most 512 relevant events with explicit truncation
+- [x] recovery interval reports `interpretation: bounded-failure-to-recovery-interval`
+- [x] recovery interval reports `causation: not-inferred`
+- [x] after recovery, ordinary latest-baseline diagnosis starts from the recovery checkpoint and does not resurrect the prior failure
+- [x] historical anchored diagnosis still replays the completed failure/recovery incident
+- [x] recovery diagnostic output remains privacy-safe and excludes descriptor contents/project-root paths
+- [x] Rust tests and Clippy remain green
+- [x] all V1/Core/Developer/historical/grouped/failure/window regression gates remain green
 
 ## One-command local verification
 
