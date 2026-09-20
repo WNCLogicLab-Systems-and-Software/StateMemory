@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, historical diagnostics, and grouped diagnostics locally verified; failure-boundary diagnostics now accumulate debt from `4e387e6`**
+Status: **V1 parity, Core, Developer foundation, historical/grouped diagnostics, and failure-boundary diagnostics locally verified; pre-failure windowing now accumulates debt from `43d634b`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -67,6 +67,16 @@ SUMMARY PASS=36 FAIL=0 SKIP=0
 ```
 
 This verifies grouped diagnostic evidence while preserving all earlier V1/Core/Developer/historical guarantees. New failure-boundary work creates verification debt from this baseline.
+
+## Locally verified failure-boundary baseline
+
+Commit `43d634b` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+This verifies bounded project outcome observations and first-failure boundary correlation while preserving all earlier guarantees. New pre-failure windowing work creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -294,25 +304,25 @@ These checks apply to work added after the locally verified historical-diagnosti
 
 These checks apply to work added after the locally verified grouped-diagnostics checkpoint `4e387e6`.
 
-- [ ] `project-outcome` requires an already observed project
-- [ ] outcome kind is restricted to `build|tests`
-- [ ] outcome status is restricted to `failed|degraded`
-- [ ] source label is bounded to 1–64 safe identifier bytes
-- [ ] outcome persistence contains only kind/status/source-label structural metadata
-- [ ] outcome persistence never stores commands, stdout/stderr, logs, stack traces, reason text, or arbitrary messages
-- [ ] identical outcome observations are idempotent
-- [ ] `project-diagnose` returns the earliest valid failure/degradation after known-good
-- [ ] later failure observations do not replace the first failure boundary
-- [ ] outcome events are excluded from candidate-change timeline and grouped candidate evidence
-- [ ] candidate event references before the first failure are reported separately
-- [ ] candidate-before-failure references preserve source-stream + durable event ID
-- [ ] no-failure diagnostics continue to return a null boundary
-- [ ] failure boundary reports `interpretation: observed-outcome-boundary`
-- [ ] failure boundary reports `causation: not-inferred`
-- [ ] mixed V1/V2 candidate changes followed by test failure pass the integration gate
-- [ ] failure-boundary diagnostics remain privacy-safe
-- [ ] Rust tests and Clippy remain green
-- [ ] V1/Core/Developer/historical/grouped regression gates remain green
+- [x] `project-outcome` requires an already observed project
+- [x] outcome kind is restricted to `build|tests`
+- [x] outcome status is restricted to `failed|degraded`
+- [x] source label is bounded to 1–64 safe identifier bytes
+- [x] outcome persistence contains only kind/status/source-label structural metadata
+- [x] outcome persistence never stores commands, stdout/stderr, logs, stack traces, reason text, or arbitrary messages
+- [x] identical outcome observations are idempotent
+- [x] `project-diagnose` returns the earliest valid failure/degradation after known-good
+- [x] later failure observations do not replace the first failure boundary
+- [x] outcome events are excluded from candidate-change timeline and grouped candidate evidence
+- [x] candidate event references before the first failure are reported separately
+- [x] candidate-before-failure references preserve source-stream + durable event ID
+- [x] no-failure diagnostics continue to return a null boundary
+- [x] failure boundary reports `interpretation: observed-outcome-boundary`
+- [x] failure boundary reports `causation: not-inferred`
+- [x] mixed V1/V2 candidate changes followed by test failure pass the integration gate
+- [x] failure-boundary diagnostics remain privacy-safe
+- [x] Rust tests and Clippy remain green
+- [x] V1/Core/Developer/historical/grouped regression gates remain green
 
 ## One-command local verification
 
