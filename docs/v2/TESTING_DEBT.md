@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, and first historical diagnostics slice locally verified; grouped diagnostics now accumulate debt from `acba868`**
+Status: **V1 parity, Core, Developer foundation, historical diagnostics, and grouped diagnostics locally verified; failure-boundary diagnostics now accumulate debt from `4e387e6`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -57,6 +57,16 @@ SUMMARY PASS=36 FAIL=0 SKIP=0
 ```
 
 This verifies the first changed-since-known-good timeline implementation while preserving V1/Core/Developer guarantees. New grouped-diagnostic work creates verification debt from this baseline.
+
+## Locally verified grouped diagnostics baseline
+
+Commit `4e387e6` completed the expanded local verification bundle on September 20, 2026 with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+This verifies grouped diagnostic evidence while preserving all earlier V1/Core/Developer/historical guarantees. New failure-boundary work creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -264,21 +274,21 @@ These checks apply to work added after the locally verified Developer checkpoint
 
 These checks apply to work added after the locally verified historical-diagnostics checkpoint `acba868`.
 
-- [ ] grouped diagnostic evidence is derived deterministically from checkpoint diff + candidate timeline
-- [ ] project/Git changes map to `project-state`
-- [ ] Developer descriptor/environment changes map to `build-dependency-inputs`
-- [ ] runtime additions/removals/state changes map to `runtime-toolchain`
-- [ ] system software and Core system evidence remain context groups rather than causal claims
-- [ ] grouped evidence includes durable V1/V2 event references
-- [ ] grouped event references preserve candidate-timeline order
-- [ ] evidence-basis and signal lists are deterministic and deduplicated
-- [ ] group output contains no score, probability, likelihood, severity, ranking, or preferred suspect
-- [ ] every group reports `interpretation: candidate-change-group`
-- [ ] every group reports `causation: not-inferred`
-- [ ] mixed V1/V2 integration verification exposes the expected grouped evidence
-- [ ] grouped diagnostics remain privacy-safe and do not expose project-root paths or descriptor contents
-- [ ] Rust tests and Clippy remain green
-- [ ] V1/Core/Developer/historical regression gates remain green
+- [x] grouped diagnostic evidence is derived deterministically from checkpoint diff + candidate timeline
+- [x] project/Git changes map to `project-state`
+- [x] Developer descriptor/environment changes map to `build-dependency-inputs`
+- [x] runtime additions/removals/state changes map to `runtime-toolchain`
+- [x] system software and Core system evidence remain context groups rather than causal claims
+- [x] grouped evidence includes durable V1/V2 event references
+- [x] grouped event references preserve candidate-timeline order
+- [x] evidence-basis and signal lists are deterministic and deduplicated
+- [x] group output contains no score, probability, likelihood, severity, ranking, or preferred suspect
+- [x] every group reports `interpretation: candidate-change-group`
+- [x] every group reports `causation: not-inferred`
+- [x] mixed V1/V2 integration verification exposes the expected grouped evidence
+- [x] grouped diagnostics remain privacy-safe and do not expose project-root paths or descriptor contents
+- [x] Rust tests and Clippy remain green
+- [x] V1/Core/Developer/historical regression gates remain green
 
 ## One-command local verification
 
