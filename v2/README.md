@@ -72,6 +72,27 @@ On September 20, 2026, the full local verification bundle completed on Kubuntu w
 
 This is **local parity evidence**, not service-promotion evidence. Python V1 remains active authority until shadow-operation and explicit promotion gates pass.
 
+## Phase 3 Core PC preview
+
+Phase 3 begins behind a deliberately non-persistent preview boundary so new V2 evidence cannot alter the verified V1 compatibility revision or `current-v1.json`.
+
+Current preview collectors:
+
+- OS release, kernel release, boot identity, and architecture;
+- bounded machine model/firmware identity without serials or UUIDs;
+- CPU model/logical processor count and total memory;
+- block-device shape/capacity/vendor/model without drive serials;
+- DRM graphics card PCI IDs and driver without device serials;
+- network interface/link/driver capability without MAC, IP, SSID, or credentials.
+
+Inspect the current machine with:
+
+```bash
+statememoryd core-preview
+```
+
+The command reports `persisted: false`. Phase 3 persistence is intentionally deferred until the V2 projection/revision namespace is defined separately from V1 compatibility state.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
