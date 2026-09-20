@@ -16,6 +16,7 @@ pub mod coverage;
 pub mod developer_scan;
 pub mod history;
 pub mod importer;
+pub mod incidents;
 pub mod ipc;
 pub mod lifecycle;
 pub mod linux_inotify;
