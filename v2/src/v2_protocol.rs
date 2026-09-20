@@ -225,7 +225,8 @@ fn is_forbidden_state_key(key: &str) -> bool {
     let normalized = key
         .trim()
         .to_ascii_lowercase()
-        .replace(['-', ' '], "_");
+        .replace('-', "_")
+        .replace(' ', "_");
 
     matches!(
         normalized.as_str(),
