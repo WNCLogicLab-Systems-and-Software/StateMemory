@@ -1134,15 +1134,9 @@ mod tests {
         ])
         .unwrap();
 
-        assert_eq!(
-            output.value["diagnostic"]["changed_since_known_good"],
-            true
-        );
+        assert_eq!(output.value["diagnostic"]["changed_since_known_good"], true);
         assert_eq!(output.value["diagnostic"]["causation"], "not-inferred");
-        assert_eq!(
-            output.value["diagnostic"]["diff"]["git_head_changed"],
-            true
-        );
+        assert_eq!(output.value["diagnostic"]["diff"]["git_head_changed"], true);
     }
 
     #[test]

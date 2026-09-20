@@ -89,8 +89,9 @@ pub fn diagnose_project_since_known_good(
     let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
         return Ok(None);
     };
-    let diff = compare_project_to_latest_checkpoint(database_path, project_id)?
-        .ok_or(CorrelationError::Invalid("checkpoint disappeared during diagnostic query"))?;
+    let diff = compare_project_to_latest_checkpoint(database_path, project_id)?.ok_or(
+        CorrelationError::Invalid("checkpoint disappeared during diagnostic query"),
+    )?;
     let effective_limit = if limit == 0 {
         DEFAULT_TIMELINE_LIMIT
     } else {
@@ -194,7 +195,13 @@ fn list_relevant_v1_events(
             row?;
         let before = parse_optional_json(before)?;
         let after_state = parse_optional_json(after_state)?;
-        let relevance = v1_relevance(project_id, &category, &subject, before.as_ref(), after_state.as_ref());
+        let relevance = v1_relevance(
+            project_id,
+            &category,
+            &subject,
+            before.as_ref(),
+            after_state.as_ref(),
+        );
         let Some(relevance) = relevance else {
             continue;
         };
@@ -205,7 +212,12 @@ fn list_relevant_v1_events(
             source_stream: "v1".to_owned(),
             event_type,
             category: category.clone(),
-            subject: sanitize_v1_subject(&category, &subject, before.as_ref(), after_state.as_ref()),
+            subject: sanitize_v1_subject(
+                &category,
+                &subject,
+                before.as_ref(),
+                after_state.as_ref(),
+            ),
             source,
             relevance: relevance.to_owned(),
             relation: "observed-after-known-good".to_owned(),
@@ -250,15 +262,15 @@ fn list_relevant_v2_events(
     let rows = statement.query_map(
         params![after, developer_subject, project_id, limit as i64],
         |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-        ))
-    },
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        },
     )?;
 
     let developer_subject = format!("developer-project:{project_id}");
@@ -332,7 +344,11 @@ fn sanitize_v1_subject(
     let name = state
         .and_then(|value| value.get("name"))
         .and_then(Value::as_str)
-        .or_else(|| state.and_then(|value| value.get("kind")).and_then(Value::as_str));
+        .or_else(|| {
+            state
+                .and_then(|value| value.get("kind"))
+                .and_then(Value::as_str)
+        });
     let manager = state
         .and_then(|value| value.get("manager"))
         .and_then(Value::as_str);
