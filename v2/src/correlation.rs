@@ -487,9 +487,9 @@ fn build_diagnostic_groups(
             dedupe_sort(&mut group.evidence_basis);
             dedupe_sort(&mut group.signals);
             let mut seen_refs = BTreeSet::new();
-            group.event_refs.retain(|event| {
-                seen_refs.insert((event.source_stream.clone(), event.event_id))
-            });
+            group
+                .event_refs
+                .retain(|event| seen_refs.insert((event.source_stream.clone(), event.event_id)));
             group
         })
         .collect::<Vec<_>>();
@@ -805,10 +805,8 @@ mod tests {
         assert_eq!(groups[0].group_id, "build-dependency-inputs");
         assert_eq!(groups[0].event_refs[0].event_id, 9);
         assert_eq!(groups[0].event_refs[0].source_stream, "v2");
-        let serialized = serde_json::to_string(
-            &groups.iter().map(group_to_json).collect::<Vec<_>>(),
-        )
-        .unwrap();
+        let serialized =
+            serde_json::to_string(&groups.iter().map(group_to_json).collect::<Vec<_>>()).unwrap();
         assert!(serialized.contains("candidate-change-group"));
         assert!(serialized.contains("not-inferred"));
         assert!(!serialized.contains("score"));
