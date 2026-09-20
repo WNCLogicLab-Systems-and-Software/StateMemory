@@ -1,8 +1,9 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
 use crate::checkpoints::{
-    latest_project_checkpoint, record_project_checkpoint, CheckpointError,
-    CheckpointSuccessSource, ProjectCheckpoint, ProjectCheckpointRequest,
+    compare_project_to_latest_checkpoint, latest_project_checkpoint, record_project_checkpoint,
+    CheckpointError, CheckpointSuccessSource, ProjectCheckpoint, ProjectCheckpointDiff,
+    ProjectCheckpointRequest,
 };
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
 use crate::config::{
@@ -222,7 +223,7 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
         args,
         &["--database", "--project", "--success-source", "--observed-at"],
         &[],
-        &["--latest"],
+        &["--latest", "--diff-latest"],
     )?;
 
     let project_id = options
@@ -231,6 +232,28 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
+
+    if options.flag("--latest") && options.flag("--diff-latest") {
+        return Err(CliError::Usage(
+            "--latest and --diff-latest are mutually exclusive".to_owned(),
+        ));
+    }
+
+    if options.flag("--diff-latest") {
+        if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
+            return Err(CliError::Usage(
+                "--diff-latest cannot be combined with --success-source or --observed-at"
+                    .to_owned(),
+            ));
+        }
+        let diff = compare_project_to_latest_checkpoint(&database, project_id)?;
+        return Ok(CommandOutput {
+            value: json!({
+                "project": project_id,
+                "diff": diff.as_ref().map(project_checkpoint_diff_to_json),
+            }),
+        });
+    }
 
     if options.flag("--latest") {
         if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
@@ -275,6 +298,24 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             "recorded": true,
             "checkpoint": project_checkpoint_to_json(&checkpoint),
         }),
+    })
+}
+
+fn project_checkpoint_diff_to_json(diff: &ProjectCheckpointDiff) -> Value {
+    json!({
+        "checkpoint_id": diff.checkpoint_id,
+        "project_id": diff.project_id,
+        "checkpoint_observed_at": diff.checkpoint_observed_at,
+        "project_state_changed": diff.project_state_changed,
+        "project_environment_changed": diff.project_environment_changed,
+        "git_head_before": diff.git_head_before,
+        "git_head_now": diff.git_head_now,
+        "git_head_changed": diff.git_head_changed,
+        "runtime_added": diff.runtime_added,
+        "runtime_removed": diff.runtime_removed,
+        "runtime_changed": diff.runtime_changed,
+        "changed": diff.changed,
+        "causation": "not-inferred",
     })
 }
 
@@ -757,7 +798,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest)\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -934,6 +975,61 @@ mod tests {
             latest.value["latest"]["checkpoint_id"],
             recorded.value["checkpoint"]["checkpoint_id"]
         );
+    }
+
+    #[test]
+    fn project_checkpoint_diff_latest_reports_changes_without_causation_claim() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--success-source".to_owned(),
+            "tests-passed".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "fedcba9876543210fedcba9876543210fedcba98",
+                    "last_commit_at": "2026-09-20T20:06:00Z",
+                    "remote": null,
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--diff-latest".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["diff"]["changed"], true);
+        assert_eq!(output.value["diff"]["git_head_changed"], true);
+        assert_eq!(output.value["diff"]["causation"], "not-inferred");
     }
 
     #[test]
