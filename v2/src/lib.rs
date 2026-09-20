@@ -10,6 +10,7 @@ pub mod checkpoints;
 pub mod cli;
 pub mod collectors;
 pub mod config;
+pub mod correlation;
 pub mod core_scan;
 pub mod coverage;
 pub mod developer_scan;
