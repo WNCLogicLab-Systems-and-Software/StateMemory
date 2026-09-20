@@ -399,6 +399,8 @@ Failure-boundary observations are separate from candidate changes. A bounded pro
 
 Pre-failure windows are optional derived views over existing evidence. They are independently queried within a caller-selected bounded interval before the first failure so ordinary timeline truncation cannot hide near-failure candidates. Window membership is temporal only and does not imply greater likelihood or causal weight.
 
+Recovery correlation is an explicitly historical view. Current diagnosis remains anchored to the latest known-good checkpoint. A caller may instead select an older checkpoint ID to replay a completed incident; the first later explicit known-good checkpoint after the first failure becomes the observed recovery boundary. Evidence between failure and recovery is temporal context only and does not identify a fix.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
