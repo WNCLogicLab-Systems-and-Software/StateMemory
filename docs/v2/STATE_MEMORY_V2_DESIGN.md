@@ -1,6 +1,6 @@
 # StateMemory V2 — Rust Architecture and Migration Design
 
-Status: **Approved direction / implementation foundation**
+Status: **V1 parity locally verified at f36fbcf; Phase 3 Core PC profile active**
 Branch: `v2/rust-foundation`
 V1 behavioral authority: Python implementation on `development`
 
@@ -351,7 +351,11 @@ Port V1 developer/runtime/package collectors without broadening semantics.
 Exit gate: V2 can reproduce V1's developer-workstation evidence on the same machine/fixtures.
 
 ### Phase 3 — Core PC profile
+**Status: active after locally verified V1-parity checkpoint `f36fbcf`.**
+
 Add hardware, graphics, storage, network, desktop, peripherals, service reliability and health collectors.
+
+Phase 3 changes must preserve the verified V1 compatibility surface and create new explicit verification debt rather than weakening the parity baseline.
 
 ### Phase 4 — Developer V2 profile
 Add containers, richer build/test/toolchain state and known-good project checkpoints.
