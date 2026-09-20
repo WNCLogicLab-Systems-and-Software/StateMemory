@@ -1,11 +1,13 @@
 use crate::collectors::core::{collect_core_preview, CoreCollectorResult, CorePaths};
 use crate::storage::{current_revision, initialize_database, StorageError};
+use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
 use crate::v2_observation::{record_v2_observation, remove_v2_observation};
 use crate::v2_storage::{
     initialize_v2_extension, list_v2_states, put_v2_coverage, v2_current_revision,
 };
 use std::collections::HashSet;
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreScanResult {
@@ -16,12 +18,42 @@ pub struct CoreScanResult {
     pub v1_revision_before: i64,
     pub v1_revision_after: i64,
     pub v2_revision: i64,
+    pub snapshot_path: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum CoreScanError {
+    Storage(StorageError),
+    Snapshot(V2SnapshotError),
+}
+
+impl fmt::Display for CoreScanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Snapshot(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CoreScanError {}
+
+impl From<StorageError> for CoreScanError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<V2SnapshotError> for CoreScanError {
+    fn from(value: V2SnapshotError) -> Self {
+        Self::Snapshot(value)
+    }
 }
 
 pub fn run_core_scan(
     database_path: &Path,
     observed_at: &str,
-) -> Result<CoreScanResult, StorageError> {
+) -> Result<CoreScanResult, CoreScanError> {
     run_core_scan_with_paths(database_path, observed_at, &CorePaths::default())
 }
 
@@ -29,7 +61,7 @@ pub fn run_core_scan_with_paths(
     database_path: &Path,
     observed_at: &str,
     paths: &CorePaths,
-) -> Result<CoreScanResult, StorageError> {
+) -> Result<CoreScanResult, CoreScanError> {
     initialize_database(database_path)?;
     initialize_v2_extension(database_path)?;
 
@@ -93,6 +125,12 @@ pub fn run_core_scan_with_paths(
         )?;
     }
 
+    let snapshot_path = database_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("export/current-v2.json");
+    publish_v2_snapshot(database_path, &snapshot_path, observed_at)?;
+
     Ok(CoreScanResult {
         collectors: results.len(),
         evidence: evidence_count,
@@ -101,6 +139,7 @@ pub fn run_core_scan_with_paths(
         v1_revision_before,
         v1_revision_after: current_revision(database_path)?,
         v2_revision: v2_current_revision(database_path)?,
+        snapshot_path,
     })
 }
 
@@ -194,6 +233,12 @@ mod tests {
         assert!(get_v2_state(&database, "core-os", "system:os")
             .unwrap()
             .is_some());
+        assert!(result.snapshot_path.exists());
+        assert!(!database
+            .parent()
+            .unwrap()
+            .join("export/current-v1.json")
+            .exists());
     }
 
     #[test]
