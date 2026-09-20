@@ -357,6 +357,8 @@ Add hardware, graphics, storage, network, desktop, peripherals, service reliabil
 
 Phase 3 changes must preserve the verified V1 compatibility surface and create new explicit verification debt rather than weakening the parity baseline.
 
+V2-only evidence is persisted through additive `v2_*` extension tables with an independent revision counter and `current-v2.json` projection. The V1 `schema_version`, `events`, `observed_states`, revision counter, and `current-v1.json` remain compatibility surfaces and are not repurposed for Phase 3 data.
+
 ### Phase 4 — Developer V2 profile
 Add containers, richer build/test/toolchain state and known-good project checkpoints.
 
