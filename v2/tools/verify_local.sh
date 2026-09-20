@@ -575,6 +575,51 @@ assert outcome_state == {
     "status": "failed",
     "source_label": "cargo-test",
 }
+
+windowed = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "project-diagnose",
+            "--database",
+            str(database),
+            "--project",
+            "demo",
+            "--limit",
+            "32",
+            "--pre-failure-window-minutes",
+            "1",
+        ],
+        text=True,
+    )
+)["diagnostic"]
+window = windowed["pre_failure_evidence_window"]
+assert window is not None
+assert window["minutes"] == 1
+assert window["end_at"].startswith("2026-09-20T20:25:00")
+assert window["start_at"].startswith("2026-09-20T20:24:00")
+assert window["truncated"] is False
+assert window["interpretation"] == "bounded-pre-failure-temporal-window"
+assert window["causation"] == "not-inferred"
+
+window_ids = {
+    (item["source_stream"], item["event_id"])
+    for item in window["candidate_event_refs"]
+}
+near_candidates = {
+    (item["source_stream"], item["event_id"])
+    for item in windowed["candidate_changes"]
+    if item["occurred_at"] == "2026-09-20T20:24:00Z"
+}
+older_candidates = {
+    (item["source_stream"], item["event_id"])
+    for item in windowed["candidate_changes"]
+    if item["occurred_at"] == "2026-09-20T20:23:00Z"
+}
+assert near_candidates
+assert window_ids == near_candidates
+assert not (window_ids & older_candidates)
+
 print(
     "first failure",
     failure["occurred_at"],
@@ -582,6 +627,8 @@ print(
     failure["status"],
     "prior candidates",
     len(failure_ids),
+    "1-minute window candidates",
+    len(window_ids),
 )
 PY
 
