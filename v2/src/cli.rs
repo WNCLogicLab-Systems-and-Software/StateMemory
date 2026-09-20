@@ -5,6 +5,7 @@ use crate::config::{
     load_observer_config, ConfigError,
 };
 use crate::importer::{import_event_candidates, ImportError};
+use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -13,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 #[derive(Debug)]
@@ -22,6 +24,7 @@ pub enum CliError {
     Storage(StorageError),
     Scan(ScanError),
     Import(ImportError),
+    Resident(ResidentServiceError),
     Io(std::io::Error),
 }
 
@@ -33,6 +36,7 @@ impl fmt::Display for CliError {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
+            Self::Resident(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
     }
@@ -64,6 +68,12 @@ impl From<ImportError> for CliError {
     }
 }
 
+impl From<ResidentServiceError> for CliError {
+    fn from(value: ResidentServiceError) -> Self {
+        Self::Resident(value)
+    }
+}
+
 impl From<std::io::Error> for CliError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
@@ -83,6 +93,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
     match command {
         "scan" => execute_scan(&args[1..]),
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
+        "observe" => execute_observe(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
         }),
@@ -244,6 +255,62 @@ fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
     })
 }
 
+static OBSERVE_STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_observe_stop(_signal: libc::c_int) {
+    OBSERVE_STOP.store(true, Ordering::Release);
+}
+
+fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--generated-root",
+            "--runtime-dir",
+        ],
+        &[],
+        &[],
+    )?;
+
+    let config_path = options.one_path("--config");
+    let database = options.one_path("--database");
+    let projects = options.one_path("--projects-root");
+    let generated = options.one_path("--generated-root");
+    let runtime_dir = options.one_path("--runtime-dir");
+
+    let config = load_observer_config(
+        config_path.as_deref(),
+        database.as_deref(),
+        projects.as_deref(),
+        generated.as_deref(),
+    )?;
+
+    OBSERVE_STOP.store(false, Ordering::Release);
+    install_observe_signal_handlers();
+    run_resident_service(config, &OBSERVE_STOP, runtime_dir.as_deref())?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "observer": "stopped",
+            "authority": "observation-only",
+        }),
+    })
+}
+
+#[cfg(unix)]
+fn install_observe_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGINT, request_observe_stop as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, request_observe_stop as libc::sighandler_t);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_observe_signal_handlers() {}
+
 #[derive(Debug, Default)]
 struct ParsedOptions {
     one: BTreeMap<String, String>,
@@ -364,7 +431,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
