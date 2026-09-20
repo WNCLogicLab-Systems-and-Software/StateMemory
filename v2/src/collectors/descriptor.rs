@@ -218,8 +218,9 @@ fn toml_string_in_section(text: &str, section: &str, key: &str) -> Option<String
         if raw_value.len() < 2 {
             return None;
         }
-        let quoted = (raw_value.starts_with('"') && raw_value.ends_with('"'))
-            || (raw_value.starts_with(''') && raw_value.ends_with('''));
+        let bytes = raw_value.as_bytes();
+        let quoted = (bytes.first() == Some(&34) && bytes.last() == Some(&34))
+            || (bytes.first() == Some(&39) && bytes.last() == Some(&39));
         if !quoted {
             return None;
         }
