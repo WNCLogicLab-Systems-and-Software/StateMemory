@@ -821,7 +821,7 @@ fn parse_mountinfo_line(line: &str) -> Option<ParsedMountInfo> {
     })
 }
 
-fn classify_mount<'a>(mount_point: &str, source: &str) -> Option<&'a str> {
+fn classify_mount(mount_point: &str, source: &str) -> Option<&'static str> {
     if mount_point == "/" {
         return Some("root");
     }
