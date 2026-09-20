@@ -34,7 +34,7 @@ pub fn discover_apt_history_logs(apt_directory: &Path) -> Vec<PathBuf> {
         }
     }
 
-    rotated.sort_by(|left, right| right.0.cmp(&left.0));
+    rotated.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let mut ordered = rotated
         .into_iter()
         .map(|(_, path)| path)
