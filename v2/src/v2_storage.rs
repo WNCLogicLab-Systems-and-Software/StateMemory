@@ -1,4 +1,8 @@
 use crate::storage::{make_event_key, StorageError};
+use crate::v2_protocol::{
+    validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
+    validate_v2_timestamp_text,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -147,9 +151,14 @@ pub fn put_v2_state(
     observed_at: &str,
     state: &Value,
 ) -> Result<(), StorageError> {
-    if !state.is_object() {
-        return Err(StorageError::Invalid("V2 observed state must be an object"));
-    }
+    validate_v2_label_text(state_type)
+        .map_err(|_| StorageError::Invalid("invalid V2 state type"))?;
+    validate_v2_subject_text(subject)
+        .map_err(|_| StorageError::Invalid("invalid V2 state subject"))?;
+    validate_v2_timestamp_text(observed_at)
+        .map_err(|_| StorageError::Invalid("invalid V2 observed_at"))?;
+    validate_v2_structural_object(state)
+        .map_err(|_| StorageError::Invalid("V2 state violates privacy protocol"))?;
 
     let state_json = serde_json::to_string(state)?;
     let state_hash = sha256_hex(state_json.as_bytes());
@@ -276,6 +285,25 @@ pub fn record_v2_event(
     database_path: &Path,
     event: NewV2Event<'_>,
 ) -> Result<i64, StorageError> {
+    validate_v2_timestamp_text(event.occurred_at)
+        .map_err(|_| StorageError::Invalid("invalid V2 event occurred_at"))?;
+    validate_v2_timestamp_text(event.recorded_at)
+        .map_err(|_| StorageError::Invalid("invalid V2 event recorded_at"))?;
+    for value in [event.event_type, event.category, event.source, event.confidence] {
+        validate_v2_label_text(value)
+            .map_err(|_| StorageError::Invalid("invalid V2 event label"))?;
+    }
+    validate_v2_subject_text(event.subject)
+        .map_err(|_| StorageError::Invalid("invalid V2 event subject"))?;
+    for state in [event.before_state, event.after_state].into_iter().flatten() {
+        validate_v2_structural_object(state)
+            .map_err(|_| StorageError::Invalid("V2 event state violates privacy protocol"))?;
+    }
+    if let Some(details) = event.details {
+        validate_v2_structural_object(details)
+            .map_err(|_| StorageError::Invalid("V2 event details violate privacy protocol"))?;
+    }
+
     let event_key = make_event_key(
         event.occurred_at,
         event.event_type,
@@ -332,6 +360,18 @@ pub fn put_v2_coverage(
     observed_at: &str,
     reason_code: Option<&str>,
 ) -> Result<(), StorageError> {
+    validate_v2_label_text(collector_id)
+        .map_err(|_| StorageError::Invalid("invalid V2 collector id"))?;
+    validate_v2_timestamp_text(observed_at)
+        .map_err(|_| StorageError::Invalid("invalid V2 coverage observed_at"))?;
+    if let Some(reason) = reason_code {
+        if reason.is_empty()
+            || reason.len() > 128
+            || reason.chars().any(char::is_control)
+        {
+            return Err(StorageError::Invalid("invalid V2 coverage reason"));
+        }
+    }
     if !matches!(coverage_status, "healthy" | "degraded" | "unavailable") {
         return Err(StorageError::Invalid("invalid V2 coverage status"));
     }
@@ -375,6 +415,26 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn storage_rejects_secret_prone_state_before_persistence() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        assert!(put_v2_state(
+            &database,
+            "core-hardware",
+            "system:hardware",
+            "2026-09-20T19:30:00Z",
+            &json!({"serial_number": "must-not-store"}),
+        )
+        .is_err());
+        assert!(get_v2_state(&database, "core-hardware", "system:hardware")
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn extension_tables_do_not_change_v1_schema_version() {
