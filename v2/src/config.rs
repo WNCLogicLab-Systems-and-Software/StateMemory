@@ -82,7 +82,7 @@ pub fn resolved_uv_root(config: &ProvenanceConfig) -> PathBuf {
     if let Some(path) = nonempty_env("XDG_DATA_HOME") {
         return PathBuf::from(path).join("uv").join("python");
     }
-    home_dir().join(".local").join("share").join("uv").join("python")
+    home_dir()\n        .join(".local")\n        .join("share")\n        .join("uv")\n        .join("python")
 }
 
 pub fn resolved_rustup_root(config: &ProvenanceConfig) -> PathBuf {
@@ -136,6 +136,6 @@ mod tests {
         };
         assert_eq!(resolved_nvm_root(&provenance), root.path().join("nvm"));
         assert_eq!(resolved_uv_root(&provenance), root.path().join("uv"));
-        assert_eq!(resolved_rustup_root(&provenance), root.path().join("rustup"));
+        assert_eq!(\n            resolved_rustup_root(&provenance),\n            root.path().join("rustup")\n        );
     }
 }
