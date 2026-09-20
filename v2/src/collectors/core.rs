@@ -1,6 +1,8 @@
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreEvidence {
@@ -29,6 +31,8 @@ pub struct CorePaths {
     pub net_root: PathBuf,
     pub power_root: PathBuf,
     pub thermal_root: PathBuf,
+    pub sound_root: PathBuf,
+    pub input_root: PathBuf,
 }
 
 impl Default for CorePaths {
@@ -45,6 +49,8 @@ impl Default for CorePaths {
             net_root: PathBuf::from("/sys/class/net"),
             power_root: PathBuf::from("/sys/class/power_supply"),
             thermal_root: PathBuf::from("/sys/class/thermal"),
+            sound_root: PathBuf::from("/sys/class/sound"),
+            input_root: PathBuf::from("/sys/class/input"),
         }
     }
 }
@@ -58,6 +64,10 @@ pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
         collect_network(paths),
         collect_power(paths),
         collect_thermal(paths),
+        collect_desktop_session_from_env(),
+        collect_audio(paths),
+        collect_input_peripherals(paths),
+        collect_user_service_failures(),
     ]
 }
 
@@ -528,6 +538,271 @@ pub fn collect_thermal(paths: &CorePaths) -> CoreCollectorResult {
     }
 }
 
+
+pub fn collect_desktop_session_from_env() -> CoreCollectorResult {
+    let values = std::env::vars().collect::<BTreeMap<_, _>>();
+    collect_desktop_session(&values)
+}
+
+pub fn collect_desktop_session(values: &BTreeMap<String, String>) -> CoreCollectorResult {
+    let mut state = Map::new();
+
+    for (field, environment) in [
+        ("current_desktop", "XDG_CURRENT_DESKTOP"),
+        ("session_desktop", "XDG_SESSION_DESKTOP"),
+        ("session_type", "XDG_SESSION_TYPE"),
+        ("desktop_session", "DESKTOP_SESSION"),
+        ("kde_session_version", "KDE_SESSION_VERSION"),
+    ] {
+        if let Some(value) = values
+            .get(environment)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+        {
+            state.insert(field.to_owned(), Value::String(value.to_owned()));
+        }
+    }
+
+    if let Some(value) = values
+        .get("KDE_FULL_SESSION")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+    {
+        state.insert(
+            "kde_full_session".to_owned(),
+            Value::Bool(matches!(value.as_str(), "true" | "1")),
+        );
+    }
+
+    let complete = state.contains_key("session_type") && state.contains_key("current_desktop");
+    CoreCollectorResult {
+        collector_id: "core-desktop-session".to_owned(),
+        complete,
+        status: if complete {
+            None
+        } else {
+            Some("partial-session-environment".to_owned())
+        },
+        evidence: if state.is_empty() {
+            Vec::new()
+        } else {
+            vec![CoreEvidence {
+                subject: "session:desktop".to_owned(),
+                state: Value::Object(state),
+            }]
+        },
+    }
+}
+
+pub fn collect_audio(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.sound_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-audio".to_owned(),
+                complete: false,
+                status: Some("sound-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut cards = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .map(is_sound_card_name)
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    cards.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+    for card in cards {
+        let Some(name) = card.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let mut state = Map::new();
+        state.insert("name".to_owned(), Value::String(name.to_owned()));
+
+        match read_trimmed(&card.join("id")) {
+            Some(value) => {
+                state.insert("id".to_owned(), Value::String(value));
+            }
+            None => partial = true,
+        }
+
+        if let Some(driver) = symlink_basename(&card.join("device/driver")) {
+            state.insert("driver".to_owned(), Value::String(driver));
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("audio:{name}"),
+            state: Value::Object(state),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-audio".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-audio-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+pub fn collect_input_peripherals(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.input_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-input".to_owned(),
+                complete: false,
+                status: Some("input-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut events = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .map(is_input_event_name)
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    events.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+    for event in events {
+        let Some(name) = event.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let mut state = Map::new();
+        state.insert("event".to_owned(), Value::String(name.to_owned()));
+
+        match read_trimmed(&event.join("device/name")) {
+            Some(value) => {
+                state.insert("device_name".to_owned(), Value::String(value));
+            }
+            None => partial = true,
+        }
+
+        if let Some(modalias) = read_trimmed(&event.join("device/modalias")) {
+            state.insert("modalias".to_owned(), Value::String(modalias));
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("input:{name}"),
+            state: Value::Object(state),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-input".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-input-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+pub fn collect_user_service_failures() -> CoreCollectorResult {
+    const MAX_SYSTEMCTL_OUTPUT_BYTES: usize = 64 * 1024;
+
+    let output = match Command::new("systemctl")
+        .args([
+            "--user",
+            "--failed",
+            "--no-legend",
+            "--plain",
+            "--no-pager",
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-user-services".to_owned(),
+                complete: false,
+                status: Some("systemctl-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    if output.stdout.len() > MAX_SYSTEMCTL_OUTPUT_BYTES {
+        return CoreCollectorResult {
+            collector_id: "core-user-services".to_owned(),
+            complete: false,
+            status: Some("systemctl-output-too-large".to_owned()),
+            evidence: Vec::new(),
+        };
+    }
+
+    if !output.status.success() && output.stdout.is_empty() {
+        return CoreCollectorResult {
+            collector_id: "core-user-services".to_owned(),
+            complete: false,
+            status: Some("user-systemd-unavailable".to_owned()),
+            evidence: Vec::new(),
+        };
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    collect_user_service_failures_from_text(&text)
+}
+
+pub fn collect_user_service_failures_from_text(text: &str) -> CoreCollectorResult {
+    let mut evidence = Vec::new();
+
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let columns = line.split_whitespace().collect::<Vec<_>>();
+        if columns.len() < 4 {
+            continue;
+        }
+
+        let unit = columns[0];
+        let load = columns[1];
+        let active = columns[2];
+        let sub = columns[3];
+
+        if !safe_systemd_unit_name(unit) {
+            continue;
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("user-service:{unit}"),
+            state: json!({
+                "unit": unit,
+                "load": load,
+                "active": active,
+                "sub": sub,
+            }),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-user-services".to_owned(),
+        complete: true,
+        status: None,
+        evidence,
+    }
+}
+
 pub fn preview_to_json(results: &[CoreCollectorResult]) -> Value {
     Value::Array(
         results
@@ -621,6 +896,36 @@ fn include_block_device(path: &Path) -> bool {
     !(name.starts_with("loop") || name.starts_with("ram"))
 }
 
+
+fn is_sound_card_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("card") else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_input_event_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("event") else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn safe_systemd_unit_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'.' | b'_' | b'-' | b'@' | b':' | b'\\')
+        })
+        && (value.ends_with(".service")
+            || value.ends_with(".socket")
+            || value.ends_with(".timer")
+            || value.ends_with(".path")
+            || value.ends_with(".mount")
+            || value.ends_with(".target"))
+}
+
 fn is_drm_card_name(name: &str) -> bool {
     let Some(suffix) = name.strip_prefix("card") else {
         return false;
@@ -683,6 +988,8 @@ mod tests {
             net_root: root.join("sys/class/net"),
             power_root: root.join("sys/class/power_supply"),
             thermal_root: root.join("sys/class/thermal"),
+            sound_root: root.join("sys/class/sound"),
+            input_root: root.join("sys/class/input"),
         }
     }
 
@@ -841,6 +1148,81 @@ mod tests {
             result.evidence[0].state["temperature_millicelsius"],
             47500
         );
+    }
+
+    #[test]
+    fn desktop_session_collects_only_allowlisted_environment_fields() {
+        let values = BTreeMap::from([
+            ("XDG_CURRENT_DESKTOP".to_owned(), "KDE".to_owned()),
+            ("XDG_SESSION_DESKTOP".to_owned(), "KDE".to_owned()),
+            ("XDG_SESSION_TYPE".to_owned(), "wayland".to_owned()),
+            ("DESKTOP_SESSION".to_owned(), "plasma".to_owned()),
+            ("KDE_SESSION_VERSION".to_owned(), "6".to_owned()),
+            ("USER".to_owned(), "must-not-be-read".to_owned()),
+            ("HOSTNAME".to_owned(), "must-not-be-read".to_owned()),
+            ("SSH_AUTH_SOCK".to_owned(), "must-not-be-read".to_owned()),
+        ]);
+
+        let result = collect_desktop_session(&values);
+        assert!(result.complete);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("wayland"));
+        assert!(serialized.contains("KDE"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("USER"));
+        assert!(!serialized.contains("HOSTNAME"));
+    }
+
+    #[test]
+    fn audio_collector_omits_device_serials() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let card = paths.sound_root.join("card0");
+        write(&card.join("id"), "NVidia\\n");
+        write(&card.join("device/serial"), "must-not-be-read\\n");
+
+        let result = collect_audio(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("NVidia"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("serial"));
+    }
+
+    #[test]
+    fn input_collector_records_name_and_modalias_without_unique_identity() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let event = paths.input_root.join("event4");
+        write(&event.join("device/name"), "Example Keyboard\\n");
+        write(&event.join("device/modalias"), "input:b0003v1234p5678e0001\\n");
+        write(&event.join("device/uniq"), "must-not-be-read\\n");
+
+        let result = collect_input_peripherals(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("Example Keyboard"));
+        assert!(serialized.contains("v1234p5678"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("uniq"));
+    }
+
+    #[test]
+    fn service_reliability_parser_keeps_only_unit_and_states() {
+        let result = collect_user_service_failures_from_text(
+            "example.service loaded failed failed Secret description text here\\n\
+             helper.timer loaded failed failed Another description\\n",
+        );
+
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 2);
+        let serialized = serde_json::to_string(&preview_to_json(&[result])).unwrap();
+        assert!(serialized.contains("example.service"));
+        assert!(serialized.contains("failed"));
+        assert!(!serialized.contains("Secret description"));
+        assert!(!serialized.contains("Another description"));
     }
 
     #[test]
