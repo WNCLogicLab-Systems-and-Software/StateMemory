@@ -11,6 +11,7 @@ pub mod checkpoints;
 pub mod collectors;
 pub mod config;
 pub mod core_scan;
+pub mod developer_scan;
 pub mod coverage;
 pub mod history;
 pub mod importer;
