@@ -1,4 +1,7 @@
 use crate::storage::{current_revision, StorageError};
+use crate::v2_protocol::{
+    validate_v2_snapshot, V2ProtocolError, MAX_V2_SNAPSHOT_BYTES,
+};
 use crate::v2_storage::{
     list_all_v2_states, list_v2_coverage, v2_current_revision, V2StateRecord,
 };
@@ -11,14 +14,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
-pub const MAX_V2_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
-
 #[derive(Debug)]
 pub enum V2SnapshotError {
     Storage(StorageError),
     Io(std::io::Error),
     Json(serde_json::Error),
     Security(&'static str),
+    Protocol(V2ProtocolError),
     TooLarge,
 }
 
@@ -29,6 +31,7 @@ impl fmt::Display for V2SnapshotError {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Json(error) => write!(formatter, "{error}"),
             Self::Security(message) => formatter.write_str(message),
+            Self::Protocol(error) => write!(formatter, "{error}"),
             Self::TooLarge => formatter.write_str("V2 snapshot exceeds bounded size"),
         }
     }
@@ -51,6 +54,12 @@ impl From<std::io::Error> for V2SnapshotError {
 impl From<serde_json::Error> for V2SnapshotError {
     fn from(value: serde_json::Error) -> Self {
         Self::Json(value)
+    }
+}
+
+impl From<V2ProtocolError> for V2SnapshotError {
+    fn from(value: V2ProtocolError) -> Self {
+        Self::Protocol(value)
     }
 }
 
@@ -110,6 +119,7 @@ pub fn build_v2_snapshot(
     if bytes.len() > MAX_V2_SNAPSHOT_BYTES {
         return Err(V2SnapshotError::TooLarge);
     }
+    validate_v2_snapshot(&snapshot)?;
     Ok(snapshot)
 }
 
@@ -222,6 +232,33 @@ mod tests {
         assert_eq!(snapshot["protocol"], "logiclab-statememory-v2");
         assert_eq!(snapshot["states"]["core-os"][0]["subject"], "system:os");
         assert!(snapshot["states"].get("runtime").is_none());
+    }
+
+    #[test]
+    fn v2_snapshot_rejects_forbidden_state_before_publication() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        put_v2_state(
+            &database,
+            "core-hardware",
+            "system:hardware",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "product_name": "Example",
+                "serial_number": "must-never-publish"
+            }),
+        )
+        .unwrap();
+
+        let error = build_v2_snapshot(&database, "2026-09-20T20:00:01Z").unwrap_err();
+        assert!(matches!(error, V2SnapshotError::Protocol(_)));
+        assert!(!database
+            .parent()
+            .unwrap()
+            .join("export/current-v2.json")
+            .exists());
     }
 
     #[test]
