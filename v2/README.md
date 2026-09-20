@@ -112,6 +112,33 @@ Persistent Phase 3 scans now use a separate additive SQLite namespace:
 
 The V2 snapshot protocol is separately validated before publication. V2 storage also rejects forbidden secret/identifier fields before they enter the V2 state/event journal. `statememoryd v2-history --summary` reads the isolated V2 event history without initializing or changing V2 state.
 
+## Verified Phase 3 Core checkpoint
+
+Commit `bb4ba8c` is the locally verified StateMemory V2 Core baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=29 FAIL=0 SKIP=0
+```
+
+That run verified the original V1-parity surface plus:
+
+- isolated V2 schema/state/event/coverage persistence;
+- independent V2 revisioning;
+- `core-preview` and `core-scan`;
+- V1 revision and `current-v1.json` preservation under Core V2 scans;
+- bounded/private `current-v2.json`;
+- recursive privacy validation before V2 persistence and publication;
+- read-only V2 history summary;
+- invalid-timestamp non-mutation;
+- Core collector tests for OS/kernel/boot, hardware, storage, graphics/display, networking, power, thermal, pressure, desktop/session, audio/input, USB, filesystems, and failed user/system services;
+- full Rust format/check/test/build;
+- Clippy with warnings denied;
+- complete Python V1 regression and V1↔V2 shadow snapshot parity.
+
+Python V1 remains the active service. This checkpoint verifies the Core V2 batch; it is not service-promotion evidence.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
@@ -157,8 +184,8 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
    - executable CLI/service wiring — verified
    - live-event/resident service wiring — verified by Rust test suite
    - user-systemd deployment units — verified by Rust test suite + dry-run
-6. Core PC profile — **IN PROGRESS**
-7. Personal Desktop and Developer V2 profiles — pending
+6. Core PC profile — **LOCALLY VERIFIED**
+7. Personal Desktop and Developer V2 profiles — **DEVELOPER V2 IN PROGRESS**
 8. Gaming profile — pending
 9. known-good checkpoints and historical correlation — pending
 10. shadow comparison and explicit service promotion — pending
