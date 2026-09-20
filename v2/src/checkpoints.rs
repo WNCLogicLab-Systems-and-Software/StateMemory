@@ -2,7 +2,8 @@ use crate::storage::{
     current_revision, get_observed_state, list_observed_states, StorageError,
 };
 use crate::v2_protocol::{
-    validate_v2_label_text, validate_v2_subject_text, validate_v2_timestamp_text,
+    validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
+    validate_v2_timestamp_text,
 };
 use crate::v2_storage::{
     initialize_v2_extension, record_v2_event, v2_current_revision, NewV2Event,
@@ -145,6 +146,8 @@ pub fn record_project_checkpoint(
         "git_head": git_head,
         "runtime_evidence": runtime_evidence,
     });
+    validate_v2_structural_object(&evidence)
+        .map_err(|_| CheckpointError::Invalid("checkpoint evidence violates V2 privacy protocol"))?;
     let evidence_hash = hash_json(&evidence)?;
     let v1_revision = current_revision(database_path)?;
     let v2_revision = v2_current_revision(database_path)?;
@@ -153,13 +156,11 @@ pub fn record_project_checkpoint(
         request.project_id,
         request.observed_at,
         request.success_source.as_str(),
-        v1_revision,
-        v2_revision,
         &evidence_hash,
     );
 
     let connection = Connection::open(database_path)?;
-    connection.execute(
+    let inserted = connection.execute(
         "
         INSERT INTO v2_checkpoints (
             checkpoint_id, checkpoint_type, subject, observed_at, status,
@@ -177,7 +178,13 @@ pub fn record_project_checkpoint(
             serde_json::to_string(&evidence)?,
             evidence_hash,
         ],
-    )?;
+    )? > 0;
+
+    if !inserted {
+        return get_project_checkpoint(database_path, &checkpoint_id)?.ok_or(
+            CheckpointError::Invalid("checkpoint conflict did not resolve to durable row"),
+        );
+    }
 
     let event_state = json!({
         "checkpoint_id": checkpoint_id,
@@ -323,13 +330,10 @@ fn checkpoint_id(
     project_id: &str,
     observed_at: &str,
     success_source: &str,
-    v1_revision: i64,
-    v2_revision: i64,
     evidence_hash: &str,
 ) -> String {
-    let payload = format!(
-        "project\0{project_id}\0{observed_at}\0{success_source}\0{v1_revision}\0{v2_revision}\0{evidence_hash}"
-    );
+    let payload =
+        format!("project\0{project_id}\0{observed_at}\0{success_source}\0{evidence_hash}");
     let digest = Sha256::digest(payload.as_bytes());
     let suffix = digest[..12]
         .iter()
@@ -473,7 +477,15 @@ mod tests {
         let count: i64 = connection
             .query_row("SELECT COUNT(*) FROM v2_checkpoints", [], |row| row.get(0))
             .unwrap();
+        let events: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM v2_events WHERE event_type = 'project_checkpoint_recorded'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 1);
+        assert_eq!(events, 1);
     }
 
     #[test]
