@@ -37,6 +37,8 @@ pub struct CorePaths {
     pub thermal_root: PathBuf,
     pub sound_root: PathBuf,
     pub input_root: PathBuf,
+    pub usb_root: PathBuf,
+    pub mountinfo: PathBuf,
 }
 
 impl Default for CorePaths {
@@ -55,6 +57,8 @@ impl Default for CorePaths {
             thermal_root: PathBuf::from("/sys/class/thermal"),
             sound_root: PathBuf::from("/sys/class/sound"),
             input_root: PathBuf::from("/sys/class/input"),
+            usb_root: PathBuf::from("/sys/bus/usb/devices"),
+            mountinfo: PathBuf::from("/proc/self/mountinfo"),
         }
     }
 }
@@ -78,6 +82,8 @@ pub fn collect_core_path_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> 
         collect_thermal(paths),
         collect_audio(paths),
         collect_input_peripherals(paths),
+        collect_usb_peripherals(paths),
+        collect_filesystems(paths),
     ]
 }
 
@@ -628,6 +634,223 @@ pub fn collect_thermal(paths: &CorePaths) -> CoreCollectorResult {
 }
 
 
+
+pub fn collect_usb_peripherals(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.usb_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-usb".to_owned(),
+                complete: false,
+                status: Some("usb-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut devices = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.join("idVendor").is_file() && path.join("idProduct").is_file())
+        .collect::<Vec<_>>();
+    devices.sort();
+
+    let mut grouped = BTreeMap::<(String, String, String, String, String), u64>::new();
+    let mut partial = false;
+    for device in devices {
+        let Some(vendor_id) = read_trimmed(&device.join("idVendor")) else {
+            partial = true;
+            continue;
+        };
+        let Some(product_id) = read_trimmed(&device.join("idProduct")) else {
+            partial = true;
+            continue;
+        };
+        let device_class = read_trimmed(&device.join("bDeviceClass")).unwrap_or_default();
+        let manufacturer = read_trimmed(&device.join("manufacturer"))
+            .and_then(|value| bounded_identity_value(&value, 128))
+            .unwrap_or_default();
+        let product = read_trimmed(&device.join("product"))
+            .and_then(|value| bounded_identity_value(&value, 128))
+            .unwrap_or_default();
+
+        *grouped
+            .entry((
+                vendor_id,
+                product_id,
+                device_class,
+                manufacturer,
+                product,
+            ))
+            .or_insert(0) += 1;
+    }
+
+    let evidence = grouped
+        .into_iter()
+        .map(
+            |((vendor_id, product_id, device_class, manufacturer, product), count)| {
+                let subject = format!(
+                    "usb:{}",
+                    stable_fingerprint(&[
+                        &vendor_id,
+                        &product_id,
+                        &device_class,
+                        &manufacturer,
+                        &product,
+                    ])
+                );
+                let mut state = Map::new();
+                state.insert("vendor_id".to_owned(), Value::String(vendor_id));
+                state.insert("product_id".to_owned(), Value::String(product_id));
+                if !device_class.is_empty() {
+                    state.insert("device_class".to_owned(), Value::String(device_class));
+                }
+                if !manufacturer.is_empty() {
+                    state.insert("manufacturer".to_owned(), Value::String(manufacturer));
+                }
+                if !product.is_empty() {
+                    state.insert("product".to_owned(), Value::String(product));
+                }
+                state.insert("count".to_owned(), Value::Number(count.into()));
+                CoreEvidence {
+                    subject,
+                    state: Value::Object(state),
+                }
+            },
+        )
+        .collect();
+
+    CoreCollectorResult {
+        collector_id: "core-usb".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-usb-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+pub fn collect_filesystems(paths: &CorePaths) -> CoreCollectorResult {
+    let text = match fs::read_to_string(&paths.mountinfo) {
+        Ok(text) => text,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-filesystems".to_owned(),
+                complete: false,
+                status: Some("mountinfo-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    collect_filesystems_from_mountinfo(&text)
+}
+
+pub fn collect_filesystems_from_mountinfo(text: &str) -> CoreCollectorResult {
+    let mut evidence = Vec::new();
+    let mut partial = false;
+
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let Some(parsed) = parse_mountinfo_line(line) else {
+            partial = true;
+            continue;
+        };
+        let Some(mount_class) = classify_mount(&parsed.mount_point, &parsed.source) else {
+            continue;
+        };
+
+        let subject = format!(
+            "filesystem:{}",
+            stable_fingerprint(&[
+                &parsed.major_minor,
+                mount_class,
+                &parsed.filesystem_type,
+            ])
+        );
+        evidence.push(CoreEvidence {
+            subject,
+            state: json!({
+                "mount_class": mount_class,
+                "filesystem_type": parsed.filesystem_type,
+                "major_minor": parsed.major_minor,
+                "read_only": parsed
+                    .mount_options
+                    .split(',')
+                    .any(|option| option == "ro"),
+            }),
+        });
+    }
+
+    evidence.sort_by(|left, right| left.subject.cmp(&right.subject));
+    CoreCollectorResult {
+        collector_id: "core-filesystems".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-mountinfo-parse".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedMountInfo {
+    major_minor: String,
+    mount_point: String,
+    mount_options: String,
+    filesystem_type: String,
+    source: String,
+}
+
+fn parse_mountinfo_line(line: &str) -> Option<ParsedMountInfo> {
+    let fields = line.split_whitespace().collect::<Vec<_>>();
+    let separator = fields.iter().position(|value| *value == "-")?;
+    if separator < 6 || fields.len() <= separator + 2 {
+        return None;
+    }
+
+    Some(ParsedMountInfo {
+        major_minor: fields[2].to_owned(),
+        mount_point: unescape_mountinfo(fields[4]),
+        mount_options: fields[5].to_owned(),
+        filesystem_type: fields[separator + 1].to_owned(),
+        source: unescape_mountinfo(fields[separator + 2]),
+    })
+}
+
+fn classify_mount<'a>(mount_point: &str, source: &str) -> Option<&'a str> {
+    if mount_point == "/" {
+        return Some("root");
+    }
+    if mount_point == "/home" {
+        return Some("home");
+    }
+    if matches!(mount_point, "/boot" | "/boot/efi") {
+        return Some("boot");
+    }
+    if mount_point.starts_with("/run/media/") || mount_point.starts_with("/media/") {
+        return Some("removable");
+    }
+    if mount_point.starts_with("/mnt/") {
+        return Some("mounted");
+    }
+    if source.starts_with("/dev/") {
+        return Some("block");
+    }
+    None
+}
+
+fn unescape_mountinfo(value: &str) -> String {
+    value
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
 pub fn collect_desktop_session_from_env() -> CoreCollectorResult {
     let values = std::env::vars().collect::<BTreeMap<_, _>>();
     collect_desktop_session(&values)
@@ -1171,6 +1394,8 @@ mod tests {
             thermal_root: root.join("sys/class/thermal"),
             sound_root: root.join("sys/class/sound"),
             input_root: root.join("sys/class/input"),
+            usb_root: root.join("sys/bus/usb/devices"),
+            mountinfo: root.join("proc/self/mountinfo"),
         }
     }
 
@@ -1329,6 +1554,48 @@ mod tests {
             result.evidence[0].state["temperature_millicelsius"],
             47500
         );
+    }
+
+    #[test]
+    fn usb_collector_aggregates_structural_identity_without_serials() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        for name in ["1-1", "2-1"] {
+            let device = paths.usb_root.join(name);
+            write(&device.join("idVendor"), "046d\n");
+            write(&device.join("idProduct"), "c534\n");
+            write(&device.join("bDeviceClass"), "00\n");
+            write(&device.join("manufacturer"), "Example Corp\n");
+            write(&device.join("product"), "USB Receiver\n");
+            write(&device.join("serial"), "must-not-be-read\n");
+        }
+
+        let result = collect_usb_peripherals(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(result.evidence[0].state["count"], 2);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("046d"));
+        assert!(serialized.contains("USB Receiver"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("serial"));
+    }
+
+    #[test]
+    fn filesystem_collector_classifies_mounts_without_storing_paths() {
+        let text = "36 25 259:2 / / rw,relatime - ext4 /dev/nvme0n1p2 rw\n\
+40 36 8:1 / /run/media/dad/Backup rw,nosuid - ext4 /dev/sda1 rw\n\
+41 36 0:28 / /run/user/1000 rw,nosuid - tmpfs tmpfs rw\n";
+
+        let result = collect_filesystems_from_mountinfo(text);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 2);
+        let serialized = preview_to_json(&[result]).to_string();
+        assert!(serialized.contains("\"root\""));
+        assert!(serialized.contains("\"removable\""));
+        assert!(!serialized.contains("/run/media/dad/Backup"));
+        assert!(!serialized.contains("/dev/sda1"));
+        assert!(!serialized.contains("/run/user/1000"));
     }
 
     #[test]
