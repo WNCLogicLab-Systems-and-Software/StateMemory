@@ -1,6 +1,6 @@
 # StateMemory V2 — Rust Architecture and Migration Design
 
-Status: **V1 parity locally verified at f36fbcf; Phase 3 Core PC profile active**
+Status: **V1 parity verified at f36fbcf; Phase 3 Core verified at bb4ba8c; Phase 4 Developer V2 active**
 Branch: `v2/rust-foundation`
 V1 behavioral authority: Python implementation on `development`
 
@@ -351,7 +351,7 @@ Port V1 developer/runtime/package collectors without broadening semantics.
 Exit gate: V2 can reproduce V1's developer-workstation evidence on the same machine/fixtures.
 
 ### Phase 3 — Core PC profile
-**Status: active after locally verified V1-parity checkpoint `f36fbcf`.**
+**Status: locally verified at `bb4ba8c` with `PASS=29 FAIL=0 SKIP=0`.**
 
 Add hardware, graphics, storage, network, desktop, peripherals, service reliability and health collectors.
 
@@ -362,6 +362,8 @@ V2-only evidence is persisted through additive `v2_*` extension tables with an i
 Phase 3 publication is guarded twice: V2 storage rejects prohibited secret/unique-identifier fields before persistence, and the V2 snapshot protocol recursively validates privacy, type, timestamp, size, depth, and record-count bounds before atomic publication. Dynamic health values such as temperature, battery percentage, and pressure averages refresh current state without creating history events when they are the only change.
 
 ### Phase 4 — Developer V2 profile
+**Status: active from verified Core checkpoint `bb4ba8c`.**
+
 Add containers, richer build/test/toolchain state and known-good project checkpoints.
 
 ### Phase 5 — Gaming profile
