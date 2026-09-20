@@ -476,7 +476,25 @@ serialized = json.dumps(diagnostic)
 assert "newer-content-must-never-be-published" not in serialized
 assert str(projects) not in serialized
 assert '"causation": "not-inferred"' in serialized
-print("diagnostic candidates", len(candidates), "streams", sorted({item["source_stream"] for item in candidates}))
+
+groups = diagnostic["grouped_changes"]
+assert groups
+assert all(group["interpretation"] == "candidate-change-group" for group in groups)
+assert all(group["causation"] == "not-inferred" for group in groups)
+assert all("event_refs" in group for group in groups)
+group_ids = {group["group_id"] for group in groups}
+assert "build-dependency-inputs" in group_ids
+for forbidden in ["score", "probability", "likelihood", "likely", "ranking", "rank"]:
+    assert forbidden not in serialized.lower(), forbidden
+
+print(
+    "diagnostic candidates",
+    len(candidates),
+    "streams",
+    sorted({item["source_stream"] for item in candidates}),
+    "groups",
+    sorted(group_ids),
+)
 PY
 
   cat >"$TMP/history.log" <<'EOF'
