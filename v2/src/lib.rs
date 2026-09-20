@@ -3,7 +3,9 @@
 //! The Rust implementation is developed alongside the Python V1 implementation.
 //! V1 remains the behavioral reference until explicit parity and promotion gates pass.
 
+pub mod bear_ingest;
 pub mod coverage;
+pub mod ipc;
 pub mod protocol;
 pub mod snapshot;
 pub mod storage;
