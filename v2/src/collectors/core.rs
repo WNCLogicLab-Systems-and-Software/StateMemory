@@ -645,10 +645,9 @@ pub fn collect_desktop_session(values: &BTreeMap<String, String>) -> CoreCollect
     ] {
         if let Some(value) = values
             .get(environment)
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
+            .and_then(|value| bounded_identity_value(value, 128))
         {
-            state.insert(field.to_owned(), Value::String(value.to_owned()));
+            state.insert(field.to_owned(), Value::String(value));
         }
     }
 
@@ -1049,6 +1048,17 @@ fn include_block_device(path: &Path) -> bool {
 }
 
 
+fn bounded_identity_value(value: &str, max_chars: usize) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > max_chars
+        || value.chars().any(|character| character.is_control())
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
 fn stable_fingerprint(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
@@ -1361,6 +1371,22 @@ mod tests {
         assert!(serialized.contains("2560x1440"));
         assert!(!serialized.contains("must-not-be-read"));
         assert!(!serialized.contains("edid"));
+    }
+
+    #[test]
+    fn desktop_session_rejects_unbounded_or_control_character_values() {
+        let values = BTreeMap::from([
+            ("XDG_CURRENT_DESKTOP".to_owned(), "KDE".to_owned()),
+            ("XDG_SESSION_TYPE".to_owned(), "x".repeat(200)),
+            ("DESKTOP_SESSION".to_owned(), "bad\nvalue".to_owned()),
+        ]);
+
+        let result = collect_desktop_session(&values);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("KDE"));
+        assert!(!serialized.contains(&"x".repeat(50)));
+        assert!(!serialized.contains("bad"));
+        assert!(!result.complete);
     }
 
     #[test]
