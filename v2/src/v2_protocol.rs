@@ -43,6 +43,47 @@ impl fmt::Display for V2ProtocolError {
 
 impl std::error::Error for V2ProtocolError {}
 
+pub fn validate_v2_timestamp_text(value: &str) -> Result<(), V2ProtocolError> {
+    if value.is_empty()
+        || value.len() > 512
+        || value
+            .chars()
+            .any(|character| character.is_control() && character != '\t')
+    {
+        return Err(V2ProtocolError::field("invalid_timestamp", "timestamp"));
+    }
+    DateTime::parse_from_rfc3339(value)
+        .map_err(|_| V2ProtocolError::field("invalid_timestamp", "timestamp"))?;
+    Ok(())
+}
+
+pub fn validate_v2_subject_text(value: &str) -> Result<(), V2ProtocolError> {
+    if value.is_empty()
+        || value.len() > MAX_V2_SUBJECT_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return Err(V2ProtocolError::field("invalid_subject", "subject"));
+    }
+    Ok(())
+}
+
+pub fn validate_v2_label_text(value: &str) -> Result<(), V2ProtocolError> {
+    if value.is_empty()
+        || value.len() > 128
+        || value.chars().any(char::is_control)
+    {
+        return Err(V2ProtocolError::field("invalid_label", "label"));
+    }
+    Ok(())
+}
+
+pub fn validate_v2_structural_object(value: &Value) -> Result<(), V2ProtocolError> {
+    if !value.is_object() {
+        return Err(V2ProtocolError::field("invalid_state_type", "state"));
+    }
+    validate_state_value(value, "state", 0)
+}
+
 pub fn validate_v2_snapshot(snapshot: &Value) -> Result<(), V2ProtocolError> {
     let bytes = serde_json::to_vec(snapshot)
         .map_err(|_| V2ProtocolError::new("snapshot_serialization_failed"))?;
@@ -365,7 +406,7 @@ fn nonnegative_integer(value: &Value, field: &str) -> Result<u64, V2ProtocolErro
 
 fn rfc3339<'a>(value: &'a Value, field: &str) -> Result<&'a str, V2ProtocolError> {
     let text = bounded_text(value, field, 512)?;
-    DateTime::parse_from_rfc3339(text)
+    validate_v2_timestamp_text(text)
         .map_err(|_| V2ProtocolError::field("invalid_timestamp", field))?;
     Ok(text)
 }
