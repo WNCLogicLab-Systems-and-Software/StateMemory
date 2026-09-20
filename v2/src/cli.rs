@@ -12,8 +12,8 @@ use crate::config::{
 };
 use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::correlation::{
-    diagnose_project_since_known_good_with_window, diagnostic_report_to_json, CorrelationError,
-    MAX_PRE_FAILURE_WINDOW_MINUTES,
+    diagnose_project_since_checkpoint_with_window, diagnose_project_since_known_good_with_window,
+    diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
 use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
 use crate::history::{summarize_history, summary_to_json};
@@ -305,6 +305,7 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         &[
             "--database",
             "--project",
+            "--checkpoint-id",
             "--limit",
             "--pre-failure-window-minutes",
         ],
@@ -346,12 +347,21 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         None => None,
     };
 
-    let report = diagnose_project_since_known_good_with_window(
-        &database,
-        project_id,
-        limit,
-        pre_failure_window_minutes,
-    )?;
+    let report = match options.one("--checkpoint-id") {
+        Some(checkpoint_id) => diagnose_project_since_checkpoint_with_window(
+            &database,
+            project_id,
+            checkpoint_id,
+            limit,
+            pre_failure_window_minutes,
+        )?,
+        None => diagnose_project_since_known_good_with_window(
+            &database,
+            project_id,
+            limit,
+            pre_failure_window_minutes,
+        )?,
+    };
     Ok(CommandOutput {
         value: json!({
             "project": project_id,
@@ -943,7 +953,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-diagnose --project NAME [--database PATH] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -1296,6 +1306,46 @@ mod tests {
         assert_eq!(output.value["diagnostic"]["changed_since_known_good"], true);
         assert_eq!(output.value["diagnostic"]["causation"], "not-inferred");
         assert_eq!(output.value["diagnostic"]["diff"]["git_head_changed"], true);
+    }
+
+    #[test]
+    fn project_diagnose_rejects_checkpoint_from_other_project() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+        let checkpoint = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "other",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "other",
+                "path": "/tmp/other",
+                "types": ["rust"]
+            }),
+        )
+        .unwrap();
+
+        let result = execute(&[
+            "project-diagnose".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "other".to_owned(),
+            "--checkpoint-id".to_owned(),
+            checkpoint.checkpoint_id,
+        ]);
+        assert!(result.is_err());
     }
 
     #[test]
