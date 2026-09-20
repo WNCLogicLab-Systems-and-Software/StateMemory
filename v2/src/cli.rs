@@ -18,6 +18,10 @@ use crate::correlation::{
 use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
 use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
+use crate::incidents::{
+    incident_index_to_json, list_project_incidents, IncidentError, DEFAULT_INCIDENT_LIMIT,
+    MAX_INCIDENT_LIMIT,
+};
 use crate::project_outcome::{
     record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
     ProjectOutcomeStatus,
@@ -47,6 +51,7 @@ pub enum CliError {
     Checkpoint(CheckpointError),
     Correlation(CorrelationError),
     ProjectOutcome(ProjectOutcomeError),
+    Incident(IncidentError),
     Import(ImportError),
     Resident(ResidentServiceError),
     Systemd(SystemdError),
@@ -65,6 +70,7 @@ impl fmt::Display for CliError {
             Self::Checkpoint(error) => write!(formatter, "{error}"),
             Self::Correlation(error) => write!(formatter, "{error}"),
             Self::ProjectOutcome(error) => write!(formatter, "{error}"),
+            Self::Incident(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
             Self::Systemd(error) => write!(formatter, "{error}"),
@@ -123,6 +129,12 @@ impl From<ProjectOutcomeError> for CliError {
     }
 }
 
+impl From<IncidentError> for CliError {
+    fn from(value: IncidentError) -> Self {
+        Self::Incident(value)
+    }
+}
+
 impl From<ImportError> for CliError {
     fn from(value: ImportError) -> Self {
         Self::Import(value)
@@ -169,6 +181,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "developer-scan" => execute_developer_scan(&args[1..]),
         "project-checkpoint" => execute_project_checkpoint(&args[1..]),
         "project-outcome" => execute_project_outcome(&args[1..]),
+        "project-incidents" => execute_project_incidents(&args[1..]),
         "project-diagnose" => execute_project_diagnose(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
@@ -296,6 +309,32 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
                 "source_label": outcome.source_label,
             },
         }),
+    })
+}
+
+fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database", "--project", "--limit"], &[], &[])?;
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-incidents requires --project".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let limit = match options.one("--limit") {
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| CliError::Usage("--limit must be a positive integer".to_owned()))?,
+        None => DEFAULT_INCIDENT_LIMIT,
+    };
+    if limit == 0 || limit > MAX_INCIDENT_LIMIT {
+        return Err(CliError::Usage(format!(
+            "--limit must be between 1 and {MAX_INCIDENT_LIMIT}"
+        )));
+    }
+
+    let index = list_project_incidents(&database, project_id, limit)?;
+    Ok(CommandOutput {
+        value: incident_index_to_json(&index),
     })
 }
 
@@ -953,7 +992,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -1306,6 +1345,98 @@ mod tests {
         assert_eq!(output.value["diagnostic"]["changed_since_known_good"], true);
         assert_eq!(output.value["diagnostic"]["causation"], "not-inferred");
         assert_eq!(output.value["diagnostic"]["diff"]["git_head_changed"], true);
+    }
+
+    #[test]
+    fn project_incidents_lists_recovered_and_open_history() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let first = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+        record_project_outcome(
+            &database,
+            ProjectOutcomeRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:06:00Z",
+                kind: ProjectOutcomeKind::Tests,
+                status: ProjectOutcomeStatus::Failed,
+                source_label: "cargo-test",
+            },
+        )
+        .unwrap();
+        let recovery = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:07:00Z",
+                success_source: CheckpointSuccessSource::BuildAndTestsPassed,
+            },
+        )
+        .unwrap();
+        record_project_outcome(
+            &database,
+            ProjectOutcomeRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:08:00Z",
+                kind: ProjectOutcomeKind::Build,
+                status: ProjectOutcomeStatus::Failed,
+                source_label: "cargo-build",
+            },
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "project-incidents".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+        ])
+        .unwrap();
+
+        let incidents = output.value["incidents"].as_array().unwrap();
+        assert_eq!(incidents.len(), 2);
+        assert_eq!(incidents[0]["state"], "open");
+        assert_eq!(
+            incidents[0]["anchor"]["checkpoint_id"],
+            recovery.checkpoint_id
+        );
+        assert_eq!(incidents[1]["state"], "recovered");
+        assert_eq!(incidents[1]["anchor"]["checkpoint_id"], first.checkpoint_id);
+        assert_eq!(
+            incidents[1]["recovery"]["checkpoint_id"],
+            recovery.checkpoint_id
+        );
+        assert_eq!(output.value["causation"], "not-inferred");
+    }
+
+    #[test]
+    fn project_incidents_rejects_invalid_limit() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        for value in ["0", "129", "not-a-number"] {
+            let result = execute(&[
+                "project-incidents".to_owned(),
+                "--database".to_owned(),
+                database.to_string_lossy().into_owned(),
+                "--project".to_owned(),
+                "demo".to_owned(),
+                "--limit".to_owned(),
+                value.to_owned(),
+            ]);
+            assert!(result.is_err(), "{value}");
+        }
     }
 
     #[test]
