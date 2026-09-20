@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: statememory-v2-rust-${{ github.event.pull_request.number || github.ref }}
@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
 
       - name: Install stable Rust
         run: |
@@ -39,6 +41,18 @@ jobs:
 
       - name: Format migration checkout
         run: cargo fmt --manifest-path v2/Cargo.toml
+
+      - name: Commit deterministic Rust artifacts
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          if [ -z "$(git status --porcelain -- v2/Cargo.lock v2/src)" ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add v2/Cargo.lock v2/src
+          git commit -m "chore: normalize StateMemory V2 Rust workspace"
+          git push origin "HEAD:${GITHUB_HEAD_REF}"
 
       - name: Check
         run: cargo check --manifest-path v2/Cargo.toml
