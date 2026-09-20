@@ -4,6 +4,7 @@ use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
 };
+use crate::history::{summarize_history, summary_to_json};
 use crate::importer::{import_event_candidates, ImportError};
 use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{run_scan, ScanError};
@@ -103,6 +104,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "scan" => execute_scan(&args[1..]),
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
         "observe" => execute_observe(&args[1..]),
+        "history" => execute_history(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
@@ -112,6 +114,27 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
             usage()
         ))),
     }
+}
+
+fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--database"],
+        &[],
+        &["--summary"],
+    )?;
+    if !options.flag("--summary") {
+        return Err(CliError::Usage(
+            "history currently requires --summary".to_owned(),
+        ));
+    }
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let summary = summarize_history(&database)?;
+    Ok(CommandOutput {
+        value: summary_to_json(&summary),
+    })
 }
 
 fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -485,7 +508,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
