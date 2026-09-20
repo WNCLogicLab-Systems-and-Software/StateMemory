@@ -1,12 +1,12 @@
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const SCHEMA_VERSION: i64 = 3;
 
