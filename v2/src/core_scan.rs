@@ -3,7 +3,9 @@ use crate::collectors::core::{
 };
 use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
-use crate::v2_observation::{record_v2_observation, remove_v2_observation};
+use crate::v2_observation::{
+    record_v2_observation, remove_v2_observation, RemoveV2Observation,
+};
 use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_storage::{
     initialize_v2_extension, list_v2_states, put_v2_coverage, v2_current_revision,
@@ -116,13 +118,15 @@ fn persist_core_results(
                 }
                 remove_v2_observation(
                     database_path,
-                    &result.collector_id,
-                    &existing.subject,
-                    &existing.state,
-                    observed_at,
-                    "system",
-                    "core_state_removed",
-                    "statememory-v2-core",
+                    RemoveV2Observation {
+                        state_type: &result.collector_id,
+                        subject: &existing.subject,
+                        previous_state: &existing.state,
+                        observed_at,
+                        category: "system",
+                        event_type: "core_state_removed",
+                        source: "statememory-v2-core",
+                    },
                 )?;
                 removals += 1;
             }
