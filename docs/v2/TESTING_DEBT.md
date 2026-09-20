@@ -324,6 +324,27 @@ These checks apply to work added after the locally verified grouped-diagnostics 
 - [x] Rust tests and Clippy remain green
 - [x] V1/Core/Developer/historical/grouped regression gates remain green
 
+## Pre-failure window verification debt
+
+These checks apply to work added after the locally verified failure-boundary checkpoint `43d634b`.
+
+- [ ] no pre-failure window is produced unless explicitly requested
+- [ ] requested window is restricted to 1–10,080 minutes
+- [ ] pre-failure interval is inclusive at the start and exclusive at the failure boundary
+- [ ] pre-failure evidence is queried independently of the ordinary diagnostic timeline limit
+- [ ] a truncated full timeline cannot hide a near-failure event from the window
+- [ ] window candidates remain bounded to the most recent 512 relevant events
+- [ ] window reports truncation when more than 512 candidates exist
+- [ ] project outcome/failure events remain excluded from window candidate evidence
+- [ ] window returns durable source-stream + event-ID references only
+- [ ] full candidate timeline and grouped diagnostics remain unchanged by requesting a window
+- [ ] window reports `interpretation: bounded-pre-failure-temporal-window`
+- [ ] window reports `causation: not-inferred`
+- [ ] integration fixture includes the 20:24 V2 Developer event in a 1-minute window before the 20:25 failure
+- [ ] integration fixture excludes the older 20:23 V1 event from that 1-minute window
+- [ ] Rust tests and Clippy remain green
+- [ ] V1/Core/Developer/historical/grouped/failure-boundary regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
