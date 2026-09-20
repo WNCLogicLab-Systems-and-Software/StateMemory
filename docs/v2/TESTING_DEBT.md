@@ -187,6 +187,36 @@ These checks apply to work added after the locally verified `f36fbcf` parity bas
 - [x] Core scan does not create or modify `current-v1.json`
 - [x] Core scan leaves the V1 event revision unchanged in an isolated database
 
+## Phase 4 verification debt
+
+These checks apply to work added after the locally verified Core checkpoint `bb4ba8c`.
+
+### Developer V2 + known-good checkpoints
+
+- [ ] V2 extension schema 1 upgrades to schema 2 without losing Core V2 state
+- [ ] `developer-preview` is read-only and does not initialize the V2 namespace
+- [ ] `developer-scan --dry-run` is non-mutating
+- [ ] Developer descriptor collection is limited to fixed Dockerfile/Compose/devcontainer/build-system paths
+- [ ] Developer descriptor evidence contains fingerprints/metadata but never file contents
+- [ ] oversized Developer descriptors degrade coverage without being read
+- [ ] unavailable project paths are degraded coverage, not authoritative absence
+- [ ] Developer V2 persistence leaves V1 revision and `current-v1.json` unchanged
+- [ ] Developer V2 state publishes `profiles = ["core", "developer"]`
+- [ ] Developer descriptor changes advance V2 history
+- [ ] degraded Developer collection preserves prior V2 state instead of fabricating removals
+- [ ] project checkpoints require an explicit success source
+- [ ] project checkpoints store hashes/references rather than project paths or source contents
+- [ ] runtime checkpoint identities are opaque and do not expose executable/install paths
+- [ ] identical project checkpoint recording is idempotent in both checkpoint rows and V2 events
+- [ ] project checkpoint events advance only V2 history
+- [ ] latest known-good project checkpoint is deterministic
+- [ ] immediate diff against an unchanged known-good checkpoint reports no change
+- [ ] bounded project descriptor change is reported by `--diff-latest`
+- [ ] checkpoint diff reports `causation: not-inferred`
+- [ ] Phase 4 Rust tests pass under `cargo test --locked`
+- [ ] Phase 4 remains Clippy-clean with `-D warnings`
+- [ ] original V1 regression and V1↔V2 parity gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
