@@ -298,8 +298,7 @@ pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
         .filter(|path| {
             path.file_name()
                 .and_then(|value| value.to_str())
-                .map(is_drm_card_name)
-                .unwrap_or(false)
+                .is_some_and(is_drm_card_name)
         })
         .collect::<Vec<_>>();
     cards.sort();
@@ -372,8 +371,7 @@ pub fn collect_displays(paths: &CorePaths) -> CoreCollectorResult {
         .filter(|path| {
             path.file_name()
                 .and_then(|value| value.to_str())
-                .map(is_drm_connector_name)
-                .unwrap_or(false)
+                .is_some_and(is_drm_connector_name)
         })
         .collect::<Vec<_>>();
     connectors.sort();
@@ -587,8 +585,7 @@ pub fn collect_thermal(paths: &CorePaths) -> CoreCollectorResult {
         .filter(|path| {
             path.file_name()
                 .and_then(|value| value.to_str())
-                .map(|name| name.starts_with("thermal_zone"))
-                .unwrap_or(false)
+                .is_some_and(|name| name.starts_with("thermal_zone"))
         })
         .collect::<Vec<_>>();
     zones.sort();
@@ -877,7 +874,10 @@ pub fn collect_resource_pressure(paths: &CorePaths) -> CoreCollectorResult {
         };
 
         let state = parse_pressure_state(resource, &text);
-        if state.as_object().map(|object| object.len()).unwrap_or(0) <= 1 {
+        if match state.as_object() {
+            Some(object) => object.len() <= 1,
+            None => true,
+        } {
             missing.push(resource);
             continue;
         }
@@ -1004,8 +1004,7 @@ pub fn collect_audio(paths: &CorePaths) -> CoreCollectorResult {
         .filter(|path| {
             path.file_name()
                 .and_then(|value| value.to_str())
-                .map(is_sound_card_name)
-                .unwrap_or(false)
+                .is_some_and(is_sound_card_name)
         })
         .collect::<Vec<_>>();
     cards.sort();
@@ -1069,8 +1068,7 @@ pub fn collect_input_peripherals(paths: &CorePaths) -> CoreCollectorResult {
         .filter(|path| {
             path.file_name()
                 .and_then(|value| value.to_str())
-                .map(is_input_event_name)
-                .unwrap_or(false)
+                .is_some_and(is_input_event_name)
         })
         .collect::<Vec<_>>();
     events.sort();
@@ -1429,8 +1427,7 @@ fn symlink_basename(path: &Path) -> Option<String> {
 fn is_virtual_network_interface(path: &Path) -> bool {
     fs::canonicalize(path)
         .ok()
-        .map(|resolved| resolved.to_string_lossy().contains("/devices/virtual/net/"))
-        .unwrap_or(false)
+        .is_some_and(|resolved| resolved.to_string_lossy().contains("/devices/virtual/net/"))
 }
 
 fn parse_bool01(value: &str) -> Option<bool> {
