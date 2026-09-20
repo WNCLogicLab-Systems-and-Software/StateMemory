@@ -1,0 +1,265 @@
+use crate::bear_ingest::{BearIngestError, BearProvenanceServer};
+use crate::config::ObserverConfig;
+use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
+use crate::ipc::{secure_runtime_directory, IpcSecurityError};
+use crate::live_server::{LiveEventServer, LiveServerError};
+use crate::resident_observer::{ResidentObserver, ResidentObserverError};
+use crate::snapshot::{publish_current_snapshot, SnapshotError};
+use crate::storage::{
+    initialize_database, list_collector_coverage, put_collector_coverage, StorageError,
+};
+use crate::targeted_observation::run_targeted_observation;
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::SystemTime;
+
+#[derive(Debug)]
+pub enum ResidentServiceError {
+    Storage(StorageError),
+    Snapshot(SnapshotError),
+    Ipc(IpcSecurityError),
+    Live(LiveServerError),
+    Bear(BearIngestError),
+    Observer(ResidentObserverError),
+}
+
+impl fmt::Display for ResidentServiceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Snapshot(error) => write!(formatter, "{error}"),
+            Self::Ipc(error) => write!(formatter, "{error}"),
+            Self::Live(error) => write!(formatter, "{error}"),
+            Self::Bear(error) => write!(formatter, "{error}"),
+            Self::Observer(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ResidentServiceError {}
+
+impl From<StorageError> for ResidentServiceError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<SnapshotError> for ResidentServiceError {
+    fn from(value: SnapshotError) -> Self {
+        Self::Snapshot(value)
+    }
+}
+
+impl From<IpcSecurityError> for ResidentServiceError {
+    fn from(value: IpcSecurityError) -> Self {
+        Self::Ipc(value)
+    }
+}
+
+impl From<LiveServerError> for ResidentServiceError {
+    fn from(value: LiveServerError) -> Self {
+        Self::Live(value)
+    }
+}
+
+impl From<BearIngestError> for ResidentServiceError {
+    fn from(value: BearIngestError) -> Self {
+        Self::Bear(value)
+    }
+}
+
+impl From<ResidentObserverError> for ResidentServiceError {
+    fn from(value: ResidentObserverError) -> Self {
+        Self::Observer(value)
+    }
+}
+
+pub fn run_resident_service(
+    config: ObserverConfig,
+    stop: &AtomicBool,
+    runtime_dir: Option<&Path>,
+) -> Result<(), ResidentServiceError> {
+    initialize_database(&config.database_path)?;
+
+    let resolved_runtime_dir = match runtime_dir {
+        Some(path) => path.to_path_buf(),
+        None => secure_runtime_directory(None)?,
+    };
+    let live_socket_path = resolved_runtime_dir.join("live.sock");
+    let bear_socket_path = resolved_runtime_dir.join("bear-provenance.sock");
+    let export_path = config.export_root().join("current-v1.json");
+
+    let startup_observed_at = utc_now();
+    for collector_key in startup_collectors(&config) {
+        if run_targeted_observation(
+            &config.database_path,
+            collector_key,
+            &config,
+            &startup_observed_at,
+        )
+        .is_err()
+        {
+            mark_startup_reconciliation_failed(&config.database_path, collector_key)?;
+        }
+    }
+
+    publish_current_snapshot(
+        &config.database_path,
+        &export_path,
+        &startup_observed_at,
+    )?;
+
+    let mut live_server = LiveEventServer::new(live_socket_path);
+    let mut bear_server = BearProvenanceServer::new(&config.database_path, bear_socket_path);
+    let mut observer = ResidentObserver::new(config.clone(), 250);
+
+    live_server.start()?;
+    if let Err(error) = bear_server.start() {
+        live_server.close();
+        return Err(error.into());
+    }
+
+    let result = observer.run(stop, Some(&live_server));
+
+    bear_server.close();
+    live_server.close();
+    observer.close();
+    result.map_err(ResidentServiceError::from)
+}
+
+fn startup_collectors(config: &ObserverConfig) -> Vec<&'static str> {
+    let mut collectors = vec!["projects"];
+    if config.provenance.project_descriptors {
+        collectors.push("project-descriptors");
+    }
+    if config.provenance.project_environments_enabled {
+        collectors.push("project-python-environments");
+    }
+    if config.provenance.nvm_enabled {
+        collectors.push("nvm");
+    }
+    if config.provenance.uv_enabled {
+        collectors.push("uv");
+    }
+    if config.provenance.rustup_enabled {
+        collectors.push("rustup");
+    }
+    collectors
+}
+
+fn mark_startup_reconciliation_failed(
+    database_path: &Path,
+    collector_key: &str,
+) -> Result<(), StorageError> {
+    let previous = list_collector_coverage(database_path)?
+        .into_iter()
+        .find(|record| record.collector_id == collector_key);
+
+    let record = CoverageRecord::new(
+        collector_key,
+        DeliveryMode::LiveWatched,
+        CoverageStatus::Degraded,
+        previous.and_then(|record| record.last_success_at),
+        Some("startup-reconciliation-failed".to_owned()),
+    )
+    .map_err(|_| StorageError::Invalid("invalid startup coverage record"))?;
+
+    put_collector_coverage(database_path, &record)
+}
+
+fn utc_now() -> String {
+    let now: DateTime<Utc> = SystemTime::now().into();
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProvenanceConfig;
+    use crate::storage::{initialize_database, list_collector_coverage};
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn config(root: &Path) -> ObserverConfig {
+        ObserverConfig {
+            database_path: root.join("state/statememory.db"),
+            projects_root: root.join("Projects"),
+            generated_root: root.join("Generated"),
+            provenance: ProvenanceConfig {
+                nvm_enabled: false,
+                uv_enabled: false,
+                rustup_enabled: false,
+                project_environments_enabled: false,
+                project_descriptors: false,
+                ..ProvenanceConfig::default()
+            },
+        }
+    }
+
+    #[test]
+    fn startup_collector_set_is_bounded_by_enabled_sources() {
+        let root = tempdir().unwrap();
+        let mut config = config(root.path());
+        assert_eq!(startup_collectors(&config), vec!["projects"]);
+
+        config.provenance.nvm_enabled = true;
+        config.provenance.project_descriptors = true;
+        assert_eq!(
+            startup_collectors(&config),
+            vec!["projects", "project-descriptors", "nvm"]
+        );
+    }
+
+    #[test]
+    fn failed_startup_reconciliation_preserves_last_success() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        put_collector_coverage(
+            &database,
+            &CoverageRecord::new(
+                "nvm",
+                DeliveryMode::LiveWatched,
+                CoverageStatus::Healthy,
+                Some("2026-08-19T19:00:00Z".to_owned()),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        mark_startup_reconciliation_failed(&database, "nvm").unwrap();
+
+        let record = list_collector_coverage(&database)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.collector_id == "nvm")
+            .unwrap();
+        assert_eq!(record.coverage_status, CoverageStatus::Degraded);
+        assert_eq!(
+            record.last_success_at.as_deref(),
+            Some("2026-08-19T19:00:00Z")
+        );
+        assert_eq!(
+            record.reason_code.as_deref(),
+            Some("startup-reconciliation-failed")
+        );
+    }
+
+    #[test]
+    fn explicit_runtime_directory_is_created_by_socket_servers() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+
+        let runtime = root.path().join("runtime");
+        let stop = AtomicBool::new(true);
+        run_resident_service(config, &stop, Some(&runtime)).unwrap();
+
+        assert!(runtime.is_dir());
+        assert!(!runtime.join("live.sock").exists());
+        assert!(!runtime.join("bear-provenance.sock").exists());
+    }
+}
