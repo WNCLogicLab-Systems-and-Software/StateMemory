@@ -25,6 +25,8 @@ pub struct CorePaths {
     pub meminfo: PathBuf,
     pub dmi_root: PathBuf,
     pub block_root: PathBuf,
+    pub drm_root: PathBuf,
+    pub net_root: PathBuf,
 }
 
 impl Default for CorePaths {
@@ -37,6 +39,8 @@ impl Default for CorePaths {
             meminfo: PathBuf::from("/proc/meminfo"),
             dmi_root: PathBuf::from("/sys/class/dmi/id"),
             block_root: PathBuf::from("/sys/block"),
+            drm_root: PathBuf::from("/sys/class/drm"),
+            net_root: PathBuf::from("/sys/class/net"),
         }
     }
 }
@@ -46,6 +50,8 @@ pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
         collect_os_kernel(paths),
         collect_hardware(paths),
         collect_storage(paths),
+        collect_graphics(paths),
+        collect_network(paths),
     ]
 }
 
@@ -237,6 +243,151 @@ pub fn collect_storage(paths: &CorePaths) -> CoreCollectorResult {
     }
 }
 
+pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.drm_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-graphics".to_owned(),
+                complete: false,
+                status: Some("drm-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut cards = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .map(is_drm_card_name)
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    cards.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+
+    for card in cards {
+        let Some(name) = card.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let device_root = card.join("device");
+        let mut state = Map::new();
+        state.insert("name".to_owned(), Value::String(name.to_owned()));
+
+        for (field, file) in [
+            ("vendor_id", "vendor"),
+            ("device_id", "device"),
+            ("subsystem_vendor_id", "subsystem_vendor"),
+            ("subsystem_device_id", "subsystem_device"),
+        ] {
+            match read_trimmed(&device_root.join(file)) {
+                Some(value) => {
+                    state.insert(field.to_owned(), Value::String(value));
+                }
+                None if matches!(field, "vendor_id" | "device_id") => partial = true,
+                None => {}
+            }
+        }
+
+        if let Some(driver) = symlink_basename(&device_root.join("driver")) {
+            state.insert("driver".to_owned(), Value::String(driver));
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("graphics:{name}"),
+            state: Value::Object(state),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-graphics".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-device-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
+pub fn collect_network(paths: &CorePaths) -> CoreCollectorResult {
+    let entries = match fs::read_dir(&paths.net_root) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return CoreCollectorResult {
+                collector_id: "core-network".to_owned(),
+                complete: false,
+                status: Some("net-root-unavailable".to_owned()),
+                evidence: Vec::new(),
+            }
+        }
+    };
+
+    let mut interfaces = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    interfaces.sort();
+
+    let mut evidence = Vec::new();
+    let mut partial = false;
+
+    for interface in interfaces {
+        let Some(name) = interface.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let mut state = Map::new();
+        state.insert("name".to_owned(), Value::String(name.to_owned()));
+        state.insert(
+            "wireless".to_owned(),
+            Value::Bool(interface.join("wireless").exists()),
+        );
+        state.insert(
+            "virtual".to_owned(),
+            Value::Bool(is_virtual_network_interface(&interface)),
+        );
+
+        match read_trimmed(&interface.join("operstate")) {
+            Some(value) => {
+                state.insert("operstate".to_owned(), Value::String(value));
+            }
+            None => partial = true,
+        }
+
+        if let Some(value) = read_trimmed(&interface.join("carrier")).and_then(|value| parse_bool01(&value)) {
+            state.insert("carrier".to_owned(), Value::Bool(value));
+        }
+        if let Some(value) = read_trimmed(&interface.join("speed")).and_then(|value| value.parse::<u64>().ok()) {
+            state.insert("speed_mbps".to_owned(), Value::Number(value.into()));
+        }
+        if let Some(driver) = symlink_basename(&interface.join("device/driver")) {
+            state.insert("driver".to_owned(), Value::String(driver));
+        }
+
+        evidence.push(CoreEvidence {
+            subject: format!("network:{name}"),
+            state: Value::Object(state),
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-network".to_owned(),
+        complete: !partial,
+        status: if partial {
+            Some("partial-interface-metadata".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
 pub fn preview_to_json(results: &[CoreCollectorResult]) -> Value {
     Value::Array(
         results
@@ -330,6 +481,27 @@ fn include_block_device(path: &Path) -> bool {
     !(name.starts_with("loop") || name.starts_with("ram"))
 }
 
+fn is_drm_card_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("card") else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn symlink_basename(path: &Path) -> Option<String> {
+    fs::read_link(path)
+        .ok()
+        .and_then(|target| target.file_name().map(|value| value.to_string_lossy().into_owned()))
+        .filter(|value| !value.is_empty())
+}
+
+fn is_virtual_network_interface(path: &Path) -> bool {
+    fs::canonicalize(path)
+        .ok()
+        .map(|resolved| resolved.to_string_lossy().contains("/devices/virtual/net/"))
+        .unwrap_or(false)
+}
+
 fn parse_bool01(value: &str) -> Option<bool> {
     match value.trim() {
         "0" => Some(false),
@@ -367,6 +539,8 @@ mod tests {
             meminfo: root.join("proc/meminfo"),
             dmi_root: root.join("sys/class/dmi/id"),
             block_root: root.join("sys/block"),
+            drm_root: root.join("sys/class/drm"),
+            net_root: root.join("sys/class/net"),
         }
     }
 
@@ -441,6 +615,52 @@ mod tests {
         assert!(serialized.contains("Example Drive"));
         assert!(!serialized.contains("must-not-be-read"));
         assert!(!serialized.contains("serial"));
+    }
+
+    #[test]
+    fn graphics_collector_exposes_driver_and_pci_ids_without_serials() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let card = paths.drm_root.join("card0");
+        write(&card.join("device/vendor"), "0x10de\n");
+        write(&card.join("device/device"), "0x2d04\n");
+        write(&card.join("device/serial"), "must-not-be-read\n");
+        let drivers = root.path().join("sys/bus/pci/drivers/nvidia");
+        fs::create_dir_all(&drivers).unwrap();
+        std::os::unix::fs::symlink(
+            &drivers,
+            card.join("device/driver"),
+        )
+        .unwrap();
+
+        let result = collect_graphics(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("0x10de"));
+        assert!(serialized.contains("nvidia"));
+        assert!(!serialized.contains("must-not-be-read"));
+        assert!(!serialized.contains("serial"));
+    }
+
+    #[test]
+    fn network_collector_omits_address_and_ip_data() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let interface = paths.net_root.join("eno1");
+        write(&interface.join("operstate"), "up\n");
+        write(&interface.join("carrier"), "1\n");
+        write(&interface.join("speed"), "1000\n");
+        write(&interface.join("address"), "aa:bb:cc:dd:ee:ff\n");
+
+        let result = collect_network(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(serialized.contains("1000"));
+        assert!(!serialized.contains("aa:bb:cc:dd:ee:ff"));
+        assert!(!serialized.contains("address"));
+        assert!(!serialized.contains("ip"));
     }
 
     #[test]
