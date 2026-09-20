@@ -355,7 +355,34 @@ Rules:
 - if more than 512 relevant candidates exist inside the requested interval, the window keeps the most recent bounded set and reports `truncated: true`;
 - every window reports `interpretation: bounded-pre-failure-temporal-window` and `causation: not-inferred`.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `43d634b` with `PASS=36 FAIL=0 SKIP=0`.
+This slice is **locally verified at `a9cc1f8` with `PASS=36 FAIL=0 SKIP=0`**.
+
+## Verified pre-failure window checkpoint
+
+Commit `a9cc1f8` is the locally verified pre-failure-window diagnostics baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+That run verified the previous diagnostic surfaces plus:
+
+- optional `--pre-failure-window-minutes N`;
+- explicit 1–10,080 minute bounds;
+- independent window queries unaffected by ordinary timeline truncation;
+- inclusive-start/exclusive-failure interval semantics;
+- most-recent 512-event bounds with explicit truncation;
+- durable V1/V2 event references only;
+- failure/outcome events excluded from window evidence;
+- no new persistence surface;
+- explicit `interpretation: bounded-pre-failure-temporal-window`;
+- explicit `causation: not-inferred`;
+- integration proof that a 1-minute window included the 20:24 V2 Developer event and excluded the older 20:23 V1 event before the 20:25 failure;
+- full Rust format/check/test/build/Clippy and all earlier regression gates.
+
+Python V1 remains the active service. This checkpoint verifies pre-failure windowing only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
