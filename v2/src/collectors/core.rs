@@ -39,6 +39,7 @@ pub struct CorePaths {
     pub input_root: PathBuf,
     pub usb_root: PathBuf,
     pub mountinfo: PathBuf,
+    pub pressure_root: PathBuf,
 }
 
 impl Default for CorePaths {
@@ -59,6 +60,7 @@ impl Default for CorePaths {
             input_root: PathBuf::from("/sys/class/input"),
             usb_root: PathBuf::from("/sys/bus/usb/devices"),
             mountinfo: PathBuf::from("/proc/self/mountinfo"),
+            pressure_root: PathBuf::from("/proc/pressure"),
         }
     }
 }
@@ -67,6 +69,7 @@ pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
     let mut results = collect_core_path_preview(paths);
     results.push(collect_desktop_session_from_env());
     results.push(collect_user_service_failures());
+    results.push(collect_system_service_failures());
     results
 }
 
@@ -84,6 +87,7 @@ pub fn collect_core_path_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> 
         collect_input_peripherals(paths),
         collect_usb_peripherals(paths),
         collect_filesystems(paths),
+        collect_resource_pressure(paths),
     ]
 }
 
@@ -851,6 +855,76 @@ fn unescape_mountinfo(value: &str) -> String {
         .replace("\\134", "\\")
 }
 
+
+pub fn collect_resource_pressure(paths: &CorePaths) -> CoreCollectorResult {
+    let mut evidence = Vec::new();
+    let mut missing = Vec::new();
+
+    for resource in ["cpu", "memory", "io"] {
+        let path = paths.pressure_root.join(resource);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => {
+                missing.push(resource);
+                continue;
+            }
+        };
+
+        let state = parse_pressure_state(resource, &text);
+        if state.as_object().map(|object| object.len()).unwrap_or(0) <= 1 {
+            missing.push(resource);
+            continue;
+        }
+        evidence.push(CoreEvidence {
+            subject: format!("pressure:{resource}"),
+            state,
+        });
+    }
+
+    CoreCollectorResult {
+        collector_id: "core-pressure".to_owned(),
+        complete: missing.is_empty(),
+        status: partial_status(&missing),
+        evidence,
+    }
+}
+
+fn parse_pressure_state(resource: &str, text: &str) -> Value {
+    let mut state = Map::new();
+    state.insert("resource".to_owned(), Value::String(resource.to_owned()));
+
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let mut fields = line.split_whitespace();
+        let Some(kind) = fields.next() else {
+            continue;
+        };
+        if !matches!(kind, "some" | "full") {
+            continue;
+        }
+
+        for field in fields {
+            let Some((name, raw_value)) = field.split_once('=') else {
+                continue;
+            };
+            if !matches!(name, "avg10" | "avg60" | "avg300") {
+                continue;
+            }
+            let Some(value) = raw_value
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+            else {
+                continue;
+            };
+            if let Some(number) = serde_json::Number::from_f64(value) {
+                state.insert(format!("{kind}_{name}"), Value::Number(number));
+            }
+        }
+    }
+
+    Value::Object(state)
+}
+
 pub fn collect_desktop_session_from_env() -> CoreCollectorResult {
     let values = std::env::vars().collect::<BTreeMap<_, _>>();
     collect_desktop_session(&values)
@@ -1039,30 +1113,33 @@ pub fn collect_input_peripherals(paths: &CorePaths) -> CoreCollectorResult {
 }
 
 pub fn collect_user_service_failures() -> CoreCollectorResult {
+    collect_service_failures_command(true, "core-user-services")
+}
+
+pub fn collect_system_service_failures() -> CoreCollectorResult {
+    collect_service_failures_command(false, "core-system-services")
+}
+
+fn collect_service_failures_command(
+    user_scope: bool,
+    collector_id: &str,
+) -> CoreCollectorResult {
     const MAX_SYSTEMCTL_OUTPUT_BYTES: usize = 64 * 1024;
     const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(2);
 
-    let mut child = match Command::new("systemctl")
-        .args([
-            "--user",
-            "--failed",
-            "--no-legend",
-            "--plain",
-            "--no-pager",
-        ])
+    let mut command = Command::new("systemctl");
+    if user_scope {
+        command.arg("--user");
+    }
+    command.args(["--failed", "--no-legend", "--plain", "--no-pager"]);
+
+    let mut child = match command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
     {
         Ok(child) => child,
-        Err(_) => {
-            return CoreCollectorResult {
-                collector_id: "core-user-services".to_owned(),
-                complete: false,
-                status: Some("systemctl-unavailable".to_owned()),
-                evidence: Vec::new(),
-            }
-        }
+        Err(_) => return unavailable_service_result(collector_id, "systemctl-unavailable"),
     };
 
     let deadline = Instant::now() + SYSTEMCTL_TIMEOUT;
@@ -1075,33 +1152,18 @@ pub fn collect_user_service_failures() -> CoreCollectorResult {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return CoreCollectorResult {
-                    collector_id: "core-user-services".to_owned(),
-                    complete: false,
-                    status: Some("systemctl-timeout".to_owned()),
-                    evidence: Vec::new(),
-                };
+                return unavailable_service_result(collector_id, "systemctl-timeout");
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return CoreCollectorResult {
-                    collector_id: "core-user-services".to_owned(),
-                    complete: false,
-                    status: Some("systemctl-failed".to_owned()),
-                    evidence: Vec::new(),
-                };
+                return unavailable_service_result(collector_id, "systemctl-failed");
             }
         }
     };
 
     let Some(stdout) = child.stdout.take() else {
-        return CoreCollectorResult {
-            collector_id: "core-user-services".to_owned(),
-            complete: false,
-            status: Some("systemctl-stdout-unavailable".to_owned()),
-            evidence: Vec::new(),
-        };
+        return unavailable_service_result(collector_id, "systemctl-stdout-unavailable");
     };
 
     let mut bytes = Vec::new();
@@ -1110,37 +1172,46 @@ pub fn collect_user_service_failures() -> CoreCollectorResult {
         .read_to_end(&mut bytes)
         .is_err()
     {
-        return CoreCollectorResult {
-            collector_id: "core-user-services".to_owned(),
-            complete: false,
-            status: Some("systemctl-read-failed".to_owned()),
-            evidence: Vec::new(),
-        };
+        return unavailable_service_result(collector_id, "systemctl-read-failed");
     }
 
     if bytes.len() > MAX_SYSTEMCTL_OUTPUT_BYTES {
-        return CoreCollectorResult {
-            collector_id: "core-user-services".to_owned(),
-            complete: false,
-            status: Some("systemctl-output-too-large".to_owned()),
-            evidence: Vec::new(),
-        };
+        return unavailable_service_result(collector_id, "systemctl-output-too-large");
     }
 
     if !status.success() && bytes.is_empty() {
-        return CoreCollectorResult {
-            collector_id: "core-user-services".to_owned(),
-            complete: false,
-            status: Some("user-systemd-unavailable".to_owned()),
-            evidence: Vec::new(),
-        };
+        return unavailable_service_result(
+            collector_id,
+            if user_scope {
+                "user-systemd-unavailable"
+            } else {
+                "system-systemd-unavailable"
+            },
+        );
     }
 
     let text = String::from_utf8_lossy(&bytes);
-    collect_user_service_failures_from_text(&text)
+    collect_service_failures_from_text(&text, collector_id)
+}
+
+fn unavailable_service_result(collector_id: &str, status: &str) -> CoreCollectorResult {
+    CoreCollectorResult {
+        collector_id: collector_id.to_owned(),
+        complete: false,
+        status: Some(status.to_owned()),
+        evidence: Vec::new(),
+    }
 }
 
 pub fn collect_user_service_failures_from_text(text: &str) -> CoreCollectorResult {
+    collect_service_failures_from_text(text, "core-user-services")
+}
+
+pub fn collect_system_service_failures_from_text(text: &str) -> CoreCollectorResult {
+    collect_service_failures_from_text(text, "core-system-services")
+}
+
+fn collect_service_failures_from_text(text: &str, collector_id: &str) -> CoreCollectorResult {
     let mut evidence = Vec::new();
 
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
@@ -1159,7 +1230,7 @@ pub fn collect_user_service_failures_from_text(text: &str) -> CoreCollectorResul
         }
 
         evidence.push(CoreEvidence {
-            subject: format!("user-service:{unit}"),
+            subject: format!("service:{unit}"),
             state: json!({
                 "unit": unit,
                 "load": load,
@@ -1170,7 +1241,7 @@ pub fn collect_user_service_failures_from_text(text: &str) -> CoreCollectorResul
     }
 
     CoreCollectorResult {
-        collector_id: "core-user-services".to_owned(),
+        collector_id: collector_id.to_owned(),
         complete: true,
         status: None,
         evidence,
@@ -1396,6 +1467,7 @@ mod tests {
             input_root: root.join("sys/class/input"),
             usb_root: root.join("sys/bus/usb/devices"),
             mountinfo: root.join("proc/self/mountinfo"),
+            pressure_root: root.join("proc/pressure"),
         }
     }
 
@@ -1554,6 +1626,33 @@ mod tests {
             result.evidence[0].state["temperature_millicelsius"],
             47500
         );
+    }
+
+    #[test]
+    fn resource_pressure_parser_keeps_only_bounded_averages() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        write(
+            &paths.pressure_root.join("cpu"),
+            "some avg10=0.12 avg60=0.34 avg300=0.56 total=999999\n",
+        );
+        write(
+            &paths.pressure_root.join("memory"),
+            "some avg10=1.00 avg60=2.00 avg300=3.00 total=123\nfull avg10=0.10 avg60=0.20 avg300=0.30 total=456\n",
+        );
+        write(
+            &paths.pressure_root.join("io"),
+            "some avg10=4.00 avg60=5.00 avg300=6.00 total=789\n",
+        );
+
+        let result = collect_resource_pressure(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 3);
+        let serialized = preview_to_json(&[result]).to_string();
+        assert!(serialized.contains("some_avg10"));
+        assert!(serialized.contains("full_avg300"));
+        assert!(!serialized.contains("999999"));
+        assert!(!serialized.contains("\"total\""));
     }
 
     #[test]
@@ -1723,6 +1822,17 @@ helper.timer loaded failed failed Another description\n",
         assert!(serialized.contains("failed"));
         assert!(!serialized.contains("Secret description"));
         assert!(!serialized.contains("Another description"));
+    }
+
+    #[test]
+    fn system_service_parser_uses_separate_collector_identity() {
+        let result = collect_system_service_failures_from_text(
+            "NetworkManager.service loaded failed failed ignored description\n",
+        );
+        assert_eq!(result.collector_id, "core-system-services");
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(result.evidence[0].state["unit"], "NetworkManager.service");
+        assert!(!result.evidence[0].state.to_string().contains("ignored description"));
     }
 
     #[test]
