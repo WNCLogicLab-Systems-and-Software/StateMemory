@@ -111,7 +111,7 @@ pub fn collect_developer_descriptors(
         });
     }
 
-    evidence.sort_by(|left, right| left.subject.cmp(&right.subject));
+    evidence.sort_by_key(|item| item.subject.clone());
     Ok(DeveloperCollectorResult {
         collector_id: "developer-descriptors".to_owned(),
         complete,
