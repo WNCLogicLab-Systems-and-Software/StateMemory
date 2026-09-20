@@ -5,6 +5,7 @@
 
 pub mod bear_ingest;
 pub mod config;
+pub mod collectors;
 pub mod coverage;
 pub mod ipc;
 pub mod lifecycle;
@@ -14,6 +15,7 @@ pub mod protocol;
 pub mod resident_observer;
 pub mod snapshot;
 pub mod storage;
+pub mod targeted_observation;
 
 /// StateMemory ingestion profiles.
 ///
