@@ -200,6 +200,8 @@ mod tests {
             thermal_root: root.join("sys/class/thermal"),
             sound_root: root.join("sys/class/sound"),
             input_root: root.join("sys/class/input"),
+            usb_root: root.join("sys/bus/usb/devices"),
+            mountinfo: root.join("proc/self/mountinfo"),
         }
     }
 
