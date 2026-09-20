@@ -972,7 +972,7 @@ mod tests {
         let report = diagnose_project_since_known_good(&database, "demo", 20)
             .unwrap()
             .unwrap();
-        let failure = report.first_failure_or_degradation.unwrap();
+        let failure = report.first_failure_or_degradation.as_ref().unwrap();
         assert_eq!(failure.event_id, first.event_id);
         assert_eq!(failure.occurred_at, "2026-09-20T20:07:00Z");
         assert_eq!(failure.kind, "tests");
