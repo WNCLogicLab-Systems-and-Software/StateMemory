@@ -158,7 +158,35 @@ The first Developer V2 slice is additive and remains isolated from the V1 compat
 - `project-checkpoint --diff-latest` deterministically compares current project/environment/runtime evidence to the latest known-good checkpoint;
 - checkpoint diffs explicitly report `causation: not-inferred`.
 
-This Phase 4 slice is **implemented but not yet locally verified**. The last green fallback remains `bb4ba8c` with `PASS=29 FAIL=0 SKIP=0`.
+This Phase 4 slice is **locally verified at `95e52d9` with `PASS=35 FAIL=0 SKIP=0`**.
+
+## Verified Phase 4 Developer checkpoint
+
+Commit `95e52d9` is the locally verified StateMemory V2 Developer baseline.
+
+On September 20, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=35 FAIL=0 SKIP=0
+```
+
+That run verified the previous V1/Core surfaces plus:
+
+- V2 extension schema 1→2 migration without losing Core state;
+- read-only `developer-preview` and non-mutating Developer dry-run;
+- V2-only Dockerfile/Compose/devcontainer/build descriptor fingerprints;
+- V1 revision and `current-v1.json` preservation under Developer scans;
+- `profiles = ["core", "developer"]` publication;
+- explicit known-good project checkpoints;
+- idempotent checkpoint rows and V2 events;
+- opaque runtime references in checkpoint evidence;
+- deterministic `project-checkpoint --diff-latest`;
+- detection of a post-checkpoint descriptor-state change;
+- explicit `causation: not-inferred`;
+- full Rust format/check/test/build/Clippy;
+- original Core verification, Python V1 regression, and V1↔V2 shadow parity.
+
+Python V1 remains the active service. This checkpoint verifies the first Developer V2 slice; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
@@ -206,9 +234,9 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
    - live-event/resident service wiring — verified by Rust test suite
    - user-systemd deployment units — verified by Rust test suite + dry-run
 6. Core PC profile — **LOCALLY VERIFIED**
-7. Personal Desktop and Developer V2 profiles — **DEVELOPER V2 IN PROGRESS**
+7. Personal Desktop and Developer V2 profiles — **DEVELOPER V2 FOUNDATION LOCALLY VERIFIED**
 8. Gaming profile — pending
-9. known-good checkpoints and historical correlation — pending
+9. known-good checkpoints — **FOUNDATION LOCALLY VERIFIED**; historical correlation — **IN PROGRESS**
 10. shadow comparison and explicit service promotion — pending
 
 Do not switch the active StateMemory user service to Rust merely because the new binary builds. Promotion requires behavioral parity evidence and explicit acceptance.
