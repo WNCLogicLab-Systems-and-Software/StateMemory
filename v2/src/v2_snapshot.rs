@@ -240,17 +240,26 @@ mod tests {
         let database = root.path().join("state/statememory.db");
         initialize_database(&database).unwrap();
         initialize_v2_extension(&database).unwrap();
-        put_v2_state(
-            &database,
-            "core-hardware",
-            "system:hardware",
-            "2026-09-20T20:00:00Z",
-            &json!({
-                "product_name": "Example",
-                "serial_number": "must-never-publish"
-            }),
-        )
-        .unwrap();
+        let unsafe_state = json!({
+            "product_name": "Example",
+            "serial_number": "must-never-publish"
+        });
+        let unsafe_json = serde_json::to_string(&unsafe_state).unwrap();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute(
+                "INSERT INTO v2_states (
+                    state_type, subject, observed_at, state_json, state_hash
+                ) VALUES (?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    "core-hardware",
+                    "system:hardware",
+                    "2026-09-20T20:00:00Z",
+                    unsafe_json,
+                    "corrupt-fixture"
+                ],
+            )
+            .unwrap();
 
         let error = build_v2_snapshot(&database, "2026-09-20T20:00:01Z").unwrap_err();
         assert!(matches!(error, V2SnapshotError::Protocol(_)));
