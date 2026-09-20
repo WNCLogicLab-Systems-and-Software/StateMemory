@@ -1,8 +1,14 @@
 use crate::config::ObserverConfig;
+use crate::live_server::{publish_event_ids, LiveEventServer, LiveServerError};
+use crate::linux_inotify::{LinuxInotify, DEFAULT_WATCH_MASK};
+use crate::targeted_observation::{run_targeted_observation, TargetedObservationError};
+use chrono::{DateTime, SecondsFormat, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 const DESCRIPTOR_PATHS: &[&str] = &[
     "package.json",
@@ -194,6 +200,130 @@ pub fn approved_watch_paths(config: &ObserverConfig) -> Vec<PathBuf> {
         unique.insert(normalized(&path).to_string_lossy().into_owned(), path);
     }
     unique.into_values().collect()
+}
+
+#[derive(Debug)]
+pub enum ResidentObserverError {
+    Io(std::io::Error),
+    Targeted(TargetedObservationError),
+    Live(LiveServerError),
+}
+
+impl fmt::Display for ResidentObserverError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::Targeted(error) => write!(formatter, "{error}"),
+            Self::Live(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ResidentObserverError {}
+
+impl From<std::io::Error> for ResidentObserverError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<TargetedObservationError> for ResidentObserverError {
+    fn from(value: TargetedObservationError) -> Self {
+        Self::Targeted(value)
+    }
+}
+
+impl From<LiveServerError> for ResidentObserverError {
+    fn from(value: LiveServerError) -> Self {
+        Self::Live(value)
+    }
+}
+
+pub struct ResidentObserver {
+    config: ObserverConfig,
+    queue: DebouncedCollectorQueue,
+    watcher: Option<LinuxInotify>,
+}
+
+impl ResidentObserver {
+    pub fn new(config: ObserverConfig, delay_ms: u64) -> Self {
+        Self {
+            config,
+            queue: DebouncedCollectorQueue::new(delay_ms),
+            watcher: None,
+        }
+    }
+
+    pub fn run(
+        &mut self,
+        stop: &AtomicBool,
+        event_server: Option<&LiveEventServer>,
+    ) -> Result<(), ResidentObserverError> {
+        self.rebuild_watches()?;
+        let started = Instant::now();
+
+        while !stop.load(Ordering::Acquire) {
+            let events = match self.watcher.as_mut() {
+                Some(watcher) => watcher.read(100)?,
+                None => Vec::new(),
+            };
+            let now = started.elapsed();
+
+            for event in events {
+                for key in classify_changed_path(&event.path, &self.config) {
+                    self.queue.note_at(key, now);
+                }
+            }
+
+            for key in self.queue.ready_at(now) {
+                let observed_at = utc_now();
+                let event_ids = run_targeted_observation(
+                    &self.config.database_path,
+                    &key,
+                    &self.config,
+                    &observed_at,
+                )?;
+
+                if let Some(server) = event_server {
+                    publish_event_ids(&self.config.database_path, &event_ids, server)?;
+                }
+
+                if key == "projects" {
+                    self.rebuild_watches()?;
+                }
+            }
+        }
+
+        self.close();
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        if let Some(mut watcher) = self.watcher.take() {
+            watcher.close();
+        }
+    }
+
+    fn rebuild_watches(&mut self) -> Result<(), ResidentObserverError> {
+        self.close();
+        let mut watcher = LinuxInotify::new()?;
+        for path in approved_watch_paths(&self.config) {
+            let _ = watcher.add_watch(&path, DEFAULT_WATCH_MASK);
+        }
+        self.watcher = Some(watcher);
+        Ok(())
+    }
+}
+
+impl Drop for ResidentObserver {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn utc_now() -> String {
+    let now: DateTime<Utc> = SystemTime::now().into();
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 fn singleton(value: &str) -> BTreeSet<String> {
