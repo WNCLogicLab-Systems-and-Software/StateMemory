@@ -93,7 +93,16 @@ Inspect the current machine with:
 statememoryd core-preview
 ```
 
-The command reports `persisted: false`. Phase 3 persistence is intentionally deferred until the V2 projection/revision namespace is defined separately from V1 compatibility state.
+The command reports `persisted: false`.
+
+Persistent Phase 3 scans now use a separate additive SQLite namespace:
+
+- `v2_schema_version`;
+- `v2_events`;
+- `v2_states`;
+- `v2_collector_coverage`.
+
+`statememoryd core-scan` persists only into that V2 namespace and publishes `current-v2.json`. It does not advance the V1 event revision or publish/modify `current-v1.json`.
 
 ## Offline-verification mode
 
