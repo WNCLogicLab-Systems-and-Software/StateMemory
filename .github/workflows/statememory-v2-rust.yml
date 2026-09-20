@@ -1,20 +1,15 @@
 name: StateMemory V2 Rust
 
+# Hosted Actions are intentionally manual-only while the project is operating
+# in offline-verification mode. See docs/v2/TESTING_DEBT.md.
 on:
-  pull_request:
-    branches:
-      - development
-    paths:
-      - "v2/**"
-      - "docs/v2/**"
-      - ".github/workflows/statememory-v2-rust.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: statememory-v2-rust-${{ github.event.pull_request.number || github.ref }}
+  group: statememory-v2-rust-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,6 +36,9 @@ jobs:
 
       - name: Test
         run: cargo test --manifest-path v2/Cargo.toml --locked
+
+      - name: Build
+        run: cargo build --manifest-path v2/Cargo.toml --locked
 
       - name: Daemon identity smoke
         run: cargo run --manifest-path v2/Cargo.toml --locked --quiet
