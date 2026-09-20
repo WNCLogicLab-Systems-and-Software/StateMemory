@@ -1,6 +1,6 @@
 # StateMemory V2 — Rust Architecture and Migration Design
 
-Status: **V1 parity verified at f36fbcf; Core at bb4ba8c; Developer at 95e52d9; first historical diagnostics at acba868; grouped diagnostics active**
+Status: **V1 parity verified at f36fbcf; Core at bb4ba8c; Developer at 95e52d9; historical diagnostics at acba868; grouped diagnostics at 4e387e6; failure-boundary diagnostics active**
 Branch: `v2/rust-foundation`
 V1 behavioral authority: Python implementation on `development`
 
@@ -379,7 +379,7 @@ Initial implementation rules:
 Add Steam/Proton/Wine/GPU/controller/game state and known-good gaming checkpoints.
 
 ### Phase 6 — Historical diagnostics
-**Status: first slice locally verified at `acba868` with `PASS=36 FAIL=0 SKIP=0`; grouped diagnostics active.**
+**Status: grouped diagnostics locally verified at `4e387e6` with `PASS=36 FAIL=0 SKIP=0`; failure-boundary diagnostics active.**
 
 Add deterministic timeline correlation and the `what changed since this last worked?` query surface.
 
