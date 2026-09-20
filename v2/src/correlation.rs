@@ -166,11 +166,15 @@ fn list_relevant_v1_events(
                before_state, after_state
         FROM events
         WHERE datetime(occurred_at) > datetime(?)
+          AND (
+              (category = 'project' AND subject = ?)
+              OR category = 'software'
+          )
         ORDER BY datetime(occurred_at) ASC, id ASC
         LIMIT ?
         ",
     )?;
-    let rows = statement.query_map(params![after, limit as i64], |row| {
+    let rows = statement.query_map(params![after, project_id, limit as i64], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -222,16 +226,26 @@ fn list_relevant_v2_events(
         return Ok(Vec::new());
     }
 
+    let developer_subject = format!("developer-project:{project_id}");
     let mut statement = connection.prepare(
         "
         SELECT occurred_at, event_type, category, subject, source
         FROM v2_events
         WHERE datetime(occurred_at) > datetime(?)
+          AND event_type != 'project_checkpoint_recorded'
+          AND (
+              subject = ?
+              OR subject = ?
+              OR source = 'statememory-v2-developer'
+              OR source = 'statememory-v2-core'
+          )
         ORDER BY datetime(occurred_at) ASC, id ASC
         LIMIT ?
         ",
     )?;
-    let rows = statement.query_map(params![after, limit as i64], |row| {
+    let rows = statement.query_map(
+        params![after, developer_subject, project_id, limit as i64],
+        |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -239,16 +253,13 @@ fn list_relevant_v2_events(
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
         ))
-    })?;
+    },
+    )?;
 
     let developer_subject = format!("developer-project:{project_id}");
     let mut result = Vec::new();
     for row in rows {
         let (occurred_at, event_type, category, subject, source) = row?;
-        if event_type == "project_checkpoint_recorded" {
-            continue;
-        }
-
         let relevance = if subject == developer_subject || subject == project_id {
             "project"
         } else if source == "statememory-v2-developer" {
@@ -273,13 +284,13 @@ fn list_relevant_v2_events(
     Ok(result)
 }
 
-fn v1_relevance<'a>(
+fn v1_relevance(
     project_id: &str,
     category: &str,
     subject: &str,
     before: Option<&Value>,
     after: Option<&Value>,
-) -> Option<&'a str> {
+) -> Option<&'static str> {
     if category == "project" && subject == project_id {
         return Some("project");
     }
@@ -538,15 +549,17 @@ mod tests {
         seed_known_good(&database);
 
         for index in 0..5 {
-            let state = json!({"name": format!("pkg-{index}")});
+            let occurred_at = format!("2026-09-20T20:0{}:00Z", 6 + index);
+            let subject = format!("pkg-{index}");
+            let state = json!({"name": subject});
             record_event(
                 &database,
                 NewEvent {
-                    occurred_at: &format!("2026-09-20T20:0{}:00Z", 6 + index),
-                    recorded_at: &format!("2026-09-20T20:0{}:00Z", 6 + index),
+                    occurred_at: &occurred_at,
+                    recorded_at: &occurred_at,
                     event_type: "software_updated",
                     category: "software",
-                    subject: &format!("pkg-{index}"),
+                    subject: &subject,
                     source: "apt",
                     observation_type: "observed",
                     confidence: "direct",
