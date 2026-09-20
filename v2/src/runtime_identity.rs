@@ -29,9 +29,9 @@ pub fn runtime_identity_key(state: &Value) -> RuntimeIdentityKey {
         .or_else(|| string_field(state, "executable_path"))
         .unwrap_or_default();
     let install_root = string_field(state, "install_root").unwrap_or_default();
-    let anchor = if matches!(manager.as_str(), "system" | "path" | "snap") {
-        real_path
-    } else if install_root.is_empty() {
+    let anchor = if matches!(manager.as_str(), "system" | "path" | "snap")
+        || install_root.is_empty()
+    {
         real_path
     } else {
         install_root
