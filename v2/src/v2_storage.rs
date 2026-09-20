@@ -8,7 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 1;
+pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2StateRecord {
@@ -77,6 +77,23 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             observed_at TEXT NOT NULL,
             reason_code TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS v2_checkpoints (
+            id INTEGER PRIMARY KEY,
+            checkpoint_id TEXT NOT NULL UNIQUE,
+            checkpoint_type TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            success_source TEXT NOT NULL,
+            v1_revision INTEGER NOT NULL,
+            v2_revision INTEGER NOT NULL,
+            evidence_json TEXT NOT NULL,
+            evidence_hash TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_v2_checkpoints_subject_time
+        ON v2_checkpoints(checkpoint_type, subject, observed_at DESC, id DESC);
         ",
     )?;
 
@@ -412,6 +429,49 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn extension_schema1_upgrades_to_schema2_without_losing_core_state() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_state(
+            &database,
+            "core-os",
+            "system:os",
+            "2026-09-20T20:00:00Z",
+            &json!({"kernel_release": "7.0.0-31-generic"}),
+        )
+        .unwrap();
+
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute("UPDATE v2_schema_version SET version = 1", [])
+            .unwrap();
+        drop(connection);
+
+        initialize_v2_extension(&database).unwrap();
+
+        let connection = Connection::open(&database).unwrap();
+        let version: i64 = connection
+            .query_row("SELECT version FROM v2_schema_version", [], |row| row.get(0))
+            .unwrap();
+        let checkpoint_table: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_checkpoints')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(version, V2_EXTENSION_SCHEMA_VERSION);
+        assert!(checkpoint_table);
+        assert!(get_v2_state(&database, "core-os", "system:os")
+            .unwrap()
+            .is_some());
+    }
 
     #[test]
     fn storage_rejects_secret_prone_state_before_persistence() {
