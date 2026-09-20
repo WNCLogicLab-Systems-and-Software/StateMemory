@@ -1,0 +1,73 @@
+//! StateMemory V2.
+//!
+//! The Rust implementation is developed alongside the Python V1 implementation.
+//! V1 remains the behavioral reference until explicit parity and promotion gates pass.
+
+/// StateMemory ingestion profiles.
+///
+/// Profiles are additive. `Core` is expected to be enabled for every installation.
+/// Profiles choose collectors; they never relax privacy or authority boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Profile {
+    Core,
+    PersonalDesktop,
+    Developer,
+    Gaming,
+}
+
+impl Profile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::PersonalDesktop => "personal-desktop",
+            Self::Developer => "developer",
+            Self::Gaming => "gaming",
+        }
+    }
+}
+
+/// Static identity for the migration-era daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildInfo {
+    pub product: &'static str,
+    pub version: &'static str,
+    pub daemon: &'static str,
+    pub authority: &'static str,
+}
+
+pub const BUILD_INFO: BuildInfo = BuildInfo {
+    product: "LogicLab StateMemory",
+    version: env!("CARGO_PKG_VERSION"),
+    daemon: "statememoryd",
+    authority: "observation-only",
+};
+
+/// Default profile set for the V2 foundation.
+///
+/// No collector implementation is implied yet. This establishes the migration
+/// configuration vocabulary only.
+pub const DEFAULT_PROFILES: &[Profile] = &[Profile::Core];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_identity_remains_observation_only() {
+        assert_eq!(BUILD_INFO.daemon, "statememoryd");
+        assert_eq!(BUILD_INFO.authority, "observation-only");
+    }
+
+    #[test]
+    fn core_is_the_only_default_profile() {
+        assert_eq!(DEFAULT_PROFILES, &[Profile::Core]);
+    }
+
+    #[test]
+    fn profile_names_are_stable() {
+        assert_eq!(Profile::Core.as_str(), "core");
+        assert_eq!(Profile::PersonalDesktop.as_str(), "personal-desktop");
+        assert_eq!(Profile::Developer.as_str(), "developer");
+        assert_eq!(Profile::Gaming.as_str(), "gaming");
+    }
+}
