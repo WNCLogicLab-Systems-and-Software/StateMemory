@@ -1,0 +1,658 @@
+use crate::collectors::descriptor::collect_project_descriptors;
+use crate::collectors::project::collect_projects;
+use crate::collectors::runtime::{
+    collect_nvm, collect_project_python_environments, collect_rustup_toolchains,
+    collect_uv_pythons, scan_path_runtimes, CollectorResult, RuntimeSpec,
+    DEFAULT_RUNTIME_SPECS,
+};
+use crate::config::ObserverConfig;
+use crate::lifecycle::{record_removal, reconcile_removals};
+use crate::observation::record_observation;
+use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
+use crate::snapshot::{
+    persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput,
+    SnapshotError,
+};
+use crate::storage::{
+    delete_observed_state, get_observed_state, initialize_database, list_observed_states,
+    put_observed_state, StorageError,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+pub const SCAN_SOURCE: &str = "statememory-scan";
+
+#[derive(Debug, Clone)]
+pub struct ScanResult {
+    pub projects: usize,
+    pub runtimes: usize,
+    pub changes: usize,
+    pub project_environments: usize,
+    pub project_descriptors: usize,
+    pub coverage: BTreeMap<String, PeriodicCoverageInput>,
+}
+
+#[derive(Debug)]
+pub enum ScanError {
+    Storage(StorageError),
+    Snapshot(SnapshotError),
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Snapshot(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+impl From<StorageError> for ScanError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<SnapshotError> for ScanError {
+    fn from(value: SnapshotError) -> Self {
+        Self::Snapshot(value)
+    }
+}
+
+pub fn run_scan(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+) -> Result<ScanResult, ScanError> {
+    run_scan_with_specs(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        DEFAULT_RUNTIME_SPECS,
+    )
+}
+
+pub fn run_scan_with_specs(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    runtime_specs: &[RuntimeSpec],
+) -> Result<ScanResult, ScanError> {
+    let project_result = collect_projects(&config.projects_root);
+    let projects = project_result.projects.clone();
+    let path_runtimes = scan_path_runtimes(runtime_specs, runtime_search_path);
+
+    let manager_results = vec![
+        collect_nvm(&config.provenance),
+        collect_uv_pythons(&config.provenance),
+        collect_rustup_toolchains(&config.provenance),
+    ];
+
+    let project_environment_result = if config.provenance.project_environments_enabled {
+        collect_project_python_environments(
+            &projects,
+            &config.provenance.project_environment_names,
+        )
+    } else {
+        CollectorResult::disabled("project-python-environments")
+    };
+
+    let descriptor_result = if config.provenance.project_descriptors {
+        collect_project_descriptors(&projects)
+    } else {
+        CollectorResult::disabled("project-descriptors")
+    };
+    let descriptor_states = descriptor_result.states.clone();
+
+    let mut managed_for_reconciliation = manager_results.clone();
+    managed_for_reconciliation.push(project_environment_result.clone());
+    let mut runtimes =
+        reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
+
+    let coverage = build_coverage(
+        project_result.complete,
+        project_result.status.clone(),
+        &manager_results,
+        &project_environment_result,
+        &descriptor_result,
+    );
+
+    initialize_database(database_path)?;
+    let mut changes = 0_usize;
+
+    for project in &projects {
+        let subject = project
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if subject.is_empty() {
+            continue;
+        }
+        let outcome = record_observation(
+            database_path,
+            "project",
+            subject,
+            project,
+            observed_at,
+            "project",
+            "project_discovered",
+            "project_state_changed",
+            SCAN_SOURCE,
+            &[],
+        )?;
+        changes += usize::from(outcome.changed);
+    }
+
+    for runtime in &runtimes {
+        let subject = runtime_subject(runtime);
+        migrate_legacy_runtime_current_state(
+            database_path,
+            runtime,
+            &subject,
+            observed_at,
+        )?;
+        let outcome = record_observation(
+            database_path,
+            "runtime",
+            &subject,
+            runtime,
+            observed_at,
+            "software",
+            "runtime_discovered",
+            "runtime_state_changed",
+            SCAN_SOURCE,
+            &["active_on_path"],
+        )?;
+        changes += usize::from(outcome.changed);
+    }
+
+    let mut descriptor_subjects = HashSet::new();
+    for state in &descriptor_states {
+        let subject = state
+            .get("project")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if subject.is_empty() {
+            continue;
+        }
+        descriptor_subjects.insert(subject.to_owned());
+        let outcome = record_observation(
+            database_path,
+            "project_environment",
+            subject,
+            state,
+            observed_at,
+            "project",
+            "project_environment_discovered",
+            "project_environment_changed",
+            SCAN_SOURCE,
+            &[],
+        )?;
+        changes += usize::from(outcome.changed);
+    }
+
+    let project_subjects = projects
+        .iter()
+        .filter_map(|project| project.get("name").and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+        .collect::<HashSet<_>>();
+    changes += reconcile_removals(
+        database_path,
+        "project",
+        &project_subjects,
+        project_result.complete,
+        observed_at,
+        "project",
+        "project_removed",
+        SCAN_SOURCE,
+        None::<fn(&str, &Value) -> bool>,
+    )?
+    .len();
+
+    let descriptor_removal_complete = config.provenance.project_descriptors
+        && project_result.complete
+        && descriptor_result.complete
+        && descriptor_result.status.as_deref() != Some("disabled");
+    changes += reconcile_removals(
+        database_path,
+        "project_environment",
+        &descriptor_subjects,
+        descriptor_removal_complete,
+        observed_at,
+        "project",
+        "project_environment_removed",
+        SCAN_SOURCE,
+        None::<fn(&str, &Value) -> bool>,
+    )?
+    .len();
+
+    let mut current_by_source = runtime_subjects_by_source(&runtimes);
+    let path_subjects = current_by_source.get("path").cloned().unwrap_or_default();
+    let (path_removals, retained_path_states) =
+        reconcile_path_runtime_absence(database_path, &path_subjects, observed_at)?;
+    changes += path_removals;
+
+    if !retained_path_states.is_empty() {
+        let mut existing_subjects = runtimes
+            .iter()
+            .map(runtime_subject)
+            .collect::<HashSet<_>>();
+        for state in retained_path_states {
+            let subject = runtime_subject(&state);
+            if existing_subjects.insert(subject) {
+                runtimes.push(state);
+            }
+        }
+        runtimes.sort_by_key(runtime_subject);
+        current_by_source = runtime_subjects_by_source(&runtimes);
+    }
+
+    for manager_result in &manager_results {
+        let authoritative =
+            manager_result.complete && manager_result.status.as_deref() != Some("disabled");
+        let subjects = current_by_source
+            .get(&manager_result.collector_id)
+            .cloned()
+            .unwrap_or_default();
+        let source = manager_result.collector_id.clone();
+        changes += reconcile_removals(
+            database_path,
+            "runtime",
+            &subjects,
+            authoritative,
+            observed_at,
+            "software",
+            "runtime_removed",
+            SCAN_SOURCE,
+            Some(|_subject: &str, state: &Value| runtime_owned_by(state, source.as_str())),
+        )?
+        .len();
+    }
+
+    let project_environment_complete = config.provenance.project_environments_enabled
+        && project_result.complete
+        && project_environment_result.complete
+        && project_environment_result.status.as_deref() != Some("disabled");
+    let project_venv_subjects = current_by_source
+        .get("project-venv")
+        .cloned()
+        .unwrap_or_default();
+    changes += reconcile_removals(
+        database_path,
+        "runtime",
+        &project_venv_subjects,
+        project_environment_complete,
+        observed_at,
+        "software",
+        "runtime_removed",
+        SCAN_SOURCE,
+        Some(|_subject: &str, state: &Value| runtime_owned_by(state, "project-venv")),
+    )?
+    .len();
+
+    persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
+    publish_current_snapshot(
+        database_path,
+        &config.export_root().join("current-v1.json"),
+        observed_at,
+    )?;
+
+    Ok(ScanResult {
+        projects: projects.len(),
+        runtimes: runtimes.len(),
+        changes,
+        project_environments: project_environment_result.states.len(),
+        project_descriptors: descriptor_states.len(),
+        coverage,
+    })
+}
+
+fn build_coverage(
+    project_complete: bool,
+    project_status: Option<String>,
+    manager_results: &[CollectorResult],
+    project_environment_result: &CollectorResult,
+    descriptor_result: &CollectorResult,
+) -> BTreeMap<String, PeriodicCoverageInput> {
+    let mut result = BTreeMap::new();
+    result.insert(
+        "projects".to_owned(),
+        PeriodicCoverageInput {
+            complete: project_complete,
+            status: project_status.clone(),
+        },
+    );
+    result.insert(
+        "path".to_owned(),
+        PeriodicCoverageInput {
+            complete: true,
+            status: None,
+        },
+    );
+
+    for collector in manager_results {
+        result.insert(
+            collector.collector_id.clone(),
+            PeriodicCoverageInput {
+                complete: collector.complete,
+                status: collector.status.clone(),
+            },
+        );
+    }
+
+    result.insert(
+        project_environment_result.collector_id.clone(),
+        PeriodicCoverageInput {
+            complete: project_environment_result.complete && project_complete,
+            status: if project_complete {
+                project_environment_result.status.clone()
+            } else {
+                project_status.clone()
+            },
+        },
+    );
+
+    let descriptor_disabled = descriptor_result.status.as_deref() == Some("disabled");
+    result.insert(
+        descriptor_result.collector_id.clone(),
+        PeriodicCoverageInput {
+            complete: if descriptor_disabled {
+                true
+            } else {
+                descriptor_result.complete && project_complete
+            },
+            status: if descriptor_disabled {
+                Some("disabled".to_owned())
+            } else if project_complete {
+                descriptor_result.status.clone()
+            } else {
+                project_status
+            },
+        },
+    );
+
+    result
+}
+
+fn runtime_subjects_by_source(runtimes: &[Value]) -> HashMap<String, HashSet<String>> {
+    let mut result = HashMap::<String, HashSet<String>>::new();
+    for runtime in runtimes {
+        let source = runtime
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("path")
+            .to_owned();
+        result
+            .entry(source)
+            .or_default()
+            .insert(runtime_subject(runtime));
+    }
+    result
+}
+
+fn reconcile_path_runtime_absence(
+    database_path: &Path,
+    current_subjects: &HashSet<String>,
+    observed_at: &str,
+) -> Result<(usize, Vec<Value>), StorageError> {
+    let mut removals = 0_usize;
+    let mut retained = Vec::new();
+
+    for (subject, state) in list_observed_states(database_path, "runtime")? {
+        if !runtime_owned_by(&state, "path") || current_subjects.contains(&subject) {
+            continue;
+        }
+
+        if runtime_executable_exists(&state) != Some(false) {
+            let mut inactive = state.clone();
+            if let Some(object) = inactive.as_object_mut() {
+                object.insert("active_on_path".to_owned(), Value::Bool(false));
+            }
+            put_observed_state(
+                database_path,
+                "runtime",
+                &subject,
+                observed_at,
+                &inactive,
+            )?;
+            retained.push(inactive);
+            continue;
+        }
+
+        record_removal(
+            database_path,
+            "runtime",
+            &subject,
+            &state,
+            observed_at,
+            "software",
+            "runtime_removed",
+            SCAN_SOURCE,
+        )?;
+        removals += 1;
+    }
+
+    Ok((removals, retained))
+}
+
+fn runtime_executable_exists(state: &Value) -> Option<bool> {
+    let path = state
+        .get("real_path")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            state
+                .get("executable_path")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+        })?;
+
+    match fs::metadata(path) {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+fn runtime_owned_by(state: &Value, source: &str) -> bool {
+    if let Some(stored_source) = state.get("source").and_then(Value::as_str) {
+        return stored_source == source;
+    }
+
+    let legacy_hint = state
+        .get("provenance_hint")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match source {
+        "path" => matches!(
+            legacy_hint,
+            "system-path" | "path" | "snap" | "rustup-or-cargo"
+        ),
+        "nvm" => legacy_hint == "nvm",
+        "uv" => legacy_hint == "uv",
+        _ => false,
+    }
+}
+
+fn migrate_legacy_runtime_current_state(
+    database_path: &Path,
+    runtime: &Value,
+    subject: &str,
+    observed_at: &str,
+) -> Result<(), StorageError> {
+    if get_observed_state(database_path, "runtime", subject)?.is_some() {
+        return Ok(());
+    }
+    if runtime.get("source").and_then(Value::as_str) == Some("project-venv") {
+        return Ok(());
+    }
+
+    let runtime_name = runtime
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let runtime_real_path = runtime
+        .get("real_path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let runtime_source = runtime
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("path");
+    let runtime_hint = runtime
+        .get("provenance_hint")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    let mut matches = Vec::new();
+    for (legacy_subject, state) in list_observed_states(database_path, "runtime")? {
+        if state.get("manager").is_some_and(|value| !value.is_null()) {
+            continue;
+        }
+        if state
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            != runtime_name
+        {
+            continue;
+        }
+        if state
+            .get("real_path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            != runtime_real_path
+        {
+            continue;
+        }
+        if runtime_source != "path"
+            && state
+                .get("provenance_hint")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                != runtime_hint
+        {
+            continue;
+        }
+        matches.push(legacy_subject);
+    }
+
+    if matches.is_empty() {
+        return Ok(());
+    }
+
+    for legacy_subject in matches {
+        delete_observed_state(database_path, "runtime", &legacy_subject)?;
+    }
+    put_observed_state(database_path, "runtime", subject, observed_at, runtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProvenanceConfig;
+    use crate::storage::{current_revision, list_observed_states};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::tempdir;
+
+    fn config(root: &Path) -> ObserverConfig {
+        ObserverConfig {
+            database_path: root.join("state/statememory.db"),
+            projects_root: root.join("Projects"),
+            generated_root: root.join("Generated"),
+            provenance: ProvenanceConfig {
+                nvm_enabled: false,
+                uv_enabled: false,
+                rustup_enabled: false,
+                project_environments_enabled: false,
+                project_descriptors: false,
+                ..ProvenanceConfig::default()
+            },
+        }
+    }
+
+    fn write_executable(path: &Path, output: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\necho {output}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn full_scan_records_project_and_runtime_and_publishes_snapshot() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(config.projects_root.join("demo")).unwrap();
+        let bin = root.path().join("bin");
+        write_executable(&bin.join("demo-runtime"), "Demo-1.2.3");
+        let search_path = bin.to_string_lossy();
+        let specs = [RuntimeSpec {
+            name: "demo",
+            executables: &["demo-runtime"],
+            version_args: &["--version"],
+        }];
+
+        let result = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:00:00Z",
+            Some(&search_path),
+            &specs,
+        )
+        .unwrap();
+
+        assert_eq!(result.projects, 1);
+        assert_eq!(result.runtimes, 1);
+        assert_eq!(result.changes, 2);
+        assert!(config.export_root().join("current-v1.json").exists());
+        assert!(current_revision(&config.database_path).unwrap() >= 2);
+    }
+
+    #[test]
+    fn path_deactivation_is_not_runtime_removal_when_executable_still_exists() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+        let bin = root.path().join("bin");
+        write_executable(&bin.join("demo-runtime"), "Demo-1.2.3");
+        let search_path = bin.to_string_lossy();
+        let specs = [RuntimeSpec {
+            name: "demo",
+            executables: &["demo-runtime"],
+            version_args: &["--version"],
+        }];
+
+        run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:00:00Z",
+            Some(&search_path),
+            &specs,
+        )
+        .unwrap();
+        let revision = current_revision(&config.database_path).unwrap();
+
+        let second = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:10:00Z",
+            Some(""),
+            &specs,
+        )
+        .unwrap();
+
+        assert_eq!(second.changes, 0);
+        assert_eq!(current_revision(&config.database_path).unwrap(), revision);
+        let runtimes = list_observed_states(&config.database_path, "runtime").unwrap();
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0].1["active_on_path"], false);
+    }
+}
