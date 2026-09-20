@@ -359,6 +359,8 @@ Phase 3 changes must preserve the verified V1 compatibility surface and create n
 
 V2-only evidence is persisted through additive `v2_*` extension tables with an independent revision counter and `current-v2.json` projection. The V1 `schema_version`, `events`, `observed_states`, revision counter, and `current-v1.json` remain compatibility surfaces and are not repurposed for Phase 3 data.
 
+Phase 3 publication is guarded twice: V2 storage rejects prohibited secret/unique-identifier fields before persistence, and the V2 snapshot protocol recursively validates privacy, type, timestamp, size, depth, and record-count bounds before atomic publication. Dynamic health values such as temperature, battery percentage, and pressure averages refresh current state without creating history events when they are the only change.
+
 ### Phase 4 — Developer V2 profile
 Add containers, richer build/test/toolchain state and known-good project checkpoints.
 
