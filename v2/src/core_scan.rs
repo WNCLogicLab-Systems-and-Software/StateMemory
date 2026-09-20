@@ -1,4 +1,6 @@
-use crate::collectors::core::{collect_core_preview, CoreCollectorResult, CorePaths};
+use crate::collectors::core::{
+    collect_core_path_preview, collect_core_preview, CoreCollectorResult, CorePaths,
+};
 use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
 use crate::v2_observation::{record_v2_observation, remove_v2_observation};
@@ -54,7 +56,8 @@ pub fn run_core_scan(
     database_path: &Path,
     observed_at: &str,
 ) -> Result<CoreScanResult, CoreScanError> {
-    run_core_scan_with_paths(database_path, observed_at, &CorePaths::default())
+    let paths = CorePaths::default();
+    persist_core_results(database_path, observed_at, collect_core_preview(&paths))
 }
 
 pub fn run_core_scan_with_paths(
@@ -62,11 +65,18 @@ pub fn run_core_scan_with_paths(
     observed_at: &str,
     paths: &CorePaths,
 ) -> Result<CoreScanResult, CoreScanError> {
+    persist_core_results(database_path, observed_at, collect_core_path_preview(paths))
+}
+
+fn persist_core_results(
+    database_path: &Path,
+    observed_at: &str,
+    results: Vec<CoreCollectorResult>,
+) -> Result<CoreScanResult, CoreScanError> {
     initialize_database(database_path)?;
     initialize_v2_extension(database_path)?;
 
     let v1_revision_before = current_revision(database_path)?;
-    let results = collect_core_preview(paths);
     let mut evidence_count = 0_usize;
     let mut changes = 0_usize;
     let mut removals = 0_usize;
@@ -188,6 +198,8 @@ mod tests {
             net_root: root.join("sys/class/net"),
             power_root: root.join("sys/class/power_supply"),
             thermal_root: root.join("sys/class/thermal"),
+            sound_root: root.join("sys/class/sound"),
+            input_root: root.join("sys/class/input"),
         }
     }
 
