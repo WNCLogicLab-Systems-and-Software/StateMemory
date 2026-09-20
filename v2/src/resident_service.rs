@@ -87,10 +87,9 @@ pub fn run_resident_service(
         Some(path) => path.to_path_buf(),
         None => match secure_runtime_directory(None) {
             Ok(path) => path,
-            Err(error) if error.code == "xdg_runtime_dir_unavailable" => PathBuf::from(format!(
-                "/run/user/{}/logiclab/statememory",
-                current_uid()
-            )),
+            Err(error) if error.code == "xdg_runtime_dir_unavailable" => {
+                PathBuf::from(format!("/run/user/{}/logiclab/statememory", current_uid()))
+            }
             Err(error) => return Err(error.into()),
         },
     };
@@ -112,15 +111,10 @@ pub fn run_resident_service(
         }
     }
 
-    publish_current_snapshot(
-        &config.database_path,
-        &export_path,
-        &startup_observed_at,
-    )?;
+    publish_current_snapshot(&config.database_path, &export_path, &startup_observed_at)?;
 
     let mut live_server = LiveEventServer::new(live_socket_path);
-    let mut bear_server =
-        BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
+    let mut bear_server = BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
     let mut observer = ResidentObserver::new(config.clone(), 250);
 
     live_server.start()?;

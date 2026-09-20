@@ -29,13 +29,12 @@ pub fn runtime_identity_key(state: &Value) -> RuntimeIdentityKey {
         .or_else(|| string_field(state, "executable_path"))
         .unwrap_or_default();
     let install_root = string_field(state, "install_root").unwrap_or_default();
-    let anchor = if matches!(manager.as_str(), "system" | "path" | "snap")
-        || install_root.is_empty()
-    {
-        real_path
-    } else {
-        install_root
-    };
+    let anchor =
+        if matches!(manager.as_str(), "system" | "path" | "snap") || install_root.is_empty() {
+            real_path
+        } else {
+            install_root
+        };
 
     RuntimeIdentityKey {
         kind,
@@ -128,10 +127,7 @@ pub fn reconcile_runtime_evidence(
                         .and_then(Value::as_str)
                         .filter(|value| !value.is_empty())
                     {
-                        object.insert(
-                            "version".to_owned(),
-                            Value::String(version.to_owned()),
-                        );
+                        object.insert("version".to_owned(), Value::String(version.to_owned()));
                     }
                 }
             }

@@ -1,6 +1,4 @@
-use crate::config::{
-    resolved_nvm_root, resolved_rustup_root, resolved_uv_root, ProvenanceConfig,
-};
+use crate::config::{resolved_nvm_root, resolved_rustup_root, resolved_uv_root, ProvenanceConfig};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::env;
@@ -93,10 +91,7 @@ pub const DEFAULT_RUNTIME_SPECS: &[RuntimeSpec] = &[
     },
 ];
 
-pub fn probe_version(
-    executable: &Path,
-    args: &[&str],
-) -> (Option<String>, Option<String>) {
+pub fn probe_version(executable: &Path, args: &[&str]) -> (Option<String>, Option<String>) {
     if !executable.is_file() {
         return (None, Some("probe-missing".to_owned()));
     }
@@ -145,10 +140,7 @@ pub fn probe_version(
     }
 }
 
-pub fn scan_path_runtimes(
-    specs: &[RuntimeSpec],
-    search_path: Option<&str>,
-) -> Vec<Value> {
+pub fn scan_path_runtimes(specs: &[RuntimeSpec], search_path: Option<&str>) -> Vec<Value> {
     let path_value = search_path
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| env::var("PATH").unwrap_or_default());
@@ -173,7 +165,10 @@ pub fn scan_path_runtimes(
 
     states.sort_by(|left, right| {
         let left_name = left.get("name").and_then(Value::as_str).unwrap_or_default();
-        let right_name = right.get("name").and_then(Value::as_str).unwrap_or_default();
+        let right_name = right
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let left_path = left
             .get("executable_path")
             .and_then(Value::as_str)
@@ -182,7 +177,9 @@ pub fn scan_path_runtimes(
             .get("executable_path")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        left_name.cmp(right_name).then_with(|| left_path.cmp(right_path))
+        left_name
+            .cmp(right_name)
+            .then_with(|| left_path.cmp(right_path))
     });
     states
 }
@@ -397,12 +394,7 @@ pub fn collect_project_python_environments(
                         Some(canonical_text(&executable)),
                     )
                 }
-                None => (
-                    None,
-                    Some("probe-missing".to_owned()),
-                    None,
-                    None,
-                ),
+                None => (None, Some("probe-missing".to_owned()), None, None),
             };
 
             states.push(json!({
@@ -424,7 +416,10 @@ pub fn collect_project_python_environments(
     }
 
     states.sort_by(|left, right| {
-        let left_project = left.get("project").and_then(Value::as_str).unwrap_or_default();
+        let left_project = left
+            .get("project")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let right_project = right
             .get("project")
             .and_then(Value::as_str)
@@ -552,10 +547,7 @@ fn install_root(path: &Path, real_path: &Path, manager: &str) -> String {
             .to_string_lossy()
             .into_owned();
     }
-    path.parent()
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+    path.parent().unwrap_or(path).to_string_lossy().into_owned()
 }
 
 fn python_executable(install_root: &Path) -> Option<PathBuf> {
@@ -652,16 +644,8 @@ mod tests {
     fn nvm_discovers_multiple_versions_without_path_activation() {
         let root = tempdir().unwrap();
         let nvm = root.path().join(".nvm");
-        write_executable(
-            &nvm.join("versions/node/v22.13.0/bin/node"),
-            "v22.13.0",
-            0,
-        );
-        write_executable(
-            &nvm.join("versions/node/v24.1.0/bin/node"),
-            "v24.1.0",
-            0,
-        );
+        write_executable(&nvm.join("versions/node/v22.13.0/bin/node"), "v22.13.0", 0);
+        write_executable(&nvm.join("versions/node/v24.1.0/bin/node"), "v24.1.0", 0);
         let config = ProvenanceConfig {
             nvm_root: Some(nvm),
             ..ProvenanceConfig::default()
@@ -671,12 +655,10 @@ mod tests {
         assert!(result.complete);
         assert_eq!(result.states.len(), 2);
         assert!(result.states.iter().all(|state| state["manager"] == "nvm"));
-        assert!(
-            result
-                .states
-                .iter()
-                .all(|state| state["active_on_path"] == false)
-        );
+        assert!(result
+            .states
+            .iter()
+            .all(|state| state["active_on_path"] == false));
     }
 
     #[test]
@@ -731,11 +713,7 @@ mod tests {
     fn project_environment_remains_distinct_from_base_python() {
         let root = tempdir().unwrap();
         let project = root.path().join("Projects/demo");
-        write_executable(
-            &project.join(".venv/bin/python"),
-            "Python 3.14.0",
-            0,
-        );
+        write_executable(&project.join(".venv/bin/python"), "Python 3.14.0", 0);
         let projects = vec![json!({
             "name": "demo",
             "path": project.to_string_lossy(),

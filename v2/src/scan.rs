@@ -2,16 +2,14 @@ use crate::collectors::descriptor::collect_project_descriptors;
 use crate::collectors::project::collect_projects;
 use crate::collectors::runtime::{
     collect_nvm, collect_project_python_environments, collect_rustup_toolchains,
-    collect_uv_pythons, scan_path_runtimes, CollectorResult, RuntimeSpec,
-    DEFAULT_RUNTIME_SPECS,
+    collect_uv_pythons, scan_path_runtimes, CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
 };
 use crate::config::ObserverConfig;
-use crate::lifecycle::{record_removal, reconcile_removals};
+use crate::lifecycle::{reconcile_removals, record_removal};
 use crate::observation::record_observation;
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
 use crate::snapshot::{
-    persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput,
-    SnapshotError,
+    persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput, SnapshotError,
 };
 use crate::storage::{
     delete_observed_state, get_observed_state, initialize_database, list_observed_states,
@@ -65,10 +63,7 @@ impl From<SnapshotError> for ScanError {
     }
 }
 
-pub fn preview_scan(
-    config: &ObserverConfig,
-    runtime_search_path: Option<&str>,
-) -> ScanResult {
+pub fn preview_scan(config: &ObserverConfig, runtime_search_path: Option<&str>) -> ScanResult {
     preview_scan_with_specs(config, runtime_search_path, DEFAULT_RUNTIME_SPECS)
 }
 
@@ -88,10 +83,7 @@ pub fn preview_scan_with_specs(
     ];
 
     let project_environment_result = if config.provenance.project_environments_enabled {
-        collect_project_python_environments(
-            &projects,
-            &config.provenance.project_environment_names,
-        )
+        collect_project_python_environments(&projects, &config.provenance.project_environment_names)
     } else {
         CollectorResult::disabled("project-python-environments")
     };
@@ -158,10 +150,7 @@ pub fn run_scan_with_specs(
     ];
 
     let project_environment_result = if config.provenance.project_environments_enabled {
-        collect_project_python_environments(
-            &projects,
-            &config.provenance.project_environment_names,
-        )
+        collect_project_python_environments(&projects, &config.provenance.project_environment_names)
     } else {
         CollectorResult::disabled("project-python-environments")
     };
@@ -175,8 +164,7 @@ pub fn run_scan_with_specs(
 
     let mut managed_for_reconciliation = manager_results.clone();
     managed_for_reconciliation.push(project_environment_result.clone());
-    let mut runtimes =
-        reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
+    let mut runtimes = reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
 
     let coverage = build_coverage(
         project_result.complete,
@@ -214,12 +202,7 @@ pub fn run_scan_with_specs(
 
     for runtime in &runtimes {
         let subject = runtime_subject(runtime);
-        migrate_legacy_runtime_current_state(
-            database_path,
-            runtime,
-            &subject,
-            observed_at,
-        )?;
+        migrate_legacy_runtime_current_state(database_path, runtime, &subject, observed_at)?;
         let outcome = record_observation(
             database_path,
             "runtime",
@@ -302,10 +285,7 @@ pub fn run_scan_with_specs(
     changes += path_removals;
 
     if !retained_path_states.is_empty() {
-        let mut existing_subjects = runtimes
-            .iter()
-            .map(runtime_subject)
-            .collect::<HashSet<_>>();
+        let mut existing_subjects = runtimes.iter().map(runtime_subject).collect::<HashSet<_>>();
         for state in retained_path_states {
             let subject = runtime_subject(&state);
             if existing_subjects.insert(subject) {
@@ -478,13 +458,7 @@ fn reconcile_path_runtime_absence(
             if let Some(object) = inactive.as_object_mut() {
                 object.insert("active_on_path".to_owned(), Value::Bool(false));
             }
-            put_observed_state(
-                database_path,
-                "runtime",
-                &subject,
-                observed_at,
-                &inactive,
-            )?;
+            put_observed_state(database_path, "runtime", &subject, observed_at, &inactive)?;
             retained.push(inactive);
             continue;
         }

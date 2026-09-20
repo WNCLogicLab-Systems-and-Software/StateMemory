@@ -250,7 +250,11 @@ fn observe_managed_runtime(
         "nvm" => collect_nvm(&config.provenance),
         "uv" => collect_uv_pythons(&config.provenance),
         "rustup" => collect_rustup_toolchains(&config.provenance),
-        _ => return Err(StorageError::Invalid("unsupported managed runtime collector")),
+        _ => {
+            return Err(StorageError::Invalid(
+                "unsupported managed runtime collector",
+            ))
+        }
     };
     persist_runtime_result(database_path, result, observed_at)
 }
@@ -486,7 +490,11 @@ mod tests {
         let config = config(root.path());
         let project = config.projects_root.join("WorkbenchOS");
         fs::create_dir_all(&project).unwrap();
-        fs::write(project.join("Cargo.toml"), "[package]\nname = \"workbenchos\"\n").unwrap();
+        fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"workbenchos\"\n",
+        )
+        .unwrap();
 
         let events = run_targeted_observation(
             &config.database_path,
@@ -497,13 +505,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(events.len(), 1);
-        let state = get_observed_state(
-            &config.database_path,
-            "project_environment",
-            "WorkbenchOS",
-        )
-        .unwrap()
-        .unwrap();
+        let state = get_observed_state(&config.database_path, "project_environment", "WorkbenchOS")
+            .unwrap()
+            .unwrap();
         assert_eq!(state["descriptors"][0]["path"], "Cargo.toml");
         assert!(state["descriptors"][0].get("sha256").is_some());
     }
@@ -525,8 +529,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(events.len(), 1);
-        let runtimes = crate::storage::list_observed_states(&config.database_path, "runtime")
-            .unwrap();
+        let runtimes =
+            crate::storage::list_observed_states(&config.database_path, "runtime").unwrap();
         assert_eq!(runtimes.len(), 1);
         assert_eq!(runtimes[0].1["source"], "project-venv");
         assert!(runtimes[0].0.contains("WorkbenchOS"));
@@ -537,9 +541,7 @@ mod tests {
         let root = tempdir().unwrap();
         let config = config(root.path());
         write_executable(
-            &config
-                .nvm_root()
-                .join("versions/node/v22.24.0/bin/node"),
+            &config.nvm_root().join("versions/node/v22.24.0/bin/node"),
             "v22.24.0",
         );
 
@@ -552,8 +554,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(events.len(), 1);
-        let runtimes = crate::storage::list_observed_states(&config.database_path, "runtime")
-            .unwrap();
+        let runtimes =
+            crate::storage::list_observed_states(&config.database_path, "runtime").unwrap();
         assert_eq!(runtimes.len(), 1);
         assert_eq!(runtimes[0].1["source"], "nvm");
 

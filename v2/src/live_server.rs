@@ -1,9 +1,5 @@
-use crate::ipc::{
-    current_uid, ensure_secure_socket_parent, peer_credentials, remove_stale_socket,
-};
-use crate::protocol::{
-    canonical_json_bytes, validate_live_event, ProtocolValidationError,
-};
+use crate::ipc::{current_uid, ensure_secure_socket_parent, peer_credentials, remove_stale_socket};
+use crate::protocol::{canonical_json_bytes, validate_live_event, ProtocolValidationError};
 use crate::storage::{get_event_by_id, EventRecord, StorageError};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
@@ -180,10 +176,7 @@ impl Drop for LiveEventServer {
     }
 }
 
-fn accept_available(
-    listener: &UnixListener,
-    clients: &Arc<Mutex<HashMap<i32, ClientState>>>,
-) {
+fn accept_available(listener: &UnixListener, clients: &Arc<Mutex<HashMap<i32, ClientState>>>) {
     loop {
         let (stream, _) = match listener.accept() {
             Ok(connection) => connection,
@@ -285,9 +278,7 @@ pub fn state_event_to_wire(event: &EventRecord) -> Result<Value, LiveServerError
 
 type WireChange = (&'static str, String, Option<Value>, Option<Value>);
 
-fn wire_change(
-    event: &EventRecord,
-) -> Result<WireChange, LiveServerError> {
+fn wire_change(event: &EventRecord) -> Result<WireChange, LiveServerError> {
     if event.event_type.starts_with("project_environment_") {
         let suffix = match event.event_type.as_str() {
             "project_environment_discovered" => "discovered",
@@ -295,12 +286,7 @@ fn wire_change(
             "project_environment_removed" => "removed",
             _ => return Err(LiveServerError::Invalid("unsupported live event type")),
         };
-        return Ok((
-            "environment",
-            format!("environment.{suffix}"),
-            None,
-            None,
-        ));
+        return Ok(("environment", format!("environment.{suffix}"), None, None));
     }
 
     if event.event_type.starts_with("runtime_") {
@@ -353,17 +339,12 @@ fn wire_change(
 }
 
 fn field_changed(before: Option<&Value>, after: Option<&Value>, field: &str) -> bool {
-    before
-        .and_then(|value| value.get(field))
-        != after.and_then(|value| value.get(field))
+    before.and_then(|value| value.get(field)) != after.and_then(|value| value.get(field))
 }
 
 fn git_state(state: Option<&Value>) -> Option<Value> {
     let state = state?.as_object()?;
-    let git = state
-        .get("git")
-        .and_then(Value::as_object)
-        .unwrap_or(state);
+    let git = state.get("git").and_then(Value::as_object).unwrap_or(state);
     if !git.contains_key("is_repo") {
         return None;
     }

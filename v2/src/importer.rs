@@ -1,6 +1,4 @@
-use crate::storage::{
-    event_id_for_key, make_event_key, record_event, NewEvent, StorageError,
-};
+use crate::storage::{event_id_for_key, make_event_key, record_event, NewEvent, StorageError};
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 use std::fmt;
@@ -61,7 +59,10 @@ pub fn import_event_candidates(
 
         let occurred_at = required_text(object.get("occurred_at"), "missing occurred_at")?;
         let occurred = parse_timestamp(occurred_at)?;
-        if boundary.as_ref().is_some_and(|boundary| occurred < *boundary) {
+        if boundary
+            .as_ref()
+            .is_some_and(|boundary| occurred < *boundary)
+        {
             result.filtered += 1;
             continue;
         }
@@ -129,8 +130,7 @@ fn optional_non_null(value: Option<&Value>) -> Option<&Value> {
 }
 
 fn parse_timestamp(value: &str) -> Result<DateTime<FixedOffset>, ImportError> {
-    DateTime::parse_from_rfc3339(value)
-        .map_err(|_| ImportError::InvalidTimestamp(value.to_owned()))
+    DateTime::parse_from_rfc3339(value).map_err(|_| ImportError::InvalidTimestamp(value.to_owned()))
 }
 
 #[cfg(test)]
@@ -154,21 +154,11 @@ End-Date: 2026-08-18  18:33:04\n",
             "-04:00",
         );
 
-        let first = import_event_candidates(
-            &database,
-            &events,
-            "2026-08-19T00:00:00-04:00",
-            None,
-        )
-        .unwrap();
+        let first =
+            import_event_candidates(&database, &events, "2026-08-19T00:00:00-04:00", None).unwrap();
         let revision = current_revision(&database).unwrap();
-        let second = import_event_candidates(
-            &database,
-            &events,
-            "2026-08-19T00:01:00-04:00",
-            None,
-        )
-        .unwrap();
+        let second =
+            import_event_candidates(&database, &events, "2026-08-19T00:01:00-04:00", None).unwrap();
 
         assert_eq!(first.imported, 1);
         assert_eq!(first.duplicates, 0);

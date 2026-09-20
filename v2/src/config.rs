@@ -112,7 +112,6 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-
 #[derive(Debug)]
 pub enum ConfigError {
     Io(std::io::Error),
@@ -186,9 +185,9 @@ pub fn load_observer_config(
     } else {
         serde_json::json!({})
     };
-    let root = value
-        .as_object()
-        .ok_or(ConfigError::Invalid("StateMemory config must be a JSON object"))?;
+    let root = value.as_object().ok_or(ConfigError::Invalid(
+        "StateMemory config must be a JSON object",
+    ))?;
 
     let provenance = provenance_config_from_json(root.get("provenance"))?;
 
@@ -216,9 +215,9 @@ pub fn config_history_start(config_path: Option<&Path>) -> Result<Option<String>
         return Ok(None);
     }
     let value = serde_json::from_slice::<serde_json::Value>(&std::fs::read(path)?)?;
-    let root = value
-        .as_object()
-        .ok_or(ConfigError::Invalid("StateMemory config must be a JSON object"))?;
+    let root = value.as_object().ok_or(ConfigError::Invalid(
+        "StateMemory config must be a JSON object",
+    ))?;
     Ok(root
         .get("history_start")
         .and_then(serde_json::Value::as_str)
@@ -238,18 +237,24 @@ fn provenance_config_from_json(
     let managers = object
         .get("runtime_managers")
         .map(|value| {
-            value
-                .as_object()
-                .ok_or(ConfigError::Invalid(
-                    "provenance.runtime_managers must be a JSON object",
-                ))
+            value.as_object().ok_or(ConfigError::Invalid(
+                "provenance.runtime_managers must be a JSON object",
+            ))
         })
         .transpose()?;
 
     let mut config = ProvenanceConfig::default();
     if let Some(managers) = managers {
-        apply_manager_json(managers.get("nvm"), &mut config.nvm_enabled, &mut config.nvm_root)?;
-        apply_manager_json(managers.get("uv"), &mut config.uv_enabled, &mut config.uv_root)?;
+        apply_manager_json(
+            managers.get("nvm"),
+            &mut config.nvm_enabled,
+            &mut config.nvm_root,
+        )?;
+        apply_manager_json(
+            managers.get("uv"),
+            &mut config.uv_enabled,
+            &mut config.uv_root,
+        )?;
         apply_manager_json(
             managers.get("rustup"),
             &mut config.rustup_enabled,
@@ -258,24 +263,18 @@ fn provenance_config_from_json(
     }
 
     if let Some(environments) = object.get("project_environments") {
-        let environments = environments
-            .as_object()
-            .ok_or(ConfigError::Invalid(
-                "provenance.project_environments must be a JSON object",
-            ))?;
+        let environments = environments.as_object().ok_or(ConfigError::Invalid(
+            "provenance.project_environments must be a JSON object",
+        ))?;
         if let Some(enabled) = environments.get("enabled") {
-            config.project_environments_enabled = enabled
-                .as_bool()
-                .ok_or(ConfigError::Invalid(
-                    "project_environments.enabled must be true or false",
-                ))?;
+            config.project_environments_enabled = enabled.as_bool().ok_or(ConfigError::Invalid(
+                "project_environments.enabled must be true or false",
+            ))?;
         }
         if let Some(names) = environments.get("names") {
-            let names = names
-                .as_array()
-                .ok_or(ConfigError::Invalid(
-                    "project_environments.names must be a non-empty array",
-                ))?;
+            let names = names.as_array().ok_or(ConfigError::Invalid(
+                "project_environments.names must be a non-empty array",
+            ))?;
             if names.is_empty() {
                 return Err(ConfigError::Invalid(
                     "project_environments.names must be a non-empty array",
@@ -290,7 +289,8 @@ fn provenance_config_from_json(
                     .ok_or(ConfigError::Invalid(
                         "project environment names must be non-empty strings",
                     ))?;
-                if matches!(name, "." | "..") || name.contains('/') || name.contains(char::from(92)) {
+                if matches!(name, "." | "..") || name.contains('/') || name.contains(char::from(92))
+                {
                     return Err(ConfigError::Invalid(
                         "project environment names must be direct child names",
                     ));
@@ -304,11 +304,9 @@ fn provenance_config_from_json(
     }
 
     if let Some(enabled) = object.get("project_descriptors") {
-        config.project_descriptors = enabled
-            .as_bool()
-            .ok_or(ConfigError::Invalid(
-                "provenance.project_descriptors must be true or false",
-            ))?;
+        config.project_descriptors = enabled.as_bool().ok_or(ConfigError::Invalid(
+            "provenance.project_descriptors must be true or false",
+        ))?;
     }
 
     Ok(config)
@@ -322,15 +320,13 @@ fn apply_manager_json(
     let Some(value) = value else {
         return Ok(());
     };
-    let object = value
-        .as_object()
-        .ok_or(ConfigError::Invalid("runtime manager config must be a JSON object"))?;
+    let object = value.as_object().ok_or(ConfigError::Invalid(
+        "runtime manager config must be a JSON object",
+    ))?;
     if let Some(raw_enabled) = object.get("enabled") {
-        *enabled = raw_enabled
-            .as_bool()
-            .ok_or(ConfigError::Invalid(
-                "runtime manager enabled must be true or false",
-            ))?;
+        *enabled = raw_enabled.as_bool().ok_or(ConfigError::Invalid(
+            "runtime manager enabled must be true or false",
+        ))?;
     }
     if let Some(raw_root) = object.get("root") {
         let raw_root = raw_root

@@ -379,10 +379,7 @@ pub fn record_external_event(
     })
 }
 
-pub fn event_id_for_key(
-    database_path: &Path,
-    event_key: &str,
-) -> StorageResult<Option<i64>> {
+pub fn event_id_for_key(database_path: &Path, event_key: &str) -> StorageResult<Option<i64>> {
     let connection = Connection::open(database_path)?;
     connection
         .query_row(

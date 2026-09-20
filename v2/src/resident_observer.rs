@@ -1,6 +1,6 @@
 use crate::config::ObserverConfig;
-use crate::live_server::{publish_event_ids, LiveEventServer, LiveServerError};
 use crate::linux_inotify::{LinuxInotify, DEFAULT_WATCH_MASK};
+use crate::live_server::{publish_event_ids, LiveEventServer, LiveServerError};
 use crate::targeted_observation::{run_targeted_observation, TargetedObservationError};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -59,7 +59,9 @@ pub fn collect_project_descriptors(projects: &[Value]) -> CollectorResult {
 }
 
 pub fn fingerprint_project_environment(project: &Value) -> Option<Value> {
-    fingerprint_project_environment_result(project).ok().flatten()
+    fingerprint_project_environment_result(project)
+        .ok()
+        .flatten()
 }
 
 fn fingerprint_project_environment_result(project: &Value) -> io::Result<Option<Value>> {

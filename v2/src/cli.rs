@@ -117,12 +117,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(
-        args,
-        &["--database"],
-        &[],
-        &["--summary"],
-    )?;
+    let options = parse_options(args, &["--database"], &[], &["--summary"])?;
     if !options.flag("--summary") {
         return Err(CliError::Usage(
             "history currently requires --summary".to_owned(),
@@ -170,12 +165,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let result = if options.flag("--dry-run") {
         preview_scan(&config, None)
     } else {
-        run_scan(
-            &config.database_path,
-            &config,
-            &observed_at,
-            None,
-        )?
+        run_scan(&config.database_path, &config, &observed_at, None)?
     };
 
     let coverage = result
@@ -315,12 +305,7 @@ fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
     };
     let dry_run = options.flag("--dry-run");
 
-    let paths = install_user_units(
-        &executable,
-        &unit_dir,
-        interval_minutes,
-        dry_run,
-    )?;
+    let paths = install_user_units(&executable, &unit_dir, interval_minutes, dry_run)?;
 
     Ok(CommandOutput {
         value: json!({
@@ -384,8 +369,14 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
 #[cfg(unix)]
 fn install_observe_signal_handlers() {
     unsafe {
-        libc::signal(libc::SIGINT, request_observe_stop as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, request_observe_stop as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGINT,
+            request_observe_stop as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            request_observe_stop as *const () as libc::sighandler_t,
+        );
     }
 }
 
@@ -405,7 +396,8 @@ impl ParsedOptions {
     }
 
     fn one_path(&self, key: &str) -> Option<PathBuf> {
-        self.one(key).map(|value| expand_user_path(Path::new(value)))
+        self.one(key)
+            .map(|value| expand_user_path(Path::new(value)))
     }
 
     fn flag(&self, key: &str) -> bool {
@@ -442,7 +434,11 @@ fn parse_options(
             }
 
             if single.contains(&argument) {
-                if parsed.one.insert(argument.to_owned(), value.clone()).is_some() {
+                if parsed
+                    .one
+                    .insert(argument.to_owned(), value.clone())
+                    .is_some()
+                {
                     return Err(CliError::Usage(format!(
                         "{argument} may only be provided once"
                     )));
@@ -609,6 +605,10 @@ End-Date: 2026-08-18  18:33:04\n",
         let output = execute(&args).unwrap();
         assert_eq!(output.value["projects"], 1);
         assert!(database.exists());
-        assert!(database.parent().unwrap().join("export/current-v1.json").exists());
+        assert!(database
+            .parent()
+            .unwrap()
+            .join("export/current-v1.json")
+            .exists());
     }
 }

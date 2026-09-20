@@ -45,7 +45,8 @@ pub fn list_events(database_path: &Path, limit: usize) -> Result<Vec<HistoryEven
         ",
     )?;
     let rows = statement.query_map(params![limit as i64], decode_event_row)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(StorageError::from)
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StorageError::from)
 }
 
 pub fn list_events_for_date(
@@ -63,7 +64,8 @@ pub fn list_events_for_date(
         ",
     )?;
     let rows = statement.query_map(params![local_date], decode_event_row)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(StorageError::from)
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StorageError::from)
 }
 
 pub fn list_events_by_types(
@@ -100,7 +102,8 @@ pub fn list_events_by_types(
     values.push(&limit_value);
 
     let rows = statement.query_map(values.as_slice(), decode_event_row)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(StorageError::from)
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StorageError::from)
 }
 
 pub fn summarize_history(database_path: &Path) -> Result<HistorySummary, StorageError> {
@@ -164,9 +167,18 @@ pub fn summary_to_json(summary: &HistorySummary) -> Value {
 pub fn event_to_json(event: &HistoryEvent) -> Value {
     let mut object = Map::new();
     object.insert("id".to_owned(), Value::Number(event.id.into()));
-    object.insert("occurred_at".to_owned(), Value::String(event.occurred_at.clone()));
-    object.insert("recorded_at".to_owned(), Value::String(event.recorded_at.clone()));
-    object.insert("event_type".to_owned(), Value::String(event.event_type.clone()));
+    object.insert(
+        "occurred_at".to_owned(),
+        Value::String(event.occurred_at.clone()),
+    );
+    object.insert(
+        "recorded_at".to_owned(),
+        Value::String(event.recorded_at.clone()),
+    );
+    object.insert(
+        "event_type".to_owned(),
+        Value::String(event.event_type.clone()),
+    );
     object.insert("category".to_owned(), Value::String(event.category.clone()));
     object.insert("subject".to_owned(), Value::String(event.subject.clone()));
     object.insert("source".to_owned(), Value::String(event.source.clone()));
@@ -174,7 +186,10 @@ pub fn event_to_json(event: &HistoryEvent) -> Value {
         "observation_type".to_owned(),
         Value::String(event.observation_type.clone()),
     );
-    object.insert("confidence".to_owned(), Value::String(event.confidence.clone()));
+    object.insert(
+        "confidence".to_owned(),
+        Value::String(event.confidence.clone()),
+    );
     object.insert(
         "before_state".to_owned(),
         event.before_state.clone().unwrap_or(Value::Null),
@@ -213,15 +228,13 @@ fn decode_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEvent> {
 fn decode_optional_json(value: Option<String>) -> rusqlite::Result<Option<Value>> {
     match value {
         None => Ok(None),
-        Some(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    text.len(),
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            }),
+        Some(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                text.len(),
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        }),
     }
 }
 

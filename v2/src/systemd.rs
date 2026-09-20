@@ -40,9 +40,7 @@ pub fn render_user_units(
     interval_minutes: u32,
 ) -> Result<Vec<(String, String)>, SystemdError> {
     if interval_minutes == 0 {
-        return Err(SystemdError::Invalid(
-            "interval_minutes must be at least 1",
-        ));
+        return Err(SystemdError::Invalid("interval_minutes must be at least 1"));
     }
     let executable = executable
         .to_str()
@@ -130,13 +128,8 @@ mod tests {
     fn dry_run_returns_destinations_without_writing() {
         let root = tempdir().unwrap();
         let unit_dir = root.path().join("systemd/user");
-        let paths = install_user_units(
-            Path::new("/tmp/statememoryd"),
-            &unit_dir,
-            15,
-            true,
-        )
-        .unwrap();
+        let paths =
+            install_user_units(Path::new("/tmp/statememoryd"), &unit_dir, 15, true).unwrap();
 
         assert_eq!(paths.len(), 3);
         assert!(!unit_dir.exists());
@@ -146,13 +139,8 @@ mod tests {
     fn install_writes_only_three_expected_user_units() {
         let root = tempdir().unwrap();
         let unit_dir = root.path().join("systemd/user");
-        let paths = install_user_units(
-            Path::new("/tmp/statememoryd"),
-            &unit_dir,
-            10,
-            false,
-        )
-        .unwrap();
+        let paths =
+            install_user_units(Path::new("/tmp/statememoryd"), &unit_dir, 10, false).unwrap();
 
         assert_eq!(paths.len(), 3);
         assert!(unit_dir.join(OBSERVER_SERVICE_NAME).exists());
