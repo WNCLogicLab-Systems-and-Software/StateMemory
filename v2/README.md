@@ -37,7 +37,10 @@ The branch now contains Rust implementations for:
 - project-local Python environment inventory;
 - stable runtime installation identity and evidence reconciliation;
 - bounded project descriptor fingerprints and requirement selectors;
-- targeted refresh for projects, descriptors, project environments, nvm, uv, and rustup.
+- targeted refresh for projects, descriptors, project environments, nvm, uv, and rustup;
+- reconstructed APT install/upgrade/remove/purge history with oldest-to-newest log discovery;
+- idempotent reconstructed-event import with history cutoffs;
+- V1-style full periodic scan orchestration, including coverage-aware removals and PATH deactivation semantics.
 
 These are migration implementations, **not promotion evidence**. The active Python service remains unchanged.
 
@@ -73,8 +76,9 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
    - projects/Git — implemented
    - nvm/uv/rustup/project venvs/PATH runtimes — implemented, verification pending
    - project descriptor fingerprints — implemented, verification pending
-   - APT/package history — pending
-   - remaining V1 scan/reconciliation parity — pending
+   - APT/package history — implemented, verification pending
+   - full scan/reconciliation parity — implemented, verification pending
+   - executable CLI/service wiring — pending
 6. Core PC profile — pending
 7. Personal Desktop and Developer V2 profiles — pending
 8. Gaming profile — pending
