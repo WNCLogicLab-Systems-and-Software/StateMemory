@@ -1,0 +1,20 @@
+[package]
+name = "statememory-v2"
+version = "2.0.0-alpha.0"
+edition = "2021"
+rust-version = "1.80"
+description = "StateMemory V2 local observation and provenance daemon"
+publish = false
+
+[lib]
+name = "statememory"
+path = "src/lib.rs"
+
+[[bin]]
+name = "statememoryd"
+path = "src/main.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
