@@ -2,7 +2,7 @@ use crate::storage::{current_revision, StorageError};
 use crate::v2_protocol::{validate_v2_snapshot, V2ProtocolError, MAX_V2_SNAPSHOT_BYTES};
 use crate::v2_storage::{list_all_v2_states, list_v2_coverage, v2_current_revision, V2StateRecord};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -93,6 +93,7 @@ pub fn build_v2_snapshot(
         });
     }
 
+    let profiles = snapshot_profiles(&grouped);
     let v1_revision = current_revision(database_path)?;
     let v2_revision = v2_current_revision(database_path)?;
     let snapshot = json!({
@@ -102,7 +103,7 @@ pub fn build_v2_snapshot(
         "v1_compat_revision": v1_revision,
         "revision": v2_revision,
         "generated_at": generated_at,
-        "profiles": ["core"],
+        "profiles": profiles,
         "coverage": coverage,
         "states": grouped,
     });
@@ -165,6 +166,24 @@ pub fn publish_v2_snapshot(
     Ok(export_path.to_path_buf())
 }
 
+fn snapshot_profiles(grouped: &BTreeMap<String, Vec<Value>>) -> Vec<&'static str> {
+    let mut profiles = BTreeSet::new();
+    profiles.insert("core");
+    if grouped.keys().any(|key| key.starts_with("developer-")) {
+        profiles.insert("developer");
+    }
+    if grouped.keys().any(|key| key.starts_with("gaming-")) {
+        profiles.insert("gaming");
+    }
+    if grouped
+        .keys()
+        .any(|key| key.starts_with("personal-desktop-"))
+    {
+        profiles.insert("personal-desktop");
+    }
+    profiles.into_iter().collect()
+}
+
 fn state_record_to_json(record: V2StateRecord) -> Value {
     json!({
         "subject": record.subject,
@@ -224,6 +243,28 @@ mod tests {
         assert_eq!(snapshot["protocol"], "logiclab-statememory-v2");
         assert_eq!(snapshot["states"]["core-os"][0]["subject"], "system:os");
         assert!(snapshot["states"].get("runtime").is_none());
+    }
+
+    #[test]
+    fn developer_state_adds_developer_profile_without_removing_core() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        put_v2_state(
+            &database,
+            "developer-descriptors",
+            "developer-project:demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "project_id": "demo",
+                "descriptors": []
+            }),
+        )
+        .unwrap();
+
+        let snapshot = build_v2_snapshot(&database, "2026-09-20T20:00:01Z").unwrap();
+        assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
     }
 
     #[test]
