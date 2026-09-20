@@ -273,8 +273,15 @@ fn is_forbidden_state_key(key: &str) -> bool {
     let normalized = key
         .trim()
         .to_ascii_lowercase()
-        .replace('-', "_")
-        .replace(' ', "_");
+        .chars()
+        .map(|character| {
+            if matches!(character, '-' | ' ') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
 
     if matches!(
         normalized.as_str(),
