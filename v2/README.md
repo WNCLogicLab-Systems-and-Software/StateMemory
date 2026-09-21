@@ -1,8 +1,8 @@
 # StateMemory V2 Rust workspace
 
-This directory contains the migration-era Rust implementation of StateMemory V2.
+This directory contains the active Rust implementation of StateMemory V2.
 
-The Python V1 implementation remains the behavioral authority until the parity and promotion gates in `docs/v2/STATE_MEMORY_V2_DESIGN.md` are satisfied.
+Rust V2 completed stable Python V1 parity, repeated real-machine shadow comparison, guarded promotion, and post-promotion operational acceptance on September 21, 2026. The live service now runs the promoted Rust binary. Python V1 remains preserved as regression/reference and rollback-era code, not as active authority.
 
 ## Current foundation
 
@@ -47,7 +47,7 @@ The branch now contains Rust implementations for:
 - observation-only resident service assembly with live and BEAR provenance sockets;
 - explicit user-systemd unit generation/install that never enables or starts units automatically.
 
-These remain migration implementations; the active Python service is unchanged.
+These are now the promoted live implementations. The Python V1 source remains preserved for regression comparison and historical recovery.
 
 The scope/promotion contract is in `docs/v2/V1_PARITY_AND_PERSONAL_COMPUTER_SCOPE.md`. Stable Python V1 parity comes before broad personal-computer expansion. After parity, collectors remain upstream-first as described in `docs/v2/UPSTREAM_SOURCE_MAP.md`.
 
@@ -72,7 +72,7 @@ On September 20, 2026, the full local verification bundle completed on Kubuntu w
 - systemd install dry-run;
 - complete Python V1 regression suite.
 
-This is **local parity evidence**, not service-promotion evidence. Python V1 remains active authority until shadow-operation and explicit promotion gates pass.
+This checkpoint was the initial local parity evidence. The later shadow campaign and promotion gates subsequently passed; see `docs/v2/SHADOW_PROMOTION_RUNBOOK.md` for the accepted live-migration evidence.
 
 ## Stable generated presentation parity
 
@@ -93,7 +93,7 @@ This accumulated batch is **locally verified at `359d80b` with `PASS=49 FAIL=0 S
 
 ## Shadow promotion evidence
 
-Stable Python V1 parity and the shadow/readiness/preflight/promotion-bundle tooling are locally verified together at `1a1a4ab` with `PASS=56 FAIL=0 SKIP=0`. The active Python service remains authoritative until repeated real-machine comparison evidence is collected and accepted.
+Stable Python V1 parity and the shadow/readiness/preflight/promotion-bundle tooling reached `PASS=56 FAIL=0 SKIP=0`. Repeated real-machine evidence was then accepted at 13/13 equal runs over 7,552 seconds, followed by successful guarded live promotion.
 
 Tools under `v2/tools/` now support that gate without switching services:
 
