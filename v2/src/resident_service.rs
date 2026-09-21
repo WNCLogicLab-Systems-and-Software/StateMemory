@@ -1,4 +1,5 @@
 use crate::bear_ingest::{BearIngestError, BearProvenanceServer};
+use crate::bear_views::{latest_bear_event_id, render_bear_views_safely};
 use crate::config::ObserverConfig;
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::ipc::{current_uid, secure_runtime_directory, IpcSecurityError};
@@ -12,8 +13,9 @@ use crate::targeted_observation::run_targeted_observation;
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug)]
 pub enum ResidentServiceError {
@@ -112,6 +114,11 @@ pub fn run_resident_service(
     }
 
     publish_current_snapshot(&config.database_path, &export_path, &startup_observed_at)?;
+    render_bear_views_safely(
+        &config.generated_root,
+        &config.database_path,
+        &utc_now(),
+    );
 
     let mut live_server = LiveEventServer::new(live_socket_path);
     let mut bear_server = BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
@@ -123,12 +130,52 @@ pub fn run_resident_service(
         return Err(error.into());
     }
 
-    let result = observer.run(stop, Some(&live_server));
+    let render_stop = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        let render_thread = scope.spawn(|| {
+            render_bear_changes(&config, stop, &render_stop);
+        });
+        let observer_result = observer.run(stop, Some(&live_server));
+        render_stop.store(true, Ordering::Release);
+        let _ = render_thread.join();
+        observer_result
+    });
 
     bear_server.close();
     live_server.close();
     observer.close();
     result.map_err(ResidentServiceError::from)
+}
+
+fn render_bear_changes(
+    config: &ObserverConfig,
+    stop: &AtomicBool,
+    render_stop: &AtomicBool,
+) {
+    let mut rendered_event_id = latest_bear_event_id(&config.database_path).unwrap_or(0);
+
+    while !stop.load(Ordering::Acquire) && !render_stop.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_secs(1));
+        if stop.load(Ordering::Acquire) || render_stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        let Ok(current_event_id) = latest_bear_event_id(&config.database_path) else {
+            continue;
+        };
+        if current_event_id == rendered_event_id {
+            continue;
+        }
+
+        let rendered = render_bear_views_safely(
+            &config.generated_root,
+            &config.database_path,
+            &utc_now(),
+        );
+        if !rendered.is_empty() {
+            rendered_event_id = current_event_id;
+        }
+    }
 }
 
 fn startup_collectors(config: &ObserverConfig) -> Vec<&'static str> {
