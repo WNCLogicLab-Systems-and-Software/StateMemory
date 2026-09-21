@@ -855,7 +855,11 @@ mod tests {
             .generated_root
             .join("Systems/Runtimes/stale-runtime.md");
         fs::create_dir_all(stale_detail.parent().unwrap()).unwrap();
-        fs::write(&stale_detail, "preserve until provenance cleanup is authoritative").unwrap();
+        fs::write(
+            &stale_detail,
+            "preserve until provenance cleanup is authoritative",
+        )
+        .unwrap();
 
         let result = run_scan_with_specs(
             &config.database_path,
