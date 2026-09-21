@@ -148,13 +148,12 @@ fn derive_incidents(
         let interval_outcomes = outcomes
             .iter()
             .zip(outcome_times.iter())
-            .filter(|(_, outcome_time)| {
-                *outcome_time > anchor_time
-                    && recovery_time
-                        .map(|recovery_time| *outcome_time < recovery_time)
-                        .unwrap_or(true)
+            .filter_map(|(outcome, outcome_time)| {
+                let before_recovery = recovery_time
+                    .map(|recovery_time| outcome_time < recovery_time)
+                    .unwrap_or(true);
+                (outcome_time > anchor_time && before_recovery).then_some(outcome)
             })
-            .map(|(outcome, _)| outcome)
             .collect::<Vec<_>>();
         let Some(failure) = interval_outcomes.first() else {
             continue;
