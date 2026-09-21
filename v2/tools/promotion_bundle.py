@@ -45,6 +45,11 @@ def main() -> int:
         type=Path,
         default=Path("~/.config/systemd/user"),
     )
+    parser.add_argument(
+        "--deployment-binary",
+        type=Path,
+        default=Path("~/.local/libexec/logiclab-statememory/statememoryd"),
+    )
     parser.add_argument("--systemctl")
     parser.add_argument("--interval-minutes", type=int, default=15)
     args = parser.parse_args()
@@ -63,6 +68,7 @@ def main() -> int:
     database = args.database.expanduser().resolve()
     snapshot = database.parent / "export" / "current-v1.json"
     live_unit_dir = args.unit_dir.expanduser().resolve()
+    deployment_binary = args.deployment_binary.expanduser().resolve()
     output = args.output_dir.expanduser().resolve()
 
     if output.exists() and any(output.iterdir()):
@@ -85,6 +91,8 @@ def main() -> int:
         str(database),
         "--unit-dir",
         str(live_unit_dir),
+        "--deployment-binary",
+        str(deployment_binary),
         "--evidence-out",
         str(preflight_path),
     ]
@@ -116,9 +124,12 @@ def main() -> int:
 
     rollback_units = output / "rollback" / "systemd" / "user"
     proposed_units = output / "proposed" / "systemd" / "user"
+    proposed_binary = output / "proposed" / "bin" / "statememoryd"
+    rollback_binary = output / "rollback" / "bin" / "statememoryd"
     rollback_state = output / "rollback" / "state"
     rollback_units.mkdir(parents=True, exist_ok=True)
     proposed_units.mkdir(parents=True, exist_ok=True)
+    proposed_binary.parent.mkdir(parents=True, exist_ok=True)
     rollback_state.mkdir(parents=True, exist_ok=True)
 
     for name in UNIT_NAMES:
@@ -126,6 +137,14 @@ def main() -> int:
         if not source.is_file():
             raise FileNotFoundError(source)
         shutil.copy2(source, rollback_units / name)
+
+    deployment_binary_preexisting = deployment_binary.is_file()
+    if deployment_binary_preexisting:
+        rollback_binary.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(deployment_binary, rollback_binary)
+
+    shutil.copy2(binary, proposed_binary)
+    proposed_binary.chmod(0o755)
 
     backup_database(database, rollback_state / "statememory.db")
     if snapshot.is_file():
@@ -138,7 +157,7 @@ def main() -> int:
             str(binary),
             "systemd-install",
             "--executable",
-            str(binary),
+            str(deployment_binary),
             "--unit-dir",
             str(proposed_units),
             "--interval-minutes",
@@ -157,7 +176,7 @@ def main() -> int:
         raise RuntimeError("Rust unit staging unexpectedly reported activation")
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "authority": "preparation-only",
         "activation_performed": False,
         "criteria": {
@@ -165,7 +184,15 @@ def main() -> int:
             "min_span_seconds": args.min_span_seconds,
         },
         "binary": {
-            "sha256": sha256_file(binary),
+            "source_sha256": sha256_file(binary),
+            "staged_sha256": sha256_file(proposed_binary),
+            "deployment_path": str(deployment_binary),
+            "preexisting": deployment_binary_preexisting,
+            "rollback_sha256": (
+                sha256_file(rollback_binary)
+                if rollback_binary.is_file()
+                else None
+            ),
         },
         "preflight_sha256": sha256_file(preflight_path),
         "rollback": {
@@ -191,6 +218,8 @@ def main() -> int:
         activation_plan(
             live_unit_dir=live_unit_dir,
             proposed_units=proposed_units,
+            proposed_binary=proposed_binary,
+            deployment_binary=deployment_binary,
         ),
         executable=True,
     )
@@ -199,6 +228,9 @@ def main() -> int:
         rollback_plan(
             live_unit_dir=live_unit_dir,
             rollback_units=rollback_units,
+            rollback_binary=rollback_binary,
+            deployment_binary=deployment_binary,
+            deployment_binary_preexisting=deployment_binary_preexisting,
         ),
         executable=True,
     )
@@ -236,9 +268,18 @@ def backup_database(source_path: Path, destination_path: Path) -> None:
         source.close()
 
 
-def activation_plan(*, live_unit_dir: Path, proposed_units: Path) -> str:
+def activation_plan(
+    *,
+    live_unit_dir: Path,
+    proposed_units: Path,
+    proposed_binary: Path,
+    deployment_binary: Path,
+) -> str:
     live = shlex.quote(str(live_unit_dir))
     proposed = shlex.quote(str(proposed_units))
+    staged_binary = shlex.quote(str(proposed_binary))
+    deployed_binary = shlex.quote(str(deployment_binary))
+    deployed_parent = shlex.quote(str(deployment_binary.parent))
     observer = shlex.quote(UNIT_NAMES[0])
     scan = shlex.quote(UNIT_NAMES[1])
     timer = shlex.quote(UNIT_NAMES[2])
@@ -248,6 +289,9 @@ set -euo pipefail
 # HUMAN-EXECUTED PLAN. This file was generated but never run by StateMemory.
 systemctl --user stop {timer}
 systemctl --user stop {observer}
+
+install -d -m 0755 {deployed_parent}
+install -m 0755 {staged_binary} {deployed_binary}
 
 install -m 0644 {proposed}/{UNIT_NAMES[0]} {live}/{UNIT_NAMES[0]}
 install -m 0644 {proposed}/{UNIT_NAMES[1]} {live}/{UNIT_NAMES[1]}
@@ -263,9 +307,22 @@ systemctl --user start {scan}
 """
 
 
-def rollback_plan(*, live_unit_dir: Path, rollback_units: Path) -> str:
+def rollback_plan(
+    *,
+    live_unit_dir: Path,
+    rollback_units: Path,
+    rollback_binary: Path,
+    deployment_binary: Path,
+    deployment_binary_preexisting: bool,
+) -> str:
     live = shlex.quote(str(live_unit_dir))
     rollback = shlex.quote(str(rollback_units))
+    deployed_binary = shlex.quote(str(deployment_binary))
+    binary_rollback = (
+        f"install -m 0755 {shlex.quote(str(rollback_binary))} {deployed_binary}"
+        if deployment_binary_preexisting
+        else f"rm -f {deployed_binary}"
+    )
     observer = shlex.quote(UNIT_NAMES[0])
     timer = shlex.quote(UNIT_NAMES[2])
     return f"""#!/usr/bin/env bash
@@ -274,6 +331,8 @@ set -euo pipefail
 # HUMAN-EXECUTED ROLLBACK. This file was generated but never run by StateMemory.
 systemctl --user stop {timer}
 systemctl --user stop {observer}
+
+{binary_rollback}
 
 install -m 0644 {rollback}/{UNIT_NAMES[0]} {live}/{UNIT_NAMES[0]}
 install -m 0644 {rollback}/{UNIT_NAMES[1]} {live}/{UNIT_NAMES[1]}
@@ -294,8 +353,10 @@ def bundle_readme() -> str:
 This directory is preparation evidence only.
 
 - preflight.json records the read-only promotion preflight.
-- proposed/systemd/user contains staged Rust V2 units.
+- proposed/bin/statememoryd contains the verified Rust V2 binary to deploy.
+- proposed/systemd/user contains staged Rust V2 units that reference the stable deployment path.
 - rollback/systemd/user contains the exact unit files present before promotion.
+- rollback/bin/statememoryd is present only if a deployment binary already existed and must be restored.
 - rollback/state/statememory.db is a consistent SQLite backup.
 - rollback/state/export/current-v1.json is the current V1 snapshot when available.
 - ACTIVATION_PLAN.sh and ROLLBACK_PLAN.sh are human-executed plans.
