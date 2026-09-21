@@ -390,6 +390,32 @@ These checks apply to work added after the locally verified pre-failure-window c
 - [x] Rust tests and Clippy remain green
 - [x] all V1/Core/Developer/historical/grouped/failure/window regression gates remain green
 
+## Project incident index verification debt
+
+These checks apply to work added after the locally verified recovery-correlation checkpoint `2e02448`.
+
+- [ ] `project-incidents` is derived from existing checkpoints/outcomes and creates no incident table
+- [ ] missing-database incident query returns empty history without creating a database
+- [ ] existing incident database is opened read-only
+- [ ] failure before the first known-good checkpoint is ignored
+- [ ] checkpoint interval with no failure creates no incident
+- [ ] first failure/degradation in a checkpoint interval becomes the incident failure boundary
+- [ ] additional outcomes before recovery increment `observed_outcome_count` without creating duplicate incidents
+- [ ] next known-good checkpoint closes the incident as `recovered`
+- [ ] failure after the latest known-good checkpoint creates an `open` incident
+- [ ] recovered/open incident history is ordered newest failure first
+- [ ] incident IDs deterministically reference anchor checkpoint + first failure event
+- [ ] incident timestamp pairing uses RFC3339 absolute time and works across differing offsets
+- [ ] incident list limit is restricted to 1–128
+- [ ] incident history reports truncation when the bound is exceeded
+- [ ] index reports `interpretation: derived-project-incident-index`
+- [ ] every incident reports `interpretation: derived-project-incident`
+- [ ] index and incidents report `causation: not-inferred`
+- [ ] incident output contains only bounded checkpoint/outcome metadata and no descriptor contents/project-root paths
+- [ ] integration fixture exposes one recovered incident followed by one open incident
+- [ ] Rust tests and Clippy remain green
+- [ ] all V1/Core/Developer/historical/grouped/failure/window/recovery regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
