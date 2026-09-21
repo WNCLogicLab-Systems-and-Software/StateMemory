@@ -405,6 +405,8 @@ Incident indexing is a derived read-only view over known-good checkpoints and bo
 
 Query-only SQLite access is enforced at the connection boundary. Read helpers and diagnostic/history surfaces open existing databases with SQLite read-only flags and `query_only` enabled; they must never create a database or gain mutation capability as a side effect of inspection. Writable connections remain confined to explicit persistence paths.
 
+Checkpoint persistence is also mutation-gated: argument validation and V1 project/evidence resolution must succeed before V2 extension initialization. Invalid or nonexistent project checkpoint requests must not create V2 schema state.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
