@@ -353,9 +353,26 @@ projects = root / "Projects"
 generated = root / "Generated"
 database = root / "state" / "statememory.db"
 metadata = root / "missing-projects.json"
+config = root / "config.json"
 stale = generated / "Systems" / "Runtimes" / "stale-runtime.md"
 
 projects.mkdir(parents=True)
+config.write_text(
+    json.dumps(
+        {
+            "provenance": {
+                "runtime_managers": {
+                    "nvm": {"enabled": False},
+                    "uv": {"enabled": False},
+                    "rustup": {"enabled": False},
+                },
+                "project_environments": {"enabled": False},
+                "project_descriptors": False,
+            }
+        }
+    ),
+    encoding="utf-8",
+)
 stale.parent.mkdir(parents=True)
 stale.write_text(
     "preserve until System Provenance has authoritative cleanup coverage",
@@ -367,6 +384,8 @@ result = json.loads(
         [
             str(binary),
             "scan",
+            "--config",
+            str(config),
             "--database",
             str(database),
             "--projects-root",
