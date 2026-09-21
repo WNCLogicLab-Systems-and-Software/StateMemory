@@ -593,6 +593,38 @@ mod tests {
     }
 
     #[test]
+    fn safe_renderer_failure_does_not_change_durable_bear_history() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed(&database);
+        let before = build_bear_presentation(&database, 50).unwrap();
+
+        let blocked_root = root.path().join("blocked");
+        fs::write(&blocked_root, "not a directory").unwrap();
+        let rendered = render_bear_views_safely(
+            &blocked_root,
+            &database,
+            "2026-08-19T19:05:00Z",
+        );
+
+        assert!(rendered.is_empty());
+        let after = build_bear_presentation(&database, 50).unwrap();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn generated_writer_rejects_paths_outside_root() {
+        let root = tempdir().unwrap();
+        let generated = root.path().join("Generated");
+        let escaped = root.path().join("escape.md");
+
+        let result = write_generated(&generated, &escaped, "escape");
+
+        assert!(matches!(result, Err(BearViewError::PathEscape)));
+        assert!(!escaped.exists());
+    }
+
+    #[test]
     fn rendered_views_are_rebuildable_and_confined_to_generated_root() {
         let root = tempdir().unwrap();
         let database = root.path().join("statememory.db");
