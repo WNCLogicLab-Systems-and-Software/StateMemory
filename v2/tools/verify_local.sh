@@ -317,6 +317,118 @@ assert "this-content-must-never-be-published" not in serialized
 print("developer states", developer_states, "v1 revision", before_revision, "preserved")
 PY
 
+  run_step "Developer project coverage gates authoritative removals" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" "$TMP/developer-coverage/state/statememory.db" <<'PY'
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+source_database = Path(sys.argv[2])
+database = Path(sys.argv[3])
+database.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(source_database, database)
+
+connection = sqlite3.connect(database)
+initial = connection.execute(
+    "select count(*) from v2_states where state_type='developer-descriptors'"
+).fetchone()[0]
+assert initial > 0
+connection.execute("delete from observed_states where state_type='project'")
+connection.execute(
+    """
+    update collector_coverage
+    set coverage_status='degraded', reason_code='projects-root-partial'
+    where collector_id='projects'
+    """
+)
+connection.commit()
+connection.close()
+
+degraded = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "developer-scan",
+            "--database",
+            str(database),
+            "--observed-at",
+            "2026-09-20T20:21:30Z",
+        ],
+        text=True,
+    )
+)
+assert degraded["persisted"] is True
+
+connection = sqlite3.connect(database)
+preserved = connection.execute(
+    "select count(*) from v2_states where state_type='developer-descriptors'"
+).fetchone()[0]
+degraded_coverage = connection.execute(
+    """
+    select coverage_status, reason_code
+    from v2_collector_coverage
+    where collector_id='developer-descriptors'
+    """
+).fetchone()
+removed_events = connection.execute(
+    "select count(*) from v2_events where event_type='developer_state_removed'"
+).fetchone()[0]
+assert preserved == initial
+assert degraded_coverage == ("degraded", "projects-root-partial")
+assert removed_events == 0
+
+connection.execute(
+    """
+    update collector_coverage
+    set coverage_status='healthy', reason_code=null,
+        last_success_at='2026-09-20T20:21:35Z'
+    where collector_id='projects'
+    """
+)
+connection.commit()
+connection.close()
+
+healthy = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "developer-scan",
+            "--database",
+            str(database),
+            "--observed-at",
+            "2026-09-20T20:21:40Z",
+        ],
+        text=True,
+    )
+)
+assert healthy["persisted"] is True
+
+connection = sqlite3.connect(database)
+remaining = connection.execute(
+    "select count(*) from v2_states where state_type='developer-descriptors'"
+).fetchone()[0]
+removed_events = connection.execute(
+    "select count(*) from v2_events where event_type='developer_state_removed'"
+).fetchone()[0]
+healthy_coverage = connection.execute(
+    """
+    select coverage_status, reason_code
+    from v2_collector_coverage
+    where collector_id='developer-descriptors'
+    """
+).fetchone()
+connection.close()
+
+assert remaining == 0
+assert removed_events == initial
+assert healthy_coverage == ("healthy", None)
+print("degraded project coverage preserved", initial, "Developer states; healthy empty removed them")
+PY
+
   run_step "Project checkpoint record latest idempotency" \
     python3 - "$BIN" "$TMP/scan/state/statememory.db" <<'PY'
 import json
@@ -1173,6 +1285,7 @@ else
   skip_step "Developer dry-run leaves V2 namespace absent" "debug binary was not built"
   skip_step "Invalid project checkpoint leaves V2 namespace absent" "debug binary was not built"
   skip_step "Developer scan preserves V1 and publishes V2 profile" "debug binary was not built"
+  skip_step "Developer project coverage gates authoritative removals" "debug binary was not built"
   skip_step "Project checkpoint record latest idempotency" "debug binary was not built"
   skip_step "Project checkpoint detects later descriptor change" "debug binary was not built"
   skip_step "Project diagnose merges V1 and V2 candidate timeline" "debug binary was not built"
