@@ -457,6 +457,23 @@ These checks apply to work added after the locally verified project-incident-ind
 - [x] Rust format/check/test/build and Clippy remain green
 - [x] all V1/Core/Developer/historical/grouped/failure/window/recovery/incident regression gates remain green
 
+## Invalid checkpoint non-mutation verification debt
+
+These checks apply to work added after the locally verified read-only-query checkpoint `15309cd`.
+
+- [ ] project-checkpoint validates bounded arguments before V2 initialization
+- [ ] missing project lookup happens before V2 initialization
+- [ ] missing project returns `ProjectNotObserved`
+- [ ] missing project leaves `v2_schema_version` absent
+- [ ] missing project leaves `v2_events` absent
+- [ ] missing project leaves `v2_states` absent
+- [ ] missing project leaves `v2_collector_coverage` absent
+- [ ] missing project leaves `v2_checkpoints` absent
+- [ ] valid checkpoint requests still initialize/persist V2 normally
+- [ ] checkpoint idempotency remains intact
+- [ ] Rust format/check/test/build and Clippy remain green
+- [ ] all prior V1/Core/Developer/diagnostic/incident/read-only regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
