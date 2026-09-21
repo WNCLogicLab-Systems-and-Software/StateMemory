@@ -17,6 +17,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from typing import Any
 
 
@@ -130,12 +132,18 @@ def run_comparison(
         else source_root + os.pathsep + existing_pythonpath
     )
 
-    v1 = run_command(v1_command, cwd=repo_root, env=environment)
-    v2 = run_command(v2_command, cwd=repo_root, env=environment)
+    v1, v2, timing = run_commands_concurrently(
+        v1_command,
+        v2_command,
+        cwd=repo_root,
+        env=environment,
+    )
 
     report: dict[str, Any] = {
         "observed_at": observed_at,
         "projects_root": str(projects_root),
+        "comparison_mode": "concurrent",
+        "timing": timing,
         "v1": process_summary(v1),
         "v2": process_summary(v2),
         "equal": False,
@@ -267,6 +275,44 @@ def first_different_line(left: bytes, right: bytes) -> int | None:
     if len(left_lines) != len(right_lines):
         return min(len(left_lines), len(right_lines)) + 1
     return None
+
+
+def run_commands_concurrently(
+    v1_command: list[str],
+    v2_command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+) -> tuple[
+    subprocess.CompletedProcess[str],
+    subprocess.CompletedProcess[str],
+    dict[str, Any],
+]:
+    results: dict[str, subprocess.CompletedProcess[str]] = {}
+    started = time.monotonic()
+    wall_started = datetime.now(timezone.utc)
+
+    def worker(name: str, command: list[str]) -> None:
+        results[name] = run_command(command, cwd=cwd, env=env)
+
+    v1_thread = threading.Thread(target=worker, args=("v1", v1_command), daemon=True)
+    v2_thread = threading.Thread(target=worker, args=("v2", v2_command), daemon=True)
+    v1_thread.start()
+    v2_thread.start()
+    v1_thread.join()
+    v2_thread.join()
+
+    finished = time.monotonic()
+    wall_finished = datetime.now(timezone.utc)
+    return (
+        results["v1"],
+        results["v2"],
+        {
+            "started_at": wall_started.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "finished_at": wall_finished.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "elapsed_seconds": round(finished - started, 3),
+        },
+    )
 
 
 def run_command(
