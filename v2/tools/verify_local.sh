@@ -1687,10 +1687,43 @@ EOF
     --summary || true
 
   run_step "V1 V2 shadow snapshot and presentation parity" \
-    python3 "$V2/tools/shadow_compare.py" \
-    --v2-binary "$BIN" \
-    --projects-root "$ROOT" \
-    --workspace "$TMP/shadow" || true
+    python3 - "$V2/tools/shadow_compare.py" "$BIN" "$ROOT" "$TMP/shadow" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+tool = Path(sys.argv[1])
+binary = Path(sys.argv[2])
+projects = Path(sys.argv[3])
+workspace = Path(sys.argv[4])
+
+process = subprocess.run(
+    [
+        sys.executable,
+        str(tool),
+        "--v2-binary",
+        str(binary),
+        "--projects-root",
+        str(projects),
+        "--workspace",
+        str(workspace),
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 0, (process.stdout, process.stderr)
+payload = json.loads(process.stdout)
+assert payload["comparison_mode"] == "concurrent", payload
+assert payload["snapshot_equal"] is True, payload
+assert payload["presentation_equal"] is True, payload
+assert payload["equal"] is True, payload
+assert payload["differences"] == [], payload
+assert payload["timing"]["elapsed_seconds"] >= 0, payload
+print("concurrent shadow parity", payload["timing"]["elapsed_seconds"], "seconds")
+PY
 
   run_step "Shadow campaign evidence accumulation" \
     python3 "$V2/tools/shadow_campaign.py" \
