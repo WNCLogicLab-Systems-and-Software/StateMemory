@@ -553,7 +553,31 @@ For `project-checkpoint`:
 
 A missing project therefore cannot create `v2_schema_version`, `v2_events`, `v2_states`, `v2_collector_coverage`, or `v2_checkpoints` as a side effect of an invalid checkpoint request.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `15309cd` with `PASS=37 FAIL=0 SKIP=0`.
+This slice is **locally verified at `133246b` with `PASS=38 FAIL=0 SKIP=0`**.
+
+## Verified invalid checkpoint non-mutation checkpoint
+
+Commit `133246b` is the locally verified invalid-checkpoint non-mutation baseline.
+
+On September 21, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=38 FAIL=0 SKIP=0
+```
+
+That run verified the previous StateMemory V2 surface plus:
+
+- request validation before checkpoint mutation;
+- V1 project existence/evidence resolution before any V2 initialization;
+- missing-project checkpoint rejection without creating `v2_schema_version`;
+- missing-project checkpoint rejection without creating `v2_events`;
+- missing-project checkpoint rejection without creating `v2_states`;
+- missing-project checkpoint rejection without creating `v2_collector_coverage`;
+- missing-project checkpoint rejection without creating `v2_checkpoints`;
+- valid checkpoint persistence and idempotency remaining unchanged;
+- full Rust format/check/test/build/Clippy and all previous regression gates.
+
+Python V1 remains the active service. This checkpoint verifies mutation ordering only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
