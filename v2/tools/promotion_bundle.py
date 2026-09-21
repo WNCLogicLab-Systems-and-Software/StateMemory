@@ -175,6 +175,25 @@ def main() -> int:
     if staged.get("enabled") is not False or staged.get("started") is not False:
         raise RuntimeError("Rust unit staging unexpectedly reported activation")
 
+    source_binary_sha256 = sha256_file(binary)
+    staged_binary_sha256 = sha256_file(proposed_binary)
+    if staged_binary_sha256 != source_binary_sha256:
+        raise RuntimeError("staged Rust binary hash does not match verified source binary")
+
+    rollback_unit_hashes = {
+        name: sha256_file(rollback_units / name)
+        for name in UNIT_NAMES
+    }
+    proposed_unit_hashes = {
+        name: sha256_file(proposed_units / name)
+        for name in UNIT_NAMES
+    }
+    rollback_binary_sha256 = (
+        sha256_file(rollback_binary)
+        if rollback_binary.is_file()
+        else None
+    )
+
     manifest = {
         "schema_version": 2,
         "authority": "preparation-only",
@@ -184,15 +203,11 @@ def main() -> int:
             "min_span_seconds": args.min_span_seconds,
         },
         "binary": {
-            "source_sha256": sha256_file(binary),
-            "staged_sha256": sha256_file(proposed_binary),
+            "source_sha256": source_binary_sha256,
+            "staged_sha256": staged_binary_sha256,
             "deployment_path": str(deployment_binary),
             "preexisting": deployment_binary_preexisting,
-            "rollback_sha256": (
-                sha256_file(rollback_binary)
-                if rollback_binary.is_file()
-                else None
-            ),
+            "rollback_sha256": rollback_binary_sha256,
         },
         "preflight_sha256": sha256_file(preflight_path),
         "rollback": {
@@ -202,15 +217,9 @@ def main() -> int:
                 if (rollback_state / "export" / "current-v1.json").is_file()
                 else None
             ),
-            "units": {
-                name: sha256_file(rollback_units / name)
-                for name in UNIT_NAMES
-            },
+            "units": rollback_unit_hashes,
         },
-        "proposed_units": {
-            name: sha256_file(proposed_units / name)
-            for name in UNIT_NAMES
-        },
+        "proposed_units": proposed_unit_hashes,
     }
     write_json(output / "manifest.json", manifest)
     write_text(
@@ -220,6 +229,9 @@ def main() -> int:
             proposed_units=proposed_units,
             proposed_binary=proposed_binary,
             deployment_binary=deployment_binary,
+            staged_binary_sha256=staged_binary_sha256,
+            rollback_unit_hashes=rollback_unit_hashes,
+            proposed_unit_hashes=proposed_unit_hashes,
         ),
         executable=True,
     )
@@ -231,6 +243,8 @@ def main() -> int:
             rollback_binary=rollback_binary,
             deployment_binary=deployment_binary,
             deployment_binary_preexisting=deployment_binary_preexisting,
+            rollback_binary_sha256=rollback_binary_sha256,
+            rollback_unit_hashes=rollback_unit_hashes,
         ),
         executable=True,
     )
@@ -274,6 +288,9 @@ def activation_plan(
     proposed_units: Path,
     proposed_binary: Path,
     deployment_binary: Path,
+    staged_binary_sha256: str,
+    rollback_unit_hashes: dict[str, str],
+    proposed_unit_hashes: dict[str, str],
 ) -> str:
     live = shlex.quote(str(live_unit_dir))
     proposed = shlex.quote(str(proposed_units))
@@ -283,11 +300,33 @@ def activation_plan(
     observer = shlex.quote(UNIT_NAMES[0])
     scan = shlex.quote(UNIT_NAMES[1])
     timer = shlex.quote(UNIT_NAMES[2])
+    live_hash_checks = "\n".join(
+        f"verify_sha256 {shlex.quote(expected)} {shlex.quote(str(live_unit_dir / name))}"
+        for name, expected in rollback_unit_hashes.items()
+    )
+    proposed_hash_checks = "\n".join(
+        f"verify_sha256 {shlex.quote(expected)} {shlex.quote(str(proposed_units / name))}"
+        for name, expected in proposed_unit_hashes.items()
+    )
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
+verify_sha256() {{
+  local expected="$1"
+  local path="$2"
+  local actual
+  actual="$(sha256sum "$path" | awk '{{print $1}}')"
+  [[ "$actual" == "$expected" ]]
+}}
+
 # HUMAN-EXECUTED PLAN. This file was generated but never run by StateMemory.
+# Refuse to switch if live rollback inputs or staged promotion artifacts drifted.
+{live_hash_checks}
+verify_sha256 {shlex.quote(staged_binary_sha256)} {staged_binary}
+{proposed_hash_checks}
+
 systemctl --user stop {timer}
+systemctl --user stop {scan}
 systemctl --user stop {observer}
 
 install -d -m 0755 {deployed_parent}
@@ -314,6 +353,8 @@ def rollback_plan(
     rollback_binary: Path,
     deployment_binary: Path,
     deployment_binary_preexisting: bool,
+    rollback_binary_sha256: str | None,
+    rollback_unit_hashes: dict[str, str],
 ) -> str:
     live = shlex.quote(str(live_unit_dir))
     rollback = shlex.quote(str(rollback_units))
@@ -324,12 +365,35 @@ def rollback_plan(
         else f"rm -f {deployed_binary}"
     )
     observer = shlex.quote(UNIT_NAMES[0])
+    scan = shlex.quote(UNIT_NAMES[1])
     timer = shlex.quote(UNIT_NAMES[2])
+    rollback_hash_checks = "\n".join(
+        f"verify_sha256 {shlex.quote(expected)} {shlex.quote(str(rollback_units / name))}"
+        for name, expected in rollback_unit_hashes.items()
+    )
+    binary_hash_check = (
+        f"verify_sha256 {shlex.quote(rollback_binary_sha256)} {shlex.quote(str(rollback_binary))}"
+        if rollback_binary_sha256 is not None
+        else ""
+    )
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
+verify_sha256() {{
+  local expected="$1"
+  local path="$2"
+  local actual
+  actual="$(sha256sum "$path" | awk '{{print $1}}')"
+  [[ "$actual" == "$expected" ]]
+}}
+
 # HUMAN-EXECUTED ROLLBACK. This file was generated but never run by StateMemory.
+# Verify rollback artifacts before stopping the active service.
+{rollback_hash_checks}
+{binary_hash_check}
+
 systemctl --user stop {timer}
+systemctl --user stop {scan}
 systemctl --user stop {observer}
 
 {binary_rollback}
@@ -360,6 +424,9 @@ This directory is preparation evidence only.
 - rollback/state/statememory.db is a consistent SQLite backup.
 - rollback/state/export/current-v1.json is the current V1 snapshot when available.
 - ACTIVATION_PLAN.sh and ROLLBACK_PLAN.sh are human-executed plans.
+- Both plans stop the timer, scan service, and observer before unit replacement.
+- Activation verifies captured live-unit hashes and all staged artifact hashes before switching.
+- Rollback verifies rollback artifacts before restoring them.
 
 Creating this bundle did not stop, start, enable, disable, reload, or replace any
 live service or unit file.
