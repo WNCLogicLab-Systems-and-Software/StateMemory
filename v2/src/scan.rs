@@ -7,9 +7,9 @@ use crate::collectors::runtime::{
 use crate::config::ObserverConfig;
 use crate::history::list_events_for_date;
 use crate::lifecycle::{reconcile_removals, record_removal};
+use crate::observation::record_observation;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
 use crate::project_views::render_project_metadata_views;
-use crate::observation::record_observation;
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
 use crate::snapshot::{
     persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput, SnapshotError,
