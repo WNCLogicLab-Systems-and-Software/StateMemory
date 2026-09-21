@@ -677,7 +677,7 @@ After canonical checkpoint `3568478`, Rust now has a direct port of the stable P
 - atomic writes;
 - stale generated category/detail cleanup without touching non-Markdown files.
 
-This renderer is **implemented but not yet locally verified or wired into the periodic scan loop**. It creates no new observation source and does not change StateMemory storage. The pinned green baseline remains `3568478` until the local verifier passes on the new renderer slice.
+The renderer itself is **locally verified at `936255e` with `PASS=40 FAIL=0 SKIP=0`**. Periodic scan integration is now implemented after that checkpoint: the scan accepts the V1-compatible project-metadata path, renders only after authoritative project collection, reports generated-file count, and preserves prior project views when project coverage is unavailable. This integration still awaits a current-head local verifier run, so `936255e` remains the pinned green baseline.
 
 ## Offline-verification mode
 
