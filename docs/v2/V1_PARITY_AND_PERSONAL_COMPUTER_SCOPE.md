@@ -68,7 +68,7 @@ These are present on Python `development` but do not yet have a Rust V2 counterp
 - generated daily/setup-history views;
 - System Provenance generated view;
 - generated BEAR presentation views;
-- human-owned project metadata loading for category/status;
+- human-owned project metadata loading for category/status — **implemented in Rust, awaiting local verification and generated-view integration**;
 - generated-view cleanup/lifecycle behavior;
 - generated-file ownership/safety rules proving human-owned notes are untouched;
 - parity verification for the generated presentation surface.
