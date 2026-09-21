@@ -763,9 +763,12 @@ mod tests {
         );
 
         assert_eq!(result.states.len(), 1);
+        let expected = project.join(".venv/bin/python");
         assert_eq!(
-            result.states[0]["executable_path"],
-            project.join(".venv/bin/python").to_string_lossy().as_ref()
+            result.states[0]
+                .get("executable_path")
+                .and_then(Value::as_str),
+            Some(expected.to_string_lossy().as_ref())
         );
     }
 
