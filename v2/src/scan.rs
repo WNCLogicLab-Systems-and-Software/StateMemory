@@ -9,7 +9,7 @@ use crate::history::list_events_for_date;
 use crate::lifecycle::{reconcile_removals, record_removal};
 use crate::observation::record_observation;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
-use crate::project_views::render_project_metadata_views;
+use crate::project_views::{render_project_base_views, render_project_metadata_views};
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
 use crate::runtime_views::render_runtime_views;
 use crate::snapshot::{
@@ -377,6 +377,15 @@ pub fn run_scan_with_specs(
     )?
     .into_iter()
     .collect::<HashSet<_>>();
+
+    generated_paths.extend(render_project_base_views(
+        &config.generated_root,
+        observed_at,
+        &projects,
+        &daily_events,
+        &runtimes,
+        &descriptor_states,
+    )?);
 
     if project_result.complete {
         if let Some(metadata) = project_metadata.as_ref() {
@@ -827,7 +836,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(degraded.generated_files, 1);
+        assert_eq!(degraded.generated_files, 2);
         assert_eq!(
             degraded.coverage["projects"].status.as_deref(),
             Some("root-unavailable")
@@ -835,6 +844,38 @@ mod tests {
         assert_eq!(fs::read_to_string(&detail).unwrap(), previous_detail);
         assert!(dashboard.exists());
         assert!(category.exists());
+    }
+
+    #[test]
+    fn periodic_scan_renders_base_project_views_without_metadata() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        let project = config.projects_root.join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\nname='demo'\n").unwrap();
+
+        let result = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-09-20T20:20:00Z",
+            None,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(result.generated_files, 3);
+        let dashboard = config.generated_root.join("Projects/Dashboard.md");
+        let detail = config.generated_root.join("Projects/Details/demo.md");
+        let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
+        assert!(dashboard.exists());
+        assert!(detail.exists());
+        assert!(workstation.exists());
+
+        let dashboard_text = fs::read_to_string(dashboard).unwrap();
+        let detail_text = fs::read_to_string(detail).unwrap();
+        assert!(dashboard_text.contains("| Project | Type | Git | Branch | Commit | Worktree |"));
+        assert!(detail_text.contains("> [!summary] Current state"));
+        assert!(!detail_text.contains("> Category:"));
     }
 
     #[test]
