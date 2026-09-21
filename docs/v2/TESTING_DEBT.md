@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **canonical local green baseline `359d80b` (`PASS=49 FAIL=0 SKIP=0`); stable Python V1 parity, generated presentation parity, ownership safety, and all accumulated Rust V2 safety/history gates are green together**
+Status: **canonical local green baseline `1a1a4ab` (`PASS=56 FAIL=0 SKIP=0`); stable Python V1 parity plus shadow/readiness/preflight/promotion-bundle tooling are green together**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -536,18 +536,18 @@ Frozen Stage-0 Context ingest and semantic-view work is tracked separately and i
 
 These checks apply to tooling added after the locally verified parity checkpoint `359d80b`. None of these tools promote the service automatically.
 
-- [ ] single-run shadow comparison covers both `current-v1.json` and the generated Markdown tree
-- [ ] repeated shadow campaign records isolated run evidence, append-only ledger, and cumulative summary
-- [ ] shadow readiness evaluates only caller-supplied run/span criteria and requires zero mismatches/errors
-- [ ] readiness rejects unmet criteria without mutating StateMemory state
-- [ ] promotion preflight is read-only and never invokes mutating `systemctl` verbs
-- [ ] promotion preflight fingerprints current unit files for rollback and validates durable DB/snapshot availability
-- [ ] promotion bundle refuses insufficient shadow evidence
-- [ ] promotion bundle stages Rust units outside the live systemd directory
-- [ ] promotion bundle captures exact rollback unit files and a consistent SQLite backup
-- [ ] promotion bundle leaves live unit files unchanged
-- [ ] generated activation/rollback plans are never executed by StateMemory tooling
-- [ ] all earlier `PASS=49` parity/safety/history gates remain green
+- [x] single-run shadow comparison covers both `current-v1.json` and the generated Markdown tree — locally verified at `1a1a4ab`
+- [x] repeated shadow campaign records isolated run evidence, append-only ledger, cumulative summary, and safe resume semantics — locally verified at `1a1a4ab`
+- [x] shadow readiness evaluates only caller-supplied run/span criteria and requires zero mismatches/errors — locally verified at `1a1a4ab`
+- [x] readiness rejects unmet criteria without mutating StateMemory state — locally verified at `1a1a4ab`
+- [x] promotion preflight is read-only and never invokes mutating `systemctl` verbs — locally verified at `1a1a4ab`
+- [x] promotion preflight fingerprints current unit files for rollback and validates durable DB/snapshot/user-systemd availability — locally verified at `1a1a4ab`
+- [x] promotion bundle refuses insufficient shadow evidence — locally verified at `1a1a4ab`
+- [x] promotion bundle stages Rust units outside the live systemd directory — locally verified at `1a1a4ab`
+- [x] promotion bundle captures exact rollback unit files and a consistent SQLite backup — locally verified at `1a1a4ab`
+- [x] promotion bundle leaves live unit files unchanged — locally verified at `1a1a4ab`
+- [x] generated activation/rollback plans are never executed by StateMemory tooling — locally verified at `1a1a4ab`
+- [x] all earlier parity/safety/history gates remain green together — full local verifier `PASS=56 FAIL=0 SKIP=0` at `1a1a4ab`
 
 
 ## Computer Map v0.1 experimental verification debt
