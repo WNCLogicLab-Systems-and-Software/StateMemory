@@ -1787,7 +1787,7 @@ print("resumed campaign to", summary["completed_runs"], "runs")
 PY
 
   run_step "Promotion preflight is read-only" \
-    python3 - "$BIN" "$V2/tools/promotion_preflight.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" <<'PY'
+    python3 - "$BIN" "$V2/tools/promotion_preflight.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/scan/state/statememory.db" "$TMP/scan/state/export/current-v1.json" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -1799,6 +1799,8 @@ binary = Path(sys.argv[1])
 tool = Path(sys.argv[2])
 campaign = Path(sys.argv[3])
 root = Path(sys.argv[4])
+source_database = Path(sys.argv[5])
+source_snapshot = Path(sys.argv[6])
 unit_dir = root / "systemd" / "user"
 state = root / "state"
 database = state / "statememory.db"
@@ -1811,8 +1813,6 @@ unit_dir.mkdir(parents=True)
 snapshot.parent.mkdir(parents=True)
 fake_systemctl.parent.mkdir(parents=True)
 
-source_database = Path("$TMP/scan/state/statememory.db")
-source_snapshot = Path("$TMP/scan/state/export/current-v1.json")
 shutil.copy2(source_database, database)
 shutil.copy2(source_snapshot, snapshot)
 
