@@ -315,7 +315,10 @@ fn performance_markdown(p: &BearPresentation, observed_at: &str) -> String {
     for details in &p.performance_baselines {
         lines.push(format!(
             "| {} | {} | {} | {} |",
-            table(details.get("name").unwrap_or(&Value::String("baseline".to_owned()))),
+            details
+                .get("name")
+                .map(table)
+                .unwrap_or_else(|| "baseline".to_owned()),
             integer(details.get("cpu_millis")),
             integer(details.get("rss_kib")),
             integer(details.get("duration_seconds")),
@@ -392,12 +395,11 @@ fn configuration_markdown(p: &BearPresentation, observed_at: &str) -> String {
         lines.push(format!(
             "| {} | {} | {} | {} |",
             table(&Value::String(event.occurred_at.clone())),
-            table(
-                event
-                    .details
-                    .get("component")
-                    .unwrap_or(&Value::String("unknown".to_owned()))
-            ),
+            event
+                .details
+                .get("component")
+                .map(table)
+                .unwrap_or_else(|| "unknown".to_owned()),
             integer(event.details.get("from_version")),
             integer(event.details.get("to_version")),
         ));
