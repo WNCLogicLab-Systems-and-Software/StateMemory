@@ -183,7 +183,10 @@ fn parse_timestamp(value: &str) -> Result<DateTime<FixedOffset>, IncidentError> 
 }
 
 fn compare_timestamp(left: &str, right: &str) -> std::cmp::Ordering {
-    match (DateTime::parse_from_rfc3339(left), DateTime::parse_from_rfc3339(right)) {
+    match (
+        DateTime::parse_from_rfc3339(left),
+        DateTime::parse_from_rfc3339(right),
+    ) {
         (Ok(left), Ok(right)) => left.cmp(&right),
         _ => left.cmp(right),
     }
@@ -246,9 +249,9 @@ fn load_outcomes(
         let (event_id, observed_at, state_json) = row?;
         let state: Value = serde_json::from_str(&state_json)
             .map_err(|_| IncidentError::Invalid("invalid project outcome state"))?;
-        let object = state
-            .as_object()
-            .ok_or(IncidentError::Invalid("project outcome state must be an object"))?;
+        let object = state.as_object().ok_or(IncidentError::Invalid(
+            "project outcome state must be an object",
+        ))?;
         let kind = object
             .get("kind")
             .and_then(Value::as_str)
@@ -415,7 +418,10 @@ mod tests {
         let index = list_project_incidents(&database, "demo", 20).unwrap();
         assert_eq!(index.incidents.len(), 2);
         assert_eq!(index.incidents[0].state, "open");
-        assert_eq!(index.incidents[0].anchor.checkpoint_id, second.checkpoint_id);
+        assert_eq!(
+            index.incidents[0].anchor.checkpoint_id,
+            second.checkpoint_id
+        );
         assert_eq!(index.incidents[0].failure.event_id, second_failure.event_id);
         assert!(index.incidents[0].recovery.is_none());
 
