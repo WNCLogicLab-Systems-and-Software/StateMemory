@@ -633,7 +633,7 @@ This preserves:
 - missing project = `Uncategorized` / `unclassified`;
 - category whitespace normalization without guessed classifications.
 
-This code is implemented but awaits the full local verifier and integration into the rebuildable generated-view surface.
+This code is implemented but awaits the full local verifier and integration into the rebuildable generated-view surface. Rust also now includes V1-style stale generated project/runtime detail cleanup with coverage-controlled pruning.
 
 ## Computer Map v0.1
 
