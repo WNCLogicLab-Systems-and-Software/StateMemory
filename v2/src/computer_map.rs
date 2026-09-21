@@ -1,4 +1,3 @@
-use crate::coverage::CoverageStatus;
 use crate::storage::{
     list_collector_coverage, list_observed_state_records, open_database_read_only, StorageError,
 };
@@ -251,7 +250,7 @@ fn table_exists(database_path: &Path, table: &str) -> Result<bool, StorageError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coverage::{CoverageRecord, DeliveryMode};
+    use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
     use crate::storage::{
         initialize_database, put_collector_coverage, put_observed_state,
     };
