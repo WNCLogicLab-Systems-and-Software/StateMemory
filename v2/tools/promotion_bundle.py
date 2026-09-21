@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Build a non-activating StateMemory V2 promotion/rollback bundle.
+
+The bundle is preparation only. It stages Rust systemd units outside the live
+unit directory, captures the current unit files and a consistent SQLite backup,
+and writes human-executed activation/rollback instructions. It never invokes
+systemctl mutation verbs and never edits the live user-unit directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+from typing import Any
+
+
+UNIT_NAMES = (
+    "logiclab-statememory-observer.service",
+    "logiclab-statememory-scan.service",
+    "logiclab-statememory-scan.timer",
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="statememory-v2-promotion-bundle")
+    parser.add_argument("--v2-binary", type=Path, required=True)
+    parser.add_argument("--campaign-workspace", type=Path, required=True)
+    parser.add_argument("--min-runs", type=int, required=True)
+    parser.add_argument("--min-span-seconds", type=int, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--database",
+        type=Path,
+        default=Path("~/.local/state/logiclab/statememory/statememory.db"),
+    )
+    parser.add_argument(
+        "--unit-dir",
+        type=Path,
+        default=Path("~/.config/systemd/user"),
+    )
+    parser.add_argument("--systemctl")
+    parser.add_argument("--interval-minutes", type=int, default=15)
+    args = parser.parse_args()
+
+    if args.min_runs < 1:
+        parser.error("--min-runs must be at least 1")
+    if args.min_span_seconds < 0:
+        parser.error("--min-span-seconds cannot be negative")
+    if args.interval_minutes < 1:
+        parser.error("--interval-minutes must be at least 1")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    preflight_tool = repo_root / "v2" / "tools" / "promotion_preflight.py"
+    binary = args.v2_binary.expanduser().resolve()
+    campaign = args.campaign_workspace.expanduser().resolve()
+    database = args.database.expanduser().resolve()
+    snapshot = database.parent / "export" / "current-v1.json"
+    live_unit_dir = args.unit_dir.expanduser().resolve()
+    output = args.output_dir.expanduser().resolve()
+
+    if output.exists() and any(output.iterdir()):
+        parser.error(f"output directory must be empty: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+
+    preflight_path = output / "preflight.json"
+    preflight_command = [
+        sys.executable,
+        str(preflight_tool),
+        "--v2-binary",
+        str(binary),
+        "--campaign-workspace",
+        str(campaign),
+        "--min-runs",
+        str(args.min_runs),
+        "--min-span-seconds",
+        str(args.min_span_seconds),
+        "--database",
+        str(database),
+        "--unit-dir",
+        str(live_unit_dir),
+        "--evidence-out",
+        str(preflight_path),
+    ]
+    if args.systemctl:
+        preflight_command.extend(["--systemctl", args.systemctl])
+
+    preflight = subprocess.run(
+        preflight_command,
+        cwd=repo_root,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if preflight.returncode != 0:
+        write_text(
+            output / "FAILED.txt",
+            "Promotion bundle was not prepared because read-only preflight failed.\n"
+            + preflight.stdout
+            + "\n"
+            + preflight.stderr,
+        )
+        return 1
+
+    preflight_payload = json.loads(preflight.stdout)
+    if preflight_payload.get("preflight_passed") is not True:
+        write_text(output / "FAILED.txt", "Promotion preflight did not pass.\n")
+        return 1
+
+    rollback_units = output / "rollback" / "systemd" / "user"
+    proposed_units = output / "proposed" / "systemd" / "user"
+    rollback_state = output / "rollback" / "state"
+    rollback_units.mkdir(parents=True, exist_ok=True)
+    proposed_units.mkdir(parents=True, exist_ok=True)
+    rollback_state.mkdir(parents=True, exist_ok=True)
+
+    for name in UNIT_NAMES:
+        source = live_unit_dir / name
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        shutil.copy2(source, rollback_units / name)
+
+    backup_database(database, rollback_state / "statememory.db")
+    if snapshot.is_file():
+        snapshot_destination = rollback_state / "export" / "current-v1.json"
+        snapshot_destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(snapshot, snapshot_destination)
+
+    render = subprocess.run(
+        [
+            str(binary),
+            "systemd-install",
+            "--executable",
+            str(binary),
+            "--unit-dir",
+            str(proposed_units),
+            "--interval-minutes",
+            str(args.interval_minutes),
+        ],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if render.returncode != 0:
+        raise RuntimeError(f"Rust unit staging failed: {render.stderr.strip()}")
+
+    staged = json.loads(render.stdout)
+    if staged.get("enabled") is not False or staged.get("started") is not False:
+        raise RuntimeError("Rust unit staging unexpectedly reported activation")
+
+    manifest = {
+        "schema_version": 1,
+        "authority": "preparation-only",
+        "activation_performed": False,
+        "criteria": {
+            "min_runs": args.min_runs,
+            "min_span_seconds": args.min_span_seconds,
+        },
+        "binary": {
+            "sha256": sha256_file(binary),
+        },
+        "preflight_sha256": sha256_file(preflight_path),
+        "rollback": {
+            "database_sha256": sha256_file(rollback_state / "statememory.db"),
+            "snapshot_sha256": (
+                sha256_file(rollback_state / "export" / "current-v1.json")
+                if (rollback_state / "export" / "current-v1.json").is_file()
+                else None
+            ),
+            "units": {
+                name: sha256_file(rollback_units / name)
+                for name in UNIT_NAMES
+            },
+        },
+        "proposed_units": {
+            name: sha256_file(proposed_units / name)
+            for name in UNIT_NAMES
+        },
+    }
+    write_json(output / "manifest.json", manifest)
+    write_text(
+        output / "ACTIVATION_PLAN.sh",
+        activation_plan(
+            live_unit_dir=live_unit_dir,
+            proposed_units=proposed_units,
+        ),
+        executable=True,
+    )
+    write_text(
+        output / "ROLLBACK_PLAN.sh",
+        rollback_plan(
+            live_unit_dir=live_unit_dir,
+            rollback_units=rollback_units,
+        ),
+        executable=True,
+    )
+    write_text(
+        output / "README.txt",
+        bundle_readme(),
+    )
+
+    print(
+        json.dumps(
+            {
+                "prepared": True,
+                "activation_performed": False,
+                "output_dir": str(output),
+                "manifest": str(output / "manifest.json"),
+                "activation_plan": str(output / "ACTIVATION_PLAN.sh"),
+                "rollback_plan": str(output / "ROLLBACK_PLAN.sh"),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def backup_database(source_path: Path, destination_path: Path) -> None:
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    source_uri = f"file:{source_path}?mode=ro"
+    source = sqlite3.connect(source_uri, uri=True)
+    destination = sqlite3.connect(destination_path)
+    try:
+        source.backup(destination)
+    finally:
+        destination.close()
+        source.close()
+
+
+def activation_plan(*, live_unit_dir: Path, proposed_units: Path) -> str:
+    live = shlex.quote(str(live_unit_dir))
+    proposed = shlex.quote(str(proposed_units))
+    observer = shlex.quote(UNIT_NAMES[0])
+    scan = shlex.quote(UNIT_NAMES[1])
+    timer = shlex.quote(UNIT_NAMES[2])
+    return f"""#!/usr/bin/env bash
+set -euo pipefail
+
+# HUMAN-EXECUTED PLAN. This file was generated but never run by StateMemory.
+systemctl --user stop {timer}
+systemctl --user stop {observer}
+
+install -m 0644 {proposed}/{UNIT_NAMES[0]} {live}/{UNIT_NAMES[0]}
+install -m 0644 {proposed}/{UNIT_NAMES[1]} {live}/{UNIT_NAMES[1]}
+install -m 0644 {proposed}/{UNIT_NAMES[2]} {live}/{UNIT_NAMES[2]}
+
+systemctl --user daemon-reload
+systemctl --user start {observer}
+systemctl --user start {timer}
+
+systemctl --user status {observer} --no-pager -l
+systemctl --user status {timer} --no-pager -l
+systemctl --user start {scan}
+"""
+
+
+def rollback_plan(*, live_unit_dir: Path, rollback_units: Path) -> str:
+    live = shlex.quote(str(live_unit_dir))
+    rollback = shlex.quote(str(rollback_units))
+    observer = shlex.quote(UNIT_NAMES[0])
+    timer = shlex.quote(UNIT_NAMES[2])
+    return f"""#!/usr/bin/env bash
+set -euo pipefail
+
+# HUMAN-EXECUTED ROLLBACK. This file was generated but never run by StateMemory.
+systemctl --user stop {timer}
+systemctl --user stop {observer}
+
+install -m 0644 {rollback}/{UNIT_NAMES[0]} {live}/{UNIT_NAMES[0]}
+install -m 0644 {rollback}/{UNIT_NAMES[1]} {live}/{UNIT_NAMES[1]}
+install -m 0644 {rollback}/{UNIT_NAMES[2]} {live}/{UNIT_NAMES[2]}
+
+systemctl --user daemon-reload
+systemctl --user start {observer}
+systemctl --user start {timer}
+
+systemctl --user status {observer} --no-pager -l
+systemctl --user status {timer} --no-pager -l
+"""
+
+
+def bundle_readme() -> str:
+    return """StateMemory V2 promotion bundle
+
+This directory is preparation evidence only.
+
+- preflight.json records the read-only promotion preflight.
+- proposed/systemd/user contains staged Rust V2 units.
+- rollback/systemd/user contains the exact unit files present before promotion.
+- rollback/state/statememory.db is a consistent SQLite backup.
+- rollback/state/export/current-v1.json is the current V1 snapshot when available.
+- ACTIVATION_PLAN.sh and ROLLBACK_PLAN.sh are human-executed plans.
+
+Creating this bundle did not stop, start, enable, disable, reload, or replace any
+live service or unit file.
+"""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_json(path: Path, value: dict[str, Any]) -> None:
+    write_text(path, json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+
+def write_text(path: Path, content: str, *, executable: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
+    path.chmod(0o755 if executable else 0o600)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
