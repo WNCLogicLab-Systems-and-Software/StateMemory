@@ -148,9 +148,9 @@ Absence of evidence is not evidence of absence.
 
 ### Computer Map projection
 
-The Computer Map is a read-only projection over normalized StateMemory facts, not a second persistence layer.
+The Computer Map is an **experimental** read-only projection over normalized StateMemory facts, not a second persistence layer. It is not a promotion gate, durable authority surface, or permanent ontology.
 
-Its stable domain vocabulary begins with:
+Its current provisional presentation vocabulary is:
 
 ```text
 core
@@ -169,7 +169,7 @@ Computer Map v0.1 populates Core and Development from existing StateMemory state
 
 V2 introduces profile-aware ingestion. Profiles control which bounded collectors are enabled; they do not weaken privacy rules.
 
-Profiles may be combined.
+Profiles may be combined. After stable Python V1 parity, the personal-computer profile set should be framed around Work, Development, Personal, Gaming, and Education. Profiles enable bounded collectors; they do not create separate persistence models.
 
 ### 5.1 Core
 
@@ -446,8 +446,8 @@ Checkpoint persistence is also mutation-gated: argument validation and V1 projec
 
 Developer removal authority is coverage-gated. The current V1 project-row set is not treated as authoritative unless the V1 `projects` collector reports healthy coverage. Missing/degraded/unavailable project coverage may contribute partial evidence but cannot prove absence or authorize removal of previously persisted Developer state. Healthy zero-project coverage is the explicit authoritative-empty case.
 
-### Phase 7 — Promotion
-Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
+### Phase 7 — Stable Python V1 parity and promotion
+Before profile expansion becomes a promotion requirement, close stable Python `development` parity, including rebuildable generated views and human-owned project metadata. Then run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, and explicitly switch the user service to `statememoryd`.
 
 V1 remains recoverable until V2 promotion evidence is accepted.
 
