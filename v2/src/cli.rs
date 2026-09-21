@@ -1646,4 +1646,39 @@ End-Date: 2026-08-18  18:33:04\n",
             .join("export/current-v1.json")
             .exists());
     }
+
+    #[test]
+    fn scan_dry_run_rejects_invalid_project_metadata_without_persistence() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(&projects).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        let metadata = root.path().join("projects.json");
+        fs::write(
+            &metadata,
+            r#"{"schema_version":1,"projects":{"demo":{"category":"Tools","status":"invalid"}}}"#,
+        )
+        .unwrap();
+
+        let args = vec![
+            "scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--project-metadata".to_owned(),
+            metadata.to_string_lossy().into_owned(),
+            "--dry-run".to_owned(),
+        ];
+
+        assert!(matches!(
+            execute(&args),
+            Err(CliError::Scan(ScanError::ProjectMetadata(_)))
+        ));
+        assert!(!database.exists());
+        assert!(!generated.exists());
+    }
 }
