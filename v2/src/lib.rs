@@ -26,6 +26,7 @@ pub mod live_server;
 pub mod observation;
 pub mod project_metadata;
 pub mod project_outcome;
+pub mod project_views;
 pub mod protocol;
 pub mod resident_observer;
 pub mod resident_service;
