@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **canonical local green baseline `2406cff` (`203` Rust tests; `PASS=42 FAIL=0 SKIP=0`); V1 base project-view fallback work now accumulates verification debt from that baseline**
+Status: **canonical local green baseline `bb7a84b` (`PASS=43 FAIL=0 SKIP=0`); the remaining stable V1 generated-presentation parity batch now accumulates verification debt from that baseline**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -519,15 +519,15 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 Rust V2 must close these stable Python `development` capabilities before broader personal-computer profile expansion is treated as promotion scope:
 
 - [x] human-owned project metadata category/status loading parity — locally verified at `3568478`; generated-view integration remains part of the project-view item below
-- [ ] generated project dashboard/detail/category view parity — metadata-aware path locally verified at `eae0ab6`; V1 no-`projects.json` base dashboard/detail fallback and degraded-scan layering are implemented after `2406cff` and awaiting local verification
+- [x] generated project dashboard/detail/category view parity — metadata-aware path plus V1 no-`projects.json` base fallback and degraded-scan layering locally verified at `bb7a84b` (`PASS=43 FAIL=0 SKIP=0`)
 - [x] generated runtime detail view parity — renderer + periodic scan integration locally verified at `2406cff` (`203` Rust tests; `PASS=42 FAIL=0 SKIP=0`); stale runtime-detail cleanup remains intentionally deferred to System Provenance coverage parity
-- [ ] generated Daily/Today and dated daily view parity
-- [ ] generated Setup History parity
-- [ ] generated System Provenance view parity
-- [ ] generated BEAR Runtime/Resource Authority/Performance/Timeline/Recent Changes/BEAR Events/Configuration view parity
-- [ ] generated-view cleanup/lifecycle parity — cleanup helper locally verified at `3568478`; full renderer/lifecycle integration remains open
-- [ ] generated-file path/ownership safety proves human-owned notes are untouched
-- [ ] deterministic presentation parity fixture(s) compare Python and Rust output semantics
+- [ ] generated Daily/Today and dated daily view parity — Rust renderer, periodic scan integration, and verifier gate implemented after `bb7a84b`; awaiting local verification
+- [ ] generated Setup History parity — Rust renderer, history-summary/recent-package integration, and verifier gate implemented after `bb7a84b`; awaiting local verification
+- [ ] generated System Provenance view parity — coverage/runtime/project-environment rendering plus authoritative generated-detail cleanup implemented after `bb7a84b`; awaiting local verification
+- [ ] generated BEAR Runtime/Resource Authority/Performance/Timeline/Recent Changes/BEAR Events/Configuration view parity — eight-page rebuildable renderer, scan CLI integration, and resident refresh loop implemented after `bb7a84b`; awaiting local verification
+- [ ] generated-view cleanup/lifecycle parity — cleanup helper was locally verified at `3568478`; System Provenance authority-gated lifecycle integration is now implemented after `bb7a84b` and awaiting local verification
+- [ ] generated-file path/ownership safety proves human-owned notes are untouched — BEAR path confinement tests plus full-scan human-owned vault hash gate implemented after `bb7a84b`; awaiting local verification
+- [ ] deterministic presentation parity fixture(s) compare Python and Rust output semantics — reusable `v2/tools/presentation_compare.py` byte-compares stable core generated pages and runtime details from identical Python/Rust fixtures; awaiting local verification
 - [ ] stable V1 parity remains green together with all Rust V2 safety/history gates
 
 Frozen Stage-0 Context ingest and semantic-view work is tracked separately and is not silently counted as stable V1 parity.
