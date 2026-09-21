@@ -485,7 +485,7 @@ fn requirements_summary(descriptors: &[Value]) -> String {
             continue;
         };
         let mut items = requirements.iter().collect::<Vec<_>>();
-        items.sort_by(|(left, _), (right, _)| left.cmp(right));
+        items.sort_by_key(|(left, _)| *left);
         for (kind, value) in items {
             let value = value
                 .as_str()
