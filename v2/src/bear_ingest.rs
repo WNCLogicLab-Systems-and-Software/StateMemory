@@ -427,7 +427,10 @@ mod tests {
         let database = root.path().join("statememory.db");
         initialize_database(&database).unwrap();
 
-        for line in [application_launch_fixture_line(), game_launch_fixture_line()] {
+        for line in [
+            application_launch_fixture_line(),
+            game_launch_fixture_line(),
+        ] {
             let first =
                 handle_bear_provenance_line(&database, line, Some("2026-08-21T04:01:00Z"), false)
                     .unwrap()
@@ -469,8 +472,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut event: Value =
-            serde_json::from_slice(application_launch_fixture_line()).unwrap();
+        let mut event: Value = serde_json::from_slice(application_launch_fixture_line()).unwrap();
         event["details"]["outcome"] = Value::String("failed".to_owned());
         let mut line = canonical_json_bytes(&event);
         line.push(b'\n');
