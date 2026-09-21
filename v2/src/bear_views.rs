@@ -721,7 +721,10 @@ mod tests {
             "bear-fixture-game-launch-1",
             "The Elder Scrolls V: Skyrim Special Edition",
         ] {
-            assert!(events.contains(expected), "missing BEAR event view value: {expected}");
+            assert!(
+                events.contains(expected),
+                "missing BEAR event view value: {expected}"
+            );
         }
         assert!(timeline.contains("application.launch"));
         assert!(timeline.contains("game.launch"));
