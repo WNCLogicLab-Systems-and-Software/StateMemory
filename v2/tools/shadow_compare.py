@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -157,23 +158,115 @@ def run_comparison(
 
     v1_snapshot = json.loads(v1_snapshot_path.read_text(encoding="utf-8"))
     v2_snapshot = json.loads(v2_snapshot_path.read_text(encoding="utf-8"))
-    differences: list[dict[str, Any]] = []
+    snapshot_differences: list[dict[str, Any]] = []
     compare_values(
         v1_snapshot,
         v2_snapshot,
         path="$",
-        differences=differences,
+        differences=snapshot_differences,
         limit=max_diffs,
     )
 
+    remaining = max(0, max_diffs - len(snapshot_differences))
+    presentation_differences = compare_generated_trees(
+        v1_generated,
+        v2_generated,
+        limit=remaining,
+    )
+    differences = [
+        {"surface": "snapshot", **difference}
+        for difference in snapshot_differences
+    ] + [
+        {"surface": "presentation", **difference}
+        for difference in presentation_differences
+    ]
+
+    report["snapshot_equal"] = not snapshot_differences
+    report["presentation_equal"] = not presentation_differences
     report["equal"] = not differences
     report["differences"] = differences
     report["v1_revision"] = v1_snapshot.get("revision")
     report["v2_revision"] = v2_snapshot.get("revision")
     report["v1_snapshot_id"] = v1_snapshot.get("snapshot_id")
     report["v2_snapshot_id"] = v2_snapshot.get("snapshot_id")
+    report["v1_generated_files"] = count_generated_markdown(v1_generated)
+    report["v2_generated_files"] = count_generated_markdown(v2_generated)
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if not differences else 1
+
+
+def compare_generated_trees(
+    left_root: Path,
+    right_root: Path,
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    if limit <= 0:
+        return []
+
+    left_files = generated_markdown_files(left_root)
+    right_files = generated_markdown_files(right_root)
+    differences: list[dict[str, Any]] = []
+    keys = sorted(set(left_files) | set(right_files))
+
+    for relative in keys:
+        if len(differences) >= limit:
+            break
+        left = left_files.get(relative)
+        right = right_files.get(relative)
+        path = f"Generated/{relative.as_posix()}"
+
+        if left is None:
+            differences.append({"path": path, "kind": "missing-v1"})
+            continue
+        if right is None:
+            differences.append({"path": path, "kind": "missing-v2"})
+            continue
+
+        left_bytes = left.read_bytes()
+        right_bytes = right.read_bytes()
+        if left_bytes == right_bytes:
+            continue
+
+        differences.append(
+            {
+                "path": path,
+                "kind": "content",
+                "v1_sha256": hashlib.sha256(left_bytes).hexdigest(),
+                "v2_sha256": hashlib.sha256(right_bytes).hexdigest(),
+                "first_different_line": first_different_line(left_bytes, right_bytes),
+            }
+        )
+
+    return differences
+
+
+def generated_markdown_files(root: Path) -> dict[Path, Path]:
+    if not root.is_dir():
+        return {}
+    return {
+        path.relative_to(root): path
+        for path in sorted(root.rglob("*.md"))
+        if path.is_file()
+    }
+
+
+def count_generated_markdown(root: Path) -> int:
+    return len(generated_markdown_files(root))
+
+
+def first_different_line(left: bytes, right: bytes) -> int | None:
+    left_lines = left.decode("utf-8", errors="replace").splitlines()
+    right_lines = right.decode("utf-8", errors="replace").splitlines()
+    for index, (left_line, right_line) in enumerate(
+        zip(left_lines, right_lines),
+        start=1,
+    ):
+        if left_line != right_line:
+            return index
+    if len(left_lines) != len(right_lines):
+        return min(len(left_lines), len(right_lines)) + 1
+    return None
 
 
 def run_command(
