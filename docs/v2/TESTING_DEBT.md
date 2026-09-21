@@ -534,6 +534,8 @@ Frozen Stage-0 Context ingest and semantic-view work is tracked separately and i
 
 ## Real-machine shadow findings
 
+- [x] September 21, 2026 read-only promotion preflight accepted against `campaign-002`: `preflight_passed=true`, `mutation_performed=false`, all durable-state, rollback-hash, user-systemd, binary, and Rust unit-preview checks passed.
+
 - [x] Campaign `campaign-002` accepted: 13 completed runs, 13 equal, 0 mismatches, 0 errors, `span_seconds=7552`, `interrupted=false` on September 21, 2026.
 
 - [x] Live Git-state shadow race — second real-machine shadow run on September 21, 2026 found one project dirty-flag mismatch (plus five derived presentation differences) even though Python and Rust use the same Git status command. Fixed by concurrent V1/V2 shadow execution; confirmed by a clean real-machine comparison and subsequent 13/13 shadow campaign.
