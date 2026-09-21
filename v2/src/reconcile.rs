@@ -1,10 +1,10 @@
 use crate::bear_views::render_bear_views_safely;
 use crate::config::ObserverConfig;
+use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
+#[cfg(test)]
 use crate::collectors::core::CorePaths;
-use crate::core_scan::{
-    run_core_scan_deferred_snapshot, run_core_scan_with_paths_deferred_snapshot, CoreScanError,
-    CoreScanResult,
-};
+#[cfg(test)]
+use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::scan::{run_scan, ScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
