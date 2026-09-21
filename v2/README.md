@@ -677,7 +677,7 @@ After canonical checkpoint `3568478`, Rust now has a direct port of the stable P
 - atomic writes;
 - stale generated category/detail cleanup without touching non-Markdown files.
 
-The renderer itself is **locally verified at `936255e` with `PASS=40 FAIL=0 SKIP=0`**. Periodic scan integration is now implemented after that checkpoint: the scan accepts the V1-compatible project-metadata path, renders only after authoritative project collection, reports generated-file count, and preserves prior project views when project coverage is unavailable. This integration still awaits a current-head local verifier run, so `936255e` remains the pinned green baseline.
+The metadata-aware project renderer and periodic scan integration are **locally verified at `eae0ab6` with `PASS=41 FAIL=0 SKIP=0`**. The scan accepts the V1-compatible project-metadata path, renders only after authoritative project collection, reports generated-file count, and preserves prior project views when project coverage is unavailable. Python V1 also has a simpler dashboard/detail fallback when `projects.json` is absent; that specific fallback remains open parity debt.
 
 ## Offline-verification mode
 
