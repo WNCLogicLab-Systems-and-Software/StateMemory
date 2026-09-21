@@ -1,3 +1,4 @@
+use crate::bear_views::render_bear_views_safely;
 use crate::config::ObserverConfig;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
@@ -83,7 +84,11 @@ pub fn run_reconciliation(
         observed_at,
         runtime_search_path,
     ) {
-        Ok(result) => AdapterOutcome::healthy(v1_metrics(&result)),
+        Ok(result) => {
+            let bear_generated_files =
+                render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
+            AdapterOutcome::healthy(v1_metrics(&result, bear_generated_files))
+        },
         Err(_) => AdapterOutcome::failed("compatibility_v1_scan_failed"),
     };
 
@@ -139,7 +144,7 @@ pub fn run_reconciliation(
     }
 }
 
-fn v1_metrics(result: &ScanResult) -> Value {
+fn v1_metrics(result: &ScanResult, bear_generated_files: usize) -> Value {
     let coverage = result
         .coverage
         .iter()
@@ -157,7 +162,7 @@ fn v1_metrics(result: &ScanResult) -> Value {
     json!({
         "changes": result.changes,
         "coverage": coverage,
-        "generated_files": result.generated_files,
+        "generated_files": result.generated_files + bear_generated_files,
         "project_descriptors": result.project_descriptors,
         "project_environments": result.project_environments,
         "projects": result.projects,
