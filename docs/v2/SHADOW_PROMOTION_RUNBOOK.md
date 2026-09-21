@@ -292,3 +292,39 @@ The first two live Rust V2 scans completed successfully after promotion:
 - durable database and `current-v1.json` were updated.
 
 One environment-parity follow-up remains before closing migration: live systemd scans reported 25 runtimes and 124 generated files, while the accepted interactive-shell shadow campaign reported 29 runtimes and 128 generated files. The matching four-count delta suggests PATH/runtime discovery differences between the user-systemd manager environment and the interactive shell. No rollback is indicated; identify the four runtime subjects and environment source before final closure.
+
+
+## Migration accepted — Rust V2 live authority
+
+The Python V1 to Rust V2 service migration is accepted.
+
+Post-promotion evidence established:
+
+- repeated live Rust scans completed with `Result=success` and exit status 0;
+- the scan timer returned to `active/waiting`;
+- the resident Rust observer remained `active/running`;
+- the live database and `current-v1.json` continued updating;
+- the deployed Rust binary matched the accepted shadow-tested SHA-256;
+- live systemd units reference the stable user-local deployment binary.
+
+The remaining runtime-count difference is not a Rust parity defect. The accepted
+interactive-shell shadow environment exposed user toolchain directories that the
+user-systemd manager PATH does not expose. Seven shell-only runtime identities
+came from mise/user-local paths. Three live-only Rust path identities are
+previously known executable-backed path states retained by StateMemory after they
+leave the current service PATH. NVM active-on-PATH differences follow the same
+environment boundary.
+
+Do not hard-code volatile shell-manager version directories into the StateMemory
+service unit merely to make service PATH equal an interactive shell. Treat
+interactive/session toolchain observation as a separate post-migration feature.
+
+At this point:
+
+```text
+Rust V2   = active StateMemory service authority
+Python V1 = preserved rollback/reference implementation
+```
+
+Keep `promotion-bundle-003` available until the Rust live deployment has had a
+reasonable operational acceptance period.
