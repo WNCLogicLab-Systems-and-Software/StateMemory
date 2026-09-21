@@ -532,6 +532,10 @@ Rust V2 must close these stable Python `development` capabilities before broader
 
 Frozen Stage-0 Context ingest and semantic-view work is tracked separately and is not silently counted as stable V1 parity.
 
+## Real-machine shadow findings
+
+- [ ] Project venv executable alias parity — first real-machine shadow run on September 21, 2026 found nine V1/Rust snapshot mismatches plus nine derived runtime-view mismatches because Rust reused the uv selector (`python3` first) for project venvs while V1 prefers `python` first. Root-cause fix is implemented after `1a1a4ab` and awaits local + real-machine shadow verification.
+
 ## Shadow/promotion tooling verification debt
 
 These checks apply to tooling added after the locally verified parity checkpoint `359d80b`. None of these tools promote the service automatically.
