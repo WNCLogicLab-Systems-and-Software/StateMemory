@@ -765,4 +765,91 @@ mod tests {
         assert_eq!(runtimes.len(), 1);
         assert_eq!(runtimes[0].1["active_on_path"], false);
     }
+
+    #[test]
+    fn periodic_scan_renders_project_views_and_preserves_them_when_projects_are_unavailable() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        let project = config.projects_root.join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\nname='demo'\n").unwrap();
+        fs::write(
+            &config.project_metadata_path,
+            serde_json::json!({
+                "schema_version": 1,
+                "projects": {
+                    "demo": {
+                        "category": "Development / Tools",
+                        "status": "active"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let first = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-09-20T20:20:00Z",
+            None,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(first.generated_files, 3);
+        let dashboard = config.generated_root.join("Projects/Dashboard.md");
+        let category = config
+            .generated_root
+            .join("Projects/Categories/Development - Tools.md");
+        let detail = config.generated_root.join("Projects/Details/demo.md");
+        assert!(dashboard.exists());
+        assert!(category.exists());
+        assert!(detail.exists());
+        let previous_detail = fs::read_to_string(&detail).unwrap();
+
+        fs::rename(&config.projects_root, root.path().join("Projects.offline")).unwrap();
+
+        let degraded = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-09-20T20:30:00Z",
+            None,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(degraded.generated_files, 0);
+        assert_eq!(
+            degraded.coverage["projects"].status.as_deref(),
+            Some("root-unavailable")
+        );
+        assert_eq!(fs::read_to_string(&detail).unwrap(), previous_detail);
+        assert!(dashboard.exists());
+        assert!(category.exists());
+    }
+
+    #[test]
+    fn invalid_project_metadata_fails_before_scan_persistence() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+        fs::write(
+            &config.project_metadata_path,
+            r#"{"schema_version":1,"projects":{"demo":{"category":"Tools","status":"invalid"}}}"#,
+        )
+        .unwrap();
+
+        let result = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-09-20T20:20:00Z",
+            None,
+            &[],
+        );
+
+        assert!(matches!(result, Err(ScanError::ProjectMetadata(_))));
+        assert!(!config.database_path.exists());
+        assert!(!config.generated_root.exists());
+    }
 }
