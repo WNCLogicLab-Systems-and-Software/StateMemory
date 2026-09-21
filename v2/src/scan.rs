@@ -5,7 +5,10 @@ use crate::collectors::runtime::{
     collect_uv_pythons, scan_path_runtimes, CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
 };
 use crate::config::ObserverConfig;
+use crate::history::list_events_for_date;
 use crate::lifecycle::{reconcile_removals, record_removal};
+use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
+use crate::project_views::render_project_metadata_views;
 use crate::observation::record_observation;
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
 use crate::snapshot::{
@@ -29,6 +32,7 @@ pub struct ScanResult {
     pub runtimes: usize,
     pub changes: usize,
     pub dry_run: bool,
+    pub generated_files: usize,
     pub project_environments: usize,
     pub project_descriptors: usize,
     pub coverage: BTreeMap<String, PeriodicCoverageInput>,
@@ -38,6 +42,8 @@ pub struct ScanResult {
 pub enum ScanError {
     Storage(StorageError),
     Snapshot(SnapshotError),
+    ProjectMetadata(ProjectMetadataError),
+    View(std::io::Error),
 }
 
 impl fmt::Display for ScanError {
@@ -45,6 +51,8 @@ impl fmt::Display for ScanError {
         match self {
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Snapshot(error) => write!(formatter, "{error}"),
+            Self::ProjectMetadata(error) => write!(formatter, "{error}"),
+            Self::View(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -60,6 +68,18 @@ impl From<StorageError> for ScanError {
 impl From<SnapshotError> for ScanError {
     fn from(value: SnapshotError) -> Self {
         Self::Snapshot(value)
+    }
+}
+
+impl From<ProjectMetadataError> for ScanError {
+    fn from(value: ProjectMetadataError) -> Self {
+        Self::ProjectMetadata(value)
+    }
+}
+
+impl From<std::io::Error> for ScanError {
+    fn from(value: std::io::Error) -> Self {
+        Self::View(value)
     }
 }
 
@@ -111,6 +131,7 @@ pub fn preview_scan_with_specs(
         runtimes: runtimes.len(),
         changes: 0,
         dry_run: true,
+        generated_files: 0,
         project_environments: project_environment_result.states.len(),
         project_descriptors: descriptor_result.states.len(),
         coverage,
@@ -139,6 +160,12 @@ pub fn run_scan_with_specs(
     runtime_search_path: Option<&str>,
     runtime_specs: &[RuntimeSpec],
 ) -> Result<ScanResult, ScanError> {
+    let project_metadata = if config.project_metadata_path.exists() {
+        Some(load_project_metadata(Some(&config.project_metadata_path))?)
+    } else {
+        None
+    };
+
     let project_result = collect_projects(&config.projects_root);
     let projects = project_result.projects.clone();
     let path_runtimes = scan_path_runtimes(runtime_specs, runtime_search_path);
@@ -339,6 +366,27 @@ pub fn run_scan_with_specs(
     )?
     .len();
 
+    let generated_files = if project_result.complete {
+        if let Some(metadata) = project_metadata.as_ref() {
+            let local_date = observed_at.get(..10).unwrap_or(observed_at);
+            let daily_events = list_events_for_date(database_path, local_date)?;
+            render_project_metadata_views(
+                &config.generated_root,
+                observed_at,
+                &projects,
+                metadata,
+                &daily_events,
+                &runtimes,
+                &descriptor_states,
+            )?
+            .len()
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
     persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
     publish_current_snapshot(
         database_path,
@@ -351,6 +399,7 @@ pub fn run_scan_with_specs(
         runtimes: runtimes.len(),
         changes,
         dry_run: false,
+        generated_files,
         project_environments: project_environment_result.states.len(),
         project_descriptors: descriptor_states.len(),
         coverage,
@@ -605,6 +654,7 @@ mod tests {
             database_path: root.join("state/statememory.db"),
             projects_root: root.join("Projects"),
             generated_root: root.join("Generated"),
+            project_metadata_path: root.join("projects.json"),
             provenance: ProvenanceConfig {
                 nvm_enabled: false,
                 uv_enabled: false,
