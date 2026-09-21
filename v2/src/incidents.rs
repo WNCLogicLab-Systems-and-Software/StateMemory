@@ -1,6 +1,7 @@
+use crate::storage::{open_database_read_only, StorageError};
 use crate::v2_protocol::validate_v2_subject_text;
 use chrono::{DateTime, FixedOffset};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fmt;
 use std::path::Path;
@@ -44,6 +45,7 @@ pub struct ProjectIncidentIndex {
 
 #[derive(Debug)]
 pub enum IncidentError {
+    Storage(StorageError),
     Sql(rusqlite::Error),
     Invalid(&'static str),
 }
@@ -51,6 +53,7 @@ pub enum IncidentError {
 impl fmt::Display for IncidentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
             Self::Sql(error) => write!(formatter, "{error}"),
             Self::Invalid(message) => formatter.write_str(message),
         }
@@ -58,6 +61,12 @@ impl fmt::Display for IncidentError {
 }
 
 impl std::error::Error for IncidentError {}
+
+impl From<StorageError> for IncidentError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
 
 impl From<rusqlite::Error> for IncidentError {
     fn from(value: rusqlite::Error) -> Self {
@@ -86,7 +95,7 @@ pub fn list_project_incidents(
         });
     }
 
-    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = open_database_read_only(database_path)?;
     if !has_table(&connection, "v2_checkpoints")? || !has_table(&connection, "v2_events")? {
         return Ok(ProjectIncidentIndex {
             project_id: project_id.to_owned(),
