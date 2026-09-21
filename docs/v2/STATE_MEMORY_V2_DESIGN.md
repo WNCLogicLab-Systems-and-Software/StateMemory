@@ -401,6 +401,8 @@ Pre-failure windows are optional derived views over existing evidence. They are 
 
 Recovery correlation is an explicitly historical view. Current diagnosis remains anchored to the latest known-good checkpoint. A caller may instead select an older checkpoint ID to replay a completed incident; the first later explicit known-good checkpoint after the first failure becomes the observed recovery boundary. Evidence between failure and recovery is temporal context only and does not identify a fix.
 
+Incident indexing is a derived read-only view over known-good checkpoints and bounded project outcome events. It does not create a parallel incident store. Each checkpoint interval can yield at most one incident, anchored by the first failure/degradation in that interval; the next known-good checkpoint marks observed recovery, while an unclosed latest interval remains open.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
