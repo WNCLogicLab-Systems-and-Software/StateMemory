@@ -961,6 +961,61 @@ mod tests {
     }
 
     #[test]
+    fn renders_base_dashboard_and_detail_without_metadata() {
+        let root = tempdir().unwrap();
+        let generated = root.path().join("Generated");
+        let projects = vec![project("demo", "main")];
+
+        let paths = render_project_base_views(
+            &generated,
+            "2026-09-20T20:20:00-04:00",
+            &projects,
+            &[event("demo")],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(paths.len(), 2);
+        let dashboard = fs::read_to_string(generated.join("Projects/Dashboard.md")).unwrap();
+        assert!(dashboard.contains("| Project | Type | Git | Branch | Commit | Worktree |"));
+        assert!(dashboard.contains("[[Generated/Projects/Details/demo\\|demo]]"));
+        assert!(dashboard.contains("| rust | yes | main | 1234567890 | clean |"));
+        assert!(!dashboard.contains("Categories and statuses"));
+
+        let detail = fs::read_to_string(generated.join("Projects/Details/demo.md")).unwrap();
+        assert!(detail.contains("> [!summary] Current state"));
+        assert!(detail.contains("> **rust** · `main` @ `1234567890` · **clean**"));
+        assert!(detail.contains("## Environment / Provenance"));
+        assert!(detail.contains("`20:15` **Project changed** — demo"));
+        assert!(!detail.contains("> Category:"));
+        assert!(!detail.contains("> Status:"));
+    }
+
+    #[test]
+    fn base_project_views_do_not_prune_stale_details() {
+        let root = tempdir().unwrap();
+        let generated = root.path().join("Generated");
+        let stale = generated.join("Projects/Details/stale.md");
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, "preserve until authoritative cleanup").unwrap();
+
+        render_project_base_views(
+            &generated,
+            "2026-09-20T20:20:00-04:00",
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let dashboard = fs::read_to_string(generated.join("Projects/Dashboard.md")).unwrap();
+        assert!(dashboard.contains("| — | — | — | — | — | — |"));
+        assert!(stale.exists());
+    }
+
+    #[test]
     fn renders_metadata_dashboard_category_and_detail_views() {
         let root = tempdir().unwrap();
         let generated = root.path().join("Generated");
