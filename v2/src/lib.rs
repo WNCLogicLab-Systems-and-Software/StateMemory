@@ -15,6 +15,7 @@ pub mod core_scan;
 pub mod correlation;
 pub mod coverage;
 pub mod developer_scan;
+pub mod generated_cleanup;
 pub mod history;
 pub mod importer;
 pub mod incidents;
