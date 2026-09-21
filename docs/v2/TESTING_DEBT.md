@@ -661,3 +661,8 @@ It is promoted only when:
 - V1↔V2 shadow differences are understood;
 - V2 has been run in parallel without damaging V1 state;
 - the service switch is explicit and reversible.
+
+
+## Post-migration environment fidelity
+
+- [ ] Session toolchain environment observation — live user-systemd services inherit the user manager environment, which may intentionally differ from an interactive shell. Add an observation-only, deterministic way to represent user/session toolchain context (including mise and shell PATH provenance) without making StateMemory service execution depend on volatile shell startup state or hard-coded manager version directories.
