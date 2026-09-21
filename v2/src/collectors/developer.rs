@@ -48,16 +48,18 @@ pub fn collect_developer_descriptors(
         .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy);
     let mut status = match project_coverage.as_ref() {
         Some(record) if record.coverage_status == CoverageStatus::Healthy => None,
-        Some(record) => Some(
-            record
-                .reason_code
-                .clone()
-                .unwrap_or_else(|| match record.coverage_status {
-                    CoverageStatus::Degraded => "project-coverage-degraded".to_owned(),
-                    CoverageStatus::Unavailable => "project-coverage-unavailable".to_owned(),
-                    CoverageStatus::Healthy => unreachable!(),
-                }),
-        ),
+        Some(record) => {
+            Some(
+                record
+                    .reason_code
+                    .clone()
+                    .unwrap_or_else(|| match record.coverage_status {
+                        CoverageStatus::Degraded => "project-coverage-degraded".to_owned(),
+                        CoverageStatus::Unavailable => "project-coverage-unavailable".to_owned(),
+                        CoverageStatus::Healthy => unreachable!(),
+                    }),
+            )
+        }
         None => Some("project-coverage-missing".to_owned()),
     };
 
@@ -189,9 +191,7 @@ fn fingerprint(path: &Path) -> std::io::Result<String> {
 mod tests {
     use super::*;
     use crate::coverage::{CoverageRecord, DeliveryMode};
-    use crate::storage::{
-        initialize_database, put_collector_coverage, put_observed_state,
-    };
+    use crate::storage::{initialize_database, put_collector_coverage, put_observed_state};
     use tempfile::tempdir;
 
     fn seed_project(database: &Path, project_path: &Path) {
