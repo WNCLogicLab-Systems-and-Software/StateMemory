@@ -1,6 +1,6 @@
 # StateMemory V2 — Rust Architecture and Migration Design
 
-Status: **V1 parity at f36fbcf; Core at bb4ba8c; Developer at 95e52d9; historical at acba868; grouped at 4e387e6; failure at 43d634b; pre-failure at a9cc1f8; recovery at 2e02448; incidents at 74061c3; read-only queries at 15309cd; invalid-checkpoint non-mutation at 133246b; Developer authoritative-empty hardening active**
+Status: **V1 parity at f36fbcf; Core at bb4ba8c; Developer at 95e52d9; historical at acba868; grouped at 4e387e6; failure at 43d634b; pre-failure at a9cc1f8; recovery at 2e02448; incidents at 74061c3; read-only queries at 15309cd; invalid-checkpoint non-mutation at 133246b; Developer authoritative-empty hardening at 5d0ada0; upstream-first source mapping active**
 Branch: `v2/rust-foundation`
 V1 behavioral authority: Python implementation on `development`
 
@@ -104,6 +104,24 @@ v2/src/
   correlation/
   views/
 ```
+
+## 4.1 Upstream-first observation rule
+
+Before adding any StateMemory collector, identify whether the operating system, desktop environment, application, package manager, runtime manager, game launcher, model runtime, or standardized local API already exposes the fact.
+
+Priority order:
+
+1. stable local API or D-Bus interface;
+2. documented local application database/configuration format;
+3. desktop/package/runtime metadata designed for machine inspection;
+4. bounded filesystem observation only when upstream state does not preserve the historical relationship StateMemory needs;
+5. custom probing as a last resort.
+
+StateMemory should normalize, correlate, retain bounded history, represent coverage, and expose human/model-friendly relationships. It should not duplicate an upstream search index, package database, game library, runtime inventory, or model server merely to own the data.
+
+An upstream source remains authoritative for its current state. StateMemory becomes authoritative only for its own observations: when a fact was observed, which upstream source reported it, how coverage was qualified, and how safe normalized relationships changed over time.
+
+See `docs/v2/UPSTREAM_SOURCE_MAP.md` for the evolving domain source map.
 
 ### 4.1 Core model
 
@@ -379,7 +397,7 @@ Initial implementation rules:
 Add Steam/Proton/Wine/GPU/controller/game state and known-good gaming checkpoints.
 
 ### Phase 6 — Historical diagnostics
-**Status: invalid-checkpoint non-mutation locally verified at `133246b` with `PASS=38 FAIL=0 SKIP=0`; Developer authoritative-empty hardening active.**
+**Status: Developer authoritative-empty hardening locally verified at canonical checkpoint `5d0ada0` with `PASS=39 FAIL=0 SKIP=0`; deeper Developer diagnostics are paused while Desktop/Artifact/Gaming/AI surfaces are rebalanced upstream-first.**
 
 Add deterministic timeline correlation and the `what changed since this last worked?` query surface.
 
