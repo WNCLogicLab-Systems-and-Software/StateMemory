@@ -93,7 +93,7 @@ This accumulated batch is **locally verified at `359d80b` with `PASS=49 FAIL=0 S
 
 ## Shadow promotion evidence
 
-Stable Python V1 parity is now closed. The active Python service remains authoritative until repeated real-machine comparison evidence is collected and accepted.
+Stable Python V1 parity and the shadow/readiness/preflight/promotion-bundle tooling are locally verified together at `1a1a4ab` with `PASS=56 FAIL=0 SKIP=0`. The active Python service remains authoritative until repeated real-machine comparison evidence is collected and accepted.
 
 Tools under `v2/tools/` now support that gate without switching services:
 
