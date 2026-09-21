@@ -282,6 +282,7 @@ root = Path(sys.argv[2])
 projects = root / "Projects"
 generated = root / "Generated"
 database = root / "state" / "statememory.db"
+metadata = root / "missing-projects.json"
 stale = generated / "Systems" / "Runtimes" / "stale-runtime.md"
 
 projects.mkdir(parents=True)
@@ -302,6 +303,8 @@ result = json.loads(
             str(projects),
             "--generated-root",
             str(generated),
+            "--project-metadata",
+            str(metadata),
             "--observed-at",
             "2026-09-20T20:25:00Z",
         ],
@@ -313,6 +316,7 @@ workstation = generated / "Systems" / "Kubuntu Workstation.md"
 runtime_dir = generated / "Systems" / "Runtimes"
 details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
 
+assert not metadata.exists(), metadata
 assert workstation.exists(), workstation
 assert result["generated_files"] == result["runtimes"] + 1, result
 assert len(details) == result["runtimes"], (len(details), result["runtimes"])
