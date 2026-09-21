@@ -971,7 +971,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.runtimes, 1);
-        assert_eq!(result.generated_files, 3);
+        assert_eq!(result.generated_files, 7);
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let detail = config.generated_root.join("Systems/Runtimes/demo.md");
         assert!(workstation.exists());
