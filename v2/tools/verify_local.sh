@@ -1692,6 +1692,110 @@ EOF
     --projects-root "$ROOT" \
     --workspace "$TMP/shadow" || true
 
+  run_step "Promotion preflight is read-only" \
+    python3 - "$BIN" "$V2/tools/promotion_preflight.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+binary = Path(sys.argv[1])
+tool = Path(sys.argv[2])
+campaign = Path(sys.argv[3])
+root = Path(sys.argv[4])
+unit_dir = root / "systemd" / "user"
+state = root / "state"
+database = state / "statememory.db"
+snapshot = state / "export" / "current-v1.json"
+fake_systemctl = root / "bin" / "systemctl"
+systemctl_log = root / "systemctl.log"
+evidence = root / "preflight.json"
+
+unit_dir.mkdir(parents=True)
+snapshot.parent.mkdir(parents=True)
+fake_systemctl.parent.mkdir(parents=True)
+
+source_database = Path("$TMP/scan/state/statememory.db")
+source_snapshot = Path("$TMP/scan/state/export/current-v1.json")
+shutil.copy2(source_database, database)
+shutil.copy2(source_snapshot, snapshot)
+
+(unit_dir / "logiclab-statememory-observer.service").write_text(
+    "[Service]\nExecStart=/usr/bin/python3 -m statememory.cli observe\n",
+    encoding="utf-8",
+)
+(unit_dir / "logiclab-statememory-scan.service").write_text(
+    "[Service]\nExecStart=/usr/bin/python3 -m statememory.cli scan\n",
+    encoding="utf-8",
+)
+(unit_dir / "logiclab-statememory-scan.timer").write_text(
+    "[Timer]\nUnit=logiclab-statememory-scan.service\n",
+    encoding="utf-8",
+)
+
+fake_systemctl.write_text(
+    "#!/bin/sh\n"
+    f"printf '%s\\n' \"$*\" >> {systemctl_log}\n"
+    "case \"$2\" in\n"
+    "  is-active) echo active; exit 0 ;;\n"
+    "  is-enabled) echo enabled; exit 0 ;;\n"
+    "  *) echo prohibited >&2; exit 99 ;;\n"
+    "esac\n",
+    encoding="utf-8",
+)
+fake_systemctl.chmod(0o755)
+
+process = subprocess.run(
+    [
+        sys.executable,
+        str(tool),
+        "--v2-binary",
+        str(binary),
+        "--campaign-workspace",
+        str(campaign),
+        "--min-runs",
+        "2",
+        "--min-span-seconds",
+        "0",
+        "--database",
+        str(database),
+        "--unit-dir",
+        str(unit_dir),
+        "--systemctl",
+        str(fake_systemctl),
+        "--evidence-out",
+        str(evidence),
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 0, (process.stdout, process.stderr)
+payload = json.loads(process.stdout)
+assert payload["preflight_passed"] is True, payload
+assert payload["mutation_performed"] is False, payload
+assert payload["checks"]["shadow_ready"] is True, payload
+assert payload["checks"]["rollback_unit_hashes_available"] is True, payload
+assert payload["checks"]["rust_unit_preview_safe"] is True, payload
+assert payload["current_units"]["logiclab-statememory-observer.service"]["implementation"] == "python-v1"
+assert evidence.is_file(), evidence
+
+commands = systemctl_log.read_text(encoding="utf-8").splitlines()
+assert commands, commands
+for command in commands:
+    assert " is-active " in f" {command} " or " is-enabled " in f" {command} ", command
+    for forbidden in (
+        " enable ", " disable ", " start ", " stop ", " restart ",
+        " daemon-reload ", " mask ", " unmask ",
+    ):
+        assert forbidden not in f" {command} ", command
+
+print("preflight passed read-only with", len(commands), "systemctl queries")
+PY
+
   run_step "Core scan dry-run isolation" \
     "$BIN" core-scan \
     --database "$TMP/core-dry/state/statememory.db" \
@@ -1968,6 +2072,7 @@ else
   skip_step "Shadow campaign evidence accumulation" "debug binary was not built"
   skip_step "Shadow readiness explicit criteria" "debug binary was not built"
   skip_step "Shadow readiness rejects unmet criteria" "debug binary was not built"
+  skip_step "Promotion preflight is read-only" "debug binary was not built"
   skip_step "Core scan dry-run isolation" "debug binary was not built"
   skip_step "Core scan dry-run leaves database absent" "debug binary was not built"
   skip_step "Core scan isolated V2 persistence" "debug binary was not built"
