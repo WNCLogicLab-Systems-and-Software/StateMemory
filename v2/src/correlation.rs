@@ -6,7 +6,7 @@ use crate::coverage::CoverageStatus;
 use crate::storage::{list_collector_coverage, open_database_read_only, StorageError};
 use crate::v2_storage::list_v2_coverage;
 use chrono::{DateTime, Duration, FixedOffset};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -1380,6 +1380,7 @@ fn short_hash(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use crate::checkpoints::{
         record_project_checkpoint, CheckpointSuccessSource, ProjectCheckpointRequest,
     };
