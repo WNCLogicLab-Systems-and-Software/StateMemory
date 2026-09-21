@@ -429,6 +429,78 @@ assert healthy_coverage == ("healthy", None)
 print("degraded project coverage preserved", initial, "Developer states; healthy empty removed them")
 PY
 
+  run_step "Computer Map v0.1 read-only projection" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" "$TMP/computer-map/state/statememory.db" <<'PY'
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+source_database = Path(sys.argv[2])
+database = Path(sys.argv[3])
+database.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(source_database, database)
+
+subprocess.check_call(
+    [
+        str(binary),
+        "core-scan",
+        "--database",
+        str(database),
+        "--observed-at",
+        "2026-09-20T20:21:50Z",
+    ],
+    stdout=subprocess.DEVNULL,
+)
+
+connection = sqlite3.connect(database)
+before_v1 = connection.execute("select coalesce(max(id),0) from events").fetchone()[0]
+before_v2 = connection.execute("select coalesce(max(id),0) from v2_events").fetchone()[0]
+connection.close()
+
+payload = json.loads(
+    subprocess.check_output(
+        [str(binary), "computer-map", "--database", str(database)],
+        text=True,
+    )
+)
+
+assert payload["protocol"] == "logiclab-statememory-computer-map"
+assert payload["schema_version"] == 1
+assert payload["authority"] == "observation-only"
+assert "database" not in payload
+
+domains = payload["domains"]
+assert set(domains) == {"core", "desktop", "artifacts", "development", "gaming", "ai"}
+
+assert domains["core"]["implemented"] is True
+assert domains["core"]["coverage_status"] in {"healthy", "degraded"}
+assert "core-os" in domains["core"]["collections"]
+
+assert domains["development"]["implemented"] is True
+assert domains["development"]["coverage_status"] in {"healthy", "degraded"}
+assert "v1-project" in domains["development"]["collections"]
+assert "developer-descriptors" in domains["development"]["collections"]
+
+for name in ["desktop", "artifacts", "gaming", "ai"]:
+    assert domains[name]["implemented"] is False
+    assert domains[name]["coverage_status"] == "unavailable"
+    assert domains[name]["reason_code"] == "adapter-not-implemented"
+    assert domains[name]["collections"] == {}
+
+connection = sqlite3.connect(database)
+after_v1 = connection.execute("select coalesce(max(id),0) from events").fetchone()[0]
+after_v2 = connection.execute("select coalesce(max(id),0) from v2_events").fetchone()[0]
+connection.close()
+
+assert before_v1 == after_v1
+assert before_v2 == after_v2
+print("computer map projected Core + Development without mutation")
+PY
+
   run_step "Project checkpoint record latest idempotency" \
     python3 - "$BIN" "$TMP/scan/state/statememory.db" <<'PY'
 import json
@@ -1208,6 +1280,7 @@ def run(args, expect_success):
 
 run(["history", "--database", str(database), "--summary"], False)
 run(["v2-history", "--database", str(database), "--summary"], False)
+run(["computer-map", "--database", str(database)], False)
 run(
     [
         "project-checkpoint",
@@ -1286,6 +1359,7 @@ else
   skip_step "Invalid project checkpoint leaves V2 namespace absent" "debug binary was not built"
   skip_step "Developer scan preserves V1 and publishes V2 profile" "debug binary was not built"
   skip_step "Developer project coverage gates authoritative removals" "debug binary was not built"
+  skip_step "Computer Map v0.1 read-only projection" "debug binary was not built"
   skip_step "Project checkpoint record latest idempotency" "debug binary was not built"
   skip_step "Project checkpoint detects later descriptor change" "debug binary was not built"
   skip_step "Project diagnose merges V1 and V2 candidate timeline" "debug binary was not built"
