@@ -358,6 +358,7 @@ mod tests {
             database_path: root.join("state/statememory.db"),
             projects_root: root.join("Projects"),
             generated_root: root.join("Knowledge/LogicLab/Generated"),
+            project_metadata_path: root.join("projects.json"),
             provenance: ProvenanceConfig {
                 nvm_root: Some(root.join("nvm")),
                 uv_root: Some(root.join("uv")),
