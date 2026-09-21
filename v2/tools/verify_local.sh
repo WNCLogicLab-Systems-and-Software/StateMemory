@@ -668,6 +668,89 @@ assert "\"details\"" not in events_text
 print("bear pages", len(expected), "generated", second["generated_files"])
 PY
 
+  run_step "Generated view human-owned path safety" \
+    python3 - "$BIN" "$TMP/generated-path-safety" <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+vault = root / "Vault"
+generated = vault / "Generated"
+projects = root / "Projects"
+database = root / "state" / "statememory.db"
+metadata = root / "missing-projects.json"
+config = root / "config.json"
+
+projects.mkdir(parents=True)
+config.write_text(
+    json.dumps(
+        {
+            "provenance": {
+                "runtime_managers": {
+                    "nvm": {"enabled": False},
+                    "uv": {"enabled": False},
+                    "rustup": {"enabled": False},
+                },
+                "project_environments": {"enabled": False},
+                "project_descriptors": False,
+            }
+        }
+    ),
+    encoding="utf-8",
+)
+
+human_files = {
+    vault / "Home.md": b"human home\n",
+    vault / ".obsidian" / "graph.json": b'{"human":true}\n',
+    vault / "Ideas" / "idea.md": b"human idea\n",
+    vault / "Research" / "note.md": b"human research\n",
+}
+for path, content in human_files.items():
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+before = {
+    path: hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in human_files
+}
+
+subprocess.check_call(
+    [
+        str(binary),
+        "scan",
+        "--config",
+        str(config),
+        "--database",
+        str(database),
+        "--projects-root",
+        str(projects),
+        "--generated-root",
+        str(generated),
+        "--project-metadata",
+        str(metadata),
+        "--observed-at",
+        "2026-09-20T20:45:00-04:00",
+    ]
+)
+
+after = {
+    path: hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in human_files
+}
+assert before == after, (before, after)
+assert generated.is_dir(), generated
+print("human files unchanged", len(human_files))
+PY
+
+  run_step "Python V1 Rust V2 presentation parity" \
+    env PYTHONPATH="$ROOT/src" python3 "$ROOT/v2/tools/presentation_compare.py" \
+      --v2-binary "$BIN" \
+      --workspace "$TMP/presentation-parity"
+
   SNAP="$TMP/scan/state/export/current-v1.json"
   if [[ -f "$SNAP" ]]; then
     run_step "snapshot V1 protocol validation" \
@@ -1845,6 +1928,8 @@ else
   skip_step "Setup History generated view integration" "debug binary was not built"
   skip_step "System Provenance generated view integration" "debug binary was not built"
   skip_step "BEAR generated views integration" "debug binary was not built"
+  skip_step "Generated view human-owned path safety" "debug binary was not built"
+  skip_step "Python V1 Rust V2 presentation parity" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
   skip_step "Developer scan dry-run isolation" "debug binary was not built"
