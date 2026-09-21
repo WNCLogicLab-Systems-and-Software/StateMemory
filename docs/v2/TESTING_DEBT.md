@@ -534,8 +534,8 @@ Frozen Stage-0 Context ingest and semantic-view work is tracked separately and i
 
 ## Promotion bundle hardening after preflight review
 
-- [ ] Stable binary deployment path — the first prepared bundle correctly preserved rollback state but proposed systemd units pointed at the repository debug build. The bundle tooling now stages the exact verified Rust binary and proposes deployment to `~/.local/libexec/logiclab-statememory/statememoryd`; local verification is pending.
-- [ ] Scan-safe guarded switch — activation/rollback now stop the timer, oneshot scan service, and observer, and verify captured/staged hashes before replacing live artifacts; local verification is pending.
+- [x] Stable binary deployment path — the first prepared bundle correctly preserved rollback state but proposed systemd units pointed at the repository debug build. The hardened bundle stages the exact verified Rust binary and proposes deployment to `~/.local/libexec/logiclab-statememory/statememoryd`; locally verified at `0af273a` with `PASS=56 FAIL=0 SKIP=0`.
+- [x] Scan-safe guarded switch — activation/rollback stop the timer, oneshot scan service, and observer, and verify captured/staged hashes before replacing live artifacts; locally verified at `0af273a` with `PASS=56 FAIL=0 SKIP=0`.
 - [ ] The original `promotion-bundle-002` is superseded and must not be activated.
 
 ## Real-machine shadow findings
