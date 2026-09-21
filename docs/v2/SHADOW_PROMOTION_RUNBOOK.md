@@ -248,3 +248,20 @@ The read-only preflight for accepted campaign `campaign-002` passed all checks:
 - mutation performed: false
 
 Python V1 remained authoritative after this check.
+
+
+## Promotion bundle hardening verified at `0af273a`
+
+The hardened deployment boundary passed the complete local verifier with
+`PASS=56 FAIL=0 SKIP=0`.
+
+The promotion bundle now:
+
+- stages the exact verified Rust binary;
+- targets `~/.local/libexec/logiclab-statememory/statememoryd`;
+- avoids live dependence on the repository `target/debug` path;
+- stops the timer, scan service, and observer before replacement;
+- verifies live rollback-unit hashes and staged artifact hashes before switching;
+- preserves/restores or removes the prior deployment binary correctly on rollback.
+
+The earlier `promotion-bundle-002` is superseded. Use a newly generated hardened bundle such as `promotion-bundle-003`.
