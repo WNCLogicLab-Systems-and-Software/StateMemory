@@ -731,3 +731,7 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
 10. shadow comparison and explicit service promotion — pending
 
 Do not switch the active StateMemory user service to Rust merely because the new binary builds. Promotion requires behavioral parity evidence and explicit acceptance.
+
+### Generated runtime view parity
+
+The standalone Rust Workstation/runtime-detail renderer is locally verified at `4534ad4` with 201 Rust tests and `PASS=41 FAIL=0 SKIP=0`. Periodic scan integration is implemented after that checkpoint: runtime views are generated on each successful scan, their paths are included in the aggregate `generated_files` count, and stale runtime detail pruning remains deferred to the later System Provenance coverage gate just as in Python V1. The integration awaits a current-head local verifier run.
