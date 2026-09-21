@@ -621,6 +621,36 @@ That run verified the previous StateMemory V2 surface plus:
 
 Python V1 remains the active service. This checkpoint verifies coverage-aware Developer reconciliation only; it is not service-promotion evidence.
 
+## Computer Map v0.1
+
+The first upstream-first Computer Map slice is now implemented as a **read-only projection** over existing StateMemory facts:
+
+```bash
+statememoryd computer-map [--database PATH]
+```
+
+The projection has six stable top-level domains:
+
+- `core`;
+- `desktop`;
+- `artifacts`;
+- `development`;
+- `gaming`;
+- `ai`.
+
+In v0.1:
+
+- Core is populated from existing V2 `core-*` state and coverage;
+- Development is populated from V1 project/runtime/project-environment state plus V2 `developer-*` state;
+- Desktop, Artifacts, Gaming, and AI explicitly report `coverage_status: unavailable` with `reason_code: adapter-not-implemented`;
+- mixed healthy/unavailable domain sources report degraded rather than falsely unavailable;
+- the command does not initialize or mutate V1/V2 storage;
+- a missing database is not created;
+- the internal database path is intentionally omitted from output;
+- the map reuses existing state/history rather than creating a second inventory database.
+
+This slice is **implemented but not yet locally verified**. The pinned green code baseline remains `5d0ada0` with `PASS=39 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
