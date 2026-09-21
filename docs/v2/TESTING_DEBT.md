@@ -532,6 +532,24 @@ Rust V2 must close these stable Python `development` capabilities before broader
 
 Frozen Stage-0 Context ingest and semantic-view work is tracked separately and is not silently counted as stable V1 parity.
 
+## Shadow/promotion tooling verification debt
+
+These checks apply to tooling added after the locally verified parity checkpoint `359d80b`. None of these tools promote the service automatically.
+
+- [ ] single-run shadow comparison covers both `current-v1.json` and the generated Markdown tree
+- [ ] repeated shadow campaign records isolated run evidence, append-only ledger, and cumulative summary
+- [ ] shadow readiness evaluates only caller-supplied run/span criteria and requires zero mismatches/errors
+- [ ] readiness rejects unmet criteria without mutating StateMemory state
+- [ ] promotion preflight is read-only and never invokes mutating `systemctl` verbs
+- [ ] promotion preflight fingerprints current unit files for rollback and validates durable DB/snapshot availability
+- [ ] promotion bundle refuses insufficient shadow evidence
+- [ ] promotion bundle stages Rust units outside the live systemd directory
+- [ ] promotion bundle captures exact rollback unit files and a consistent SQLite backup
+- [ ] promotion bundle leaves live unit files unchanged
+- [ ] generated activation/rollback plans are never executed by StateMemory tooling
+- [ ] all earlier `PASS=49` parity/safety/history gates remain green
+
+
 ## Computer Map v0.1 experimental verification debt
 
 These checks apply to the experimental Computer Map work. The accumulated Computer Map batch passed the full local verifier at canonical checkpoint `3568478` (`PASS=40 FAIL=0 SKIP=0`). Computer Map is not a stable-V1 parity or promotion blocker.
