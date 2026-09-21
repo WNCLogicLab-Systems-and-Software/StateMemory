@@ -1,4 +1,4 @@
-use crate::storage::StorageError;
+use crate::storage::{open_database_read_only, StorageError};
 use rusqlite::{params, Connection};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ pub fn list_events(database_path: &Path, limit: usize) -> Result<Vec<HistoryEven
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT id, occurred_at, recorded_at, event_type, category, subject,
@@ -53,7 +53,7 @@ pub fn list_events_for_date(
     database_path: &Path,
     local_date: &str,
 ) -> Result<Vec<HistoryEvent>, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT id, occurred_at, recorded_at, event_type, category, subject,
@@ -92,7 +92,7 @@ pub fn list_events_by_types(
         "
     );
 
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(&sql)?;
     let mut values = event_types
         .iter()
@@ -107,7 +107,7 @@ pub fn list_events_by_types(
 }
 
 pub fn summarize_history(database_path: &Path) -> Result<HistorySummary, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT occurred_at, event_type, category, observation_type
