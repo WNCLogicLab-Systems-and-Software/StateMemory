@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, diagnostics, incident history, read-only queries, and invalid-checkpoint non-mutation locally verified; Developer authoritative-empty hardening now accumulates debt from `133246b`**
+Status: **V1 parity, Core, Developer foundation, diagnostics, incident history, read-only queries, invalid-checkpoint non-mutation, and Developer authoritative-empty hardening locally verified; upstream-first source mapping is now the next design boundary from `5d0ada0`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -127,6 +127,17 @@ SUMMARY PASS=38 FAIL=0 SKIP=0
 ```
 
 This verifies checkpoint mutation ordering while preserving all earlier guarantees. New Developer authoritative-empty hardening creates verification debt from this baseline.
+
+## Locally verified Developer authoritative-empty baseline
+
+Canonical formatted checkpoint `5d0ada0` corresponds to the September 21, 2026 local verification run at `2026-09-21T00:42:10Z`:
+
+```text
+SUMMARY PASS=39 FAIL=0 SKIP=0
+Artifacts: v2/verification/20260921T004210Z
+```
+
+The verifier logged pre-format commit `4b99016`, while `cargo fmt` had already produced the exact `developer.rs` formatting committed afterward as `5d0ada0`. No semantic source change was introduced by that formatting-only commit.
 
 ## Last runner-backed green baseline
 
@@ -488,20 +499,20 @@ These checks apply to work added after the locally verified read-only-query chec
 
 These checks apply to work added after the locally verified invalid-checkpoint checkpoint `133246b`.
 
-- [ ] Developer completeness requires V1 `projects` coverage to be healthy
-- [ ] missing V1 project coverage is non-authoritative
-- [ ] degraded V1 project coverage is non-authoritative
-- [ ] unavailable V1 project coverage is non-authoritative
-- [ ] degraded project coverage may still publish available Developer evidence
-- [ ] project-coverage limitation reason is preserved over later descriptor-specific errors
-- [ ] zero project rows with missing/degraded coverage do not remove previous Developer state
-- [ ] partial project rows with degraded coverage do not authorize removals of missing Developer subjects
-- [ ] healthy project coverage with zero rows is authoritative empty and may remove stale Developer state
-- [ ] Developer V2 coverage is degraded when V1 project coverage is non-authoritative
-- [ ] Developer V2 coverage is healthy for authoritative healthy-empty collection
-- [ ] integration fixture proves degraded zero-row preservation followed by healthy-empty removal
-- [ ] Rust format/check/test/build and Clippy remain green
-- [ ] all prior V1/Core/Developer/diagnostic/incident/read-only/checkpoint regression gates remain green
+- [x] Developer completeness requires V1 `projects` coverage to be healthy
+- [x] missing V1 project coverage is non-authoritative
+- [x] degraded V1 project coverage is non-authoritative
+- [x] unavailable V1 project coverage is non-authoritative
+- [x] degraded project coverage may still publish available Developer evidence
+- [x] project-coverage limitation reason is preserved over later descriptor-specific errors
+- [x] zero project rows with missing/degraded coverage do not remove previous Developer state
+- [x] partial project rows with degraded coverage do not authorize removals of missing Developer subjects
+- [x] healthy project coverage with zero rows is authoritative empty and may remove stale Developer state
+- [x] Developer V2 coverage is degraded when V1 project coverage is non-authoritative
+- [x] Developer V2 coverage is healthy for authoritative healthy-empty collection
+- [x] integration fixture proves degraded zero-row preservation followed by healthy-empty removal
+- [x] Rust format/check/test/build and Clippy remain green
+- [x] all prior V1/Core/Developer/diagnostic/incident/read-only/checkpoint regression gates remain green
 
 ## One-command local verification
 
