@@ -54,11 +54,20 @@ PR #3 is merged. `development` is the primary post-migration line and contains b
 
 New work should branch from the merged `development` line. Do not branch new features from Python V1 or the frozen Stage-0 donors.
 
-Near-term follow-up already identified:
+The cross-repository AI OS integration direction is now defined in `docs/v2/AI_OS_INTEGRATION_ARCHITECTURE.md`.
 
-1. session/toolchain environment observation (mise, interactive PATH provenance, user-local toolchain context);
-2. then bounded upstream-first Work, Development, Personal, Gaming, and Education profiles;
-3. continue treating Computer Map as an experimental read-only projection, not a second source of truth.
+Near-term implementation order:
+
+1. Issue #5 — accept current BEAR `application.launch` / `game.launch` provenance in Rust;
+2. Issue #6 — compose the already-implemented V1/Core V2/Developer V2 scans behind one bounded reconciliation path;
+3. Issue #4 — add manager-native session/toolchain observation beginning with mise;
+4. Issue #7 — add the read-only BJARKI Context history adapter;
+5. Issue #8 — port semantic Obsidian/Base presentation and extend derived AI OS projections;
+6. only then expand additional upstream-first Development, AI, Gaming, Desktop, Artifact, Security, and remote-device adapters.
+
+Work/Development/Personal/Gaming/Education remain useful profile/view concepts, but they must not become duplicate authorities or storage silos.
+
+Computer Map remains an experimental read-only projection, not a second source of truth.
 
 ## Verification rule
 
