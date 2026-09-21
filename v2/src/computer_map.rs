@@ -148,7 +148,6 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
         "protocol": "logiclab-statememory-computer-map",
         "schema_version": 1,
         "authority": "observation-only",
-        "database": database_path.to_string_lossy(),
         "domains": {
             "core": implemented_domain(core_status, core_coverage, core_collections),
             "desktop": unavailable_domain("adapter-not-implemented"),
