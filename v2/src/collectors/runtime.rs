@@ -378,7 +378,7 @@ pub fn collect_project_python_environments(
                 continue;
             }
 
-            let executable = python_executable(&environment);
+            let executable = project_python_executable(&environment);
             let has_config = environment.join("pyvenv.cfg").is_file();
             if executable.is_none() && !has_config {
                 continue;
@@ -558,7 +558,22 @@ fn python_executable(install_root: &Path) -> Option<PathBuf> {
         }
     }
 
-    let mut candidates = fs::read_dir(&bin_dir)
+    versioned_python_executable(&bin_dir)
+}
+
+fn project_python_executable(environment: &Path) -> Option<PathBuf> {
+    let bin_dir = environment.join("bin");
+    for candidate in [bin_dir.join("python"), bin_dir.join("python3")] {
+        if executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    versioned_python_executable(&bin_dir)
+}
+
+fn versioned_python_executable(bin_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = fs::read_dir(bin_dir)
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -728,6 +743,30 @@ mod tests {
         assert_eq!(result.states.len(), 1);
         assert_eq!(result.states[0]["manager"], "venv");
         assert_eq!(result.states[0]["project"], "demo");
+    }
+
+    #[test]
+    fn project_environment_prefers_python_alias_like_v1() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("Projects/demo");
+        write_executable(&project.join(".venv/bin/python"), "Python 3.14.0", 0);
+        write_executable(&project.join(".venv/bin/python3"), "Python 3.14.0", 0);
+        let projects = vec![json!({
+            "name": "demo",
+            "path": project.to_string_lossy(),
+            "types": ["python"]
+        })];
+
+        let result = collect_project_python_environments(
+            &projects,
+            &[".venv".to_owned(), "venv".to_owned()],
+        );
+
+        assert_eq!(result.states.len(), 1);
+        assert_eq!(
+            result.states[0]["executable_path"],
+            project.join(".venv/bin/python").to_string_lossy().as_ref()
+        );
     }
 
     #[test]
