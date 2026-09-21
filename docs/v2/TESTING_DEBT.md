@@ -484,6 +484,25 @@ These checks apply to work added after the locally verified read-only-query chec
 - [x] Rust format/check/test/build and Clippy remain green
 - [x] all prior V1/Core/Developer/diagnostic/incident/read-only regression gates remain green
 
+## Developer authoritative-empty verification debt
+
+These checks apply to work added after the locally verified invalid-checkpoint checkpoint `133246b`.
+
+- [ ] Developer completeness requires V1 `projects` coverage to be healthy
+- [ ] missing V1 project coverage is non-authoritative
+- [ ] degraded V1 project coverage is non-authoritative
+- [ ] unavailable V1 project coverage is non-authoritative
+- [ ] degraded project coverage may still publish available Developer evidence
+- [ ] project-coverage limitation reason is preserved over later descriptor-specific errors
+- [ ] zero project rows with missing/degraded coverage do not remove previous Developer state
+- [ ] partial project rows with degraded coverage do not authorize removals of missing Developer subjects
+- [ ] healthy project coverage with zero rows is authoritative empty and may remove stale Developer state
+- [ ] Developer V2 coverage is degraded when V1 project coverage is non-authoritative
+- [ ] Developer V2 coverage is healthy for authoritative healthy-empty collection
+- [ ] integration fixture proves degraded zero-row preservation followed by healthy-empty removal
+- [ ] Rust format/check/test/build and Clippy remain green
+- [ ] all prior V1/Core/Developer/diagnostic/incident/read-only/checkpoint regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
