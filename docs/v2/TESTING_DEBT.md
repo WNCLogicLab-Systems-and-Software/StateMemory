@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **canonical local green baseline `4534ad4` (`PASS=41 FAIL=0 SKIP=0`); periodic runtime-view scan integration now accumulates verification debt from that baseline**
+Status: **canonical local green baseline `2406cff` (`203` Rust tests; `PASS=42 FAIL=0 SKIP=0`); V1 base project-view fallback work now accumulates verification debt from that baseline**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -519,8 +519,8 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 Rust V2 must close these stable Python `development` capabilities before broader personal-computer profile expansion is treated as promotion scope:
 
 - [x] human-owned project metadata category/status loading parity — locally verified at `3568478`; generated-view integration remains part of the project-view item below
-- [ ] generated project dashboard/detail/category view parity — metadata-aware renderer + periodic scan integration locally verified at `eae0ab6` (`PASS=41 FAIL=0 SKIP=0`); V1's no-`projects.json` base dashboard/detail fallback remains to port
-- [ ] generated runtime detail view parity — workstation/runtime-detail renderer locally verified at `4534ad4` (`201` Rust tests; `PASS=41 FAIL=0 SKIP=0`); periodic scan integration, generated-file aggregation, and deferred stale-detail cleanup are implemented after that checkpoint and awaiting local verification
+- [ ] generated project dashboard/detail/category view parity — metadata-aware path locally verified at `eae0ab6`; V1 no-`projects.json` base dashboard/detail fallback and degraded-scan layering are implemented after `2406cff` and awaiting local verification
+- [x] generated runtime detail view parity — renderer + periodic scan integration locally verified at `2406cff` (`203` Rust tests; `PASS=42 FAIL=0 SKIP=0`); stale runtime-detail cleanup remains intentionally deferred to System Provenance coverage parity
 - [ ] generated Daily/Today and dated daily view parity
 - [ ] generated Setup History parity
 - [ ] generated System Provenance view parity
