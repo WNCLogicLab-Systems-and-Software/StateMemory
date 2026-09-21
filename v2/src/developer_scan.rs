@@ -164,7 +164,10 @@ fn persist_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{initialize_database, put_observed_state};
+    use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
+    use crate::storage::{
+        delete_observed_state, initialize_database, put_collector_coverage, put_observed_state,
+    };
     use crate::v2_storage::get_v2_state;
     use serde_json::json;
     use std::fs;
@@ -182,6 +185,18 @@ mod tests {
                 "path": project_path.to_string_lossy(),
                 "types": ["rust"]
             }),
+        )
+        .unwrap();
+        put_collector_coverage(
+            database,
+            &CoverageRecord::new(
+                "projects",
+                DeliveryMode::Periodic,
+                CoverageStatus::Healthy,
+                Some("2026-09-20T20:00:00Z".to_owned()),
+                None,
+            )
+            .unwrap(),
         )
         .unwrap();
     }
@@ -226,6 +241,78 @@ mod tests {
 
         assert!(second.v2_revision > first.v2_revision);
         assert_eq!(second.changes, 1);
+    }
+
+    #[test]
+    fn degraded_project_coverage_with_zero_rows_preserves_previous_developer_state() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+
+        let database = root.path().join("state/statememory.db");
+        seed_project(&database, &project);
+        run_developer_scan(&database, "2026-09-20T20:10:00Z").unwrap();
+
+        delete_observed_state(&database, "project", "demo").unwrap();
+        put_collector_coverage(
+            &database,
+            &CoverageRecord::new(
+                "projects",
+                DeliveryMode::Periodic,
+                CoverageStatus::Degraded,
+                Some("2026-09-20T20:00:00Z".to_owned()),
+                Some("projects-root-partial".to_owned()),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let second = run_developer_scan(&database, "2026-09-20T20:11:00Z").unwrap();
+
+        assert_eq!(second.evidence, 0);
+        assert_eq!(second.removals, 0);
+        assert!(
+            get_v2_state(&database, "developer-descriptors", "developer-project:demo")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn healthy_zero_project_coverage_can_remove_previous_developer_state() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+
+        let database = root.path().join("state/statememory.db");
+        seed_project(&database, &project);
+        run_developer_scan(&database, "2026-09-20T20:10:00Z").unwrap();
+
+        delete_observed_state(&database, "project", "demo").unwrap();
+        put_collector_coverage(
+            &database,
+            &CoverageRecord::new(
+                "projects",
+                DeliveryMode::Periodic,
+                CoverageStatus::Healthy,
+                Some("2026-09-20T20:10:30Z".to_owned()),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let second = run_developer_scan(&database, "2026-09-20T20:11:00Z").unwrap();
+
+        assert_eq!(second.evidence, 0);
+        assert_eq!(second.removals, 1);
+        assert!(
+            get_v2_state(&database, "developer-descriptors", "developer-project:demo")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
