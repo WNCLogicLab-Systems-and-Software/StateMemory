@@ -78,6 +78,23 @@ python3 v2/tools/shadow_campaign.py \
 
 These are examples, not StateMemory policy.
 
+If a long campaign is interrupted after at least one completed run, continue the
+same append-only ledger with `--resume` and a new count of additional runs:
+
+```bash
+python3 v2/tools/shadow_campaign.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/campaign-001 \
+  --runs 6 \
+  --interval-seconds 600 \
+  --resume
+```
+
+Without `--resume`, a workspace that already contains campaign evidence is
+rejected rather than overwritten or appended ambiguously.
+
 The campaign does not stop or modify the active Python service.
 
 ## 4. Evaluate explicit acceptance criteria
