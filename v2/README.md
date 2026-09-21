@@ -490,6 +490,33 @@ That run verified the previous diagnostic surfaces plus:
 
 Python V1 remains the active service. This checkpoint verifies project incident indexing only; it is not service-promotion evidence.
 
+## Read-only query hardening
+
+Read-only query hardening continues from the verified project-incident-index checkpoint `74061c3`.
+
+StateMemory now centralizes query-only SQLite access through a shared opener that:
+
+- opens an existing database with `SQLITE_OPEN_READ_ONLY`;
+- enables SQLite `PRAGMA query_only=ON` as defense in depth;
+- cannot create a missing database;
+- rejects mutation attempts through the returned connection.
+
+The shared boundary is used by:
+
+- V1 event/state/coverage/revision read helpers;
+- V2 state/coverage/revision read helpers;
+- V1 `history` queries;
+- V2 `v2-history` queries;
+- project checkpoint lookup and historical recovery lookup;
+- project diagnostic correlation;
+- derived project incident history.
+
+Mutation paths remain separate and retain ordinary writable SQLite handles only where persistence is intended.
+
+The local verifier now exercises query-only CLI commands against a missing database path and requires the path to remain absent after every read attempt. Some queries may return an ordinary missing-database error; the safety requirement is that reading never manufactures StateMemory state.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `74061c3` with `PASS=36 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
