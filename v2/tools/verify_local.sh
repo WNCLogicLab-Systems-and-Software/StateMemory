@@ -182,6 +182,94 @@ if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
     --generated-root "$TMP/scan/Generated" \
     --observed-at "2026-09-20T18:00:00Z" || true
 
+  run_step "Project views periodic scan integration" \
+    python3 - "$BIN" "$TMP/project-views" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+project = projects / "demo"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+metadata = root / "projects.json"
+
+project.mkdir(parents=True)
+(project / "Cargo.toml").write_text(
+    "[package]\nname='demo'\nversion='0.1.0'\n",
+    encoding="utf-8",
+)
+metadata.write_text(
+    json.dumps(
+        {
+            "schema_version": 1,
+            "projects": {
+                "demo": {
+                    "category": "Development / Tools",
+                    "status": "active",
+                }
+            },
+        }
+    ),
+    encoding="utf-8",
+)
+
+def scan(observed_at):
+    return json.loads(
+        subprocess.check_output(
+            [
+                str(binary),
+                "scan",
+                "--database",
+                str(database),
+                "--projects-root",
+                str(projects),
+                "--generated-root",
+                str(generated),
+                "--project-metadata",
+                str(metadata),
+                "--observed-at",
+                observed_at,
+            ],
+            text=True,
+        )
+    )
+
+first = scan("2026-09-20T20:20:00Z")
+assert first["generated_files"] == 3, first
+dashboard = generated / "Projects" / "Dashboard.md"
+category = generated / "Projects" / "Categories" / "Development - Tools.md"
+detail = generated / "Projects" / "Details" / "demo.md"
+for path in (dashboard, category, detail):
+    assert path.exists(), path
+
+dashboard_text = dashboard.read_text(encoding="utf-8")
+detail_text = detail.read_text(encoding="utf-8")
+assert "Development / Tools" in dashboard_text
+assert "active" in dashboard_text
+assert "> Category: **Development / Tools**" in detail_text
+assert "> Status: **active**" in detail_text
+
+projects.rename(root / "Projects.offline")
+degraded = scan("2026-09-20T20:30:00Z")
+assert degraded["generated_files"] == 0, degraded
+assert degraded["coverage"]["projects"]["complete"] is False
+assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
+assert detail.read_text(encoding="utf-8") == detail_text
+assert dashboard.exists()
+assert category.exists()
+
+print(
+    "generated",
+    first["generated_files"],
+    "degraded preservation",
+    degraded["coverage"]["projects"]["status"],
+)
+PY
+
   SNAP="$TMP/scan/state/export/current-v1.json"
   if [[ -f "$SNAP" ]]; then
     run_step "snapshot V1 protocol validation" \
@@ -1352,6 +1440,7 @@ else
   skip_step "scan dry-run smoke" "debug binary was not built"
   skip_step "scan dry-run leaves database absent" "debug binary was not built"
   skip_step "one-shot scan smoke" "debug binary was not built"
+  skip_step "Project views periodic scan integration" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
   skip_step "Developer scan dry-run isolation" "debug binary was not built"
