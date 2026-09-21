@@ -8,6 +8,7 @@ pub mod apt_logs;
 pub mod bear_ingest;
 pub mod checkpoints;
 pub mod cli;
+pub mod computer_map;
 pub mod collectors;
 pub mod config;
 pub mod core_scan;
