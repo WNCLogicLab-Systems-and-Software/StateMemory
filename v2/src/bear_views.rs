@@ -656,6 +656,81 @@ mod tests {
     }
 
     #[test]
+    fn user_action_provenance_flows_through_existing_bear_views() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        let generated = root.path().join("Generated");
+        initialize_database(&database).unwrap();
+
+        for (source_event_id, occurred_at, event_type, subject, details) in [
+            (
+                "bear-fixture-application-launch-1",
+                "2026-08-21T04:00:00Z",
+                "application.launch",
+                "steam",
+                json!({
+                    "application":"steam",
+                    "outcome":"succeeded",
+                    "authority":"explicit-user-request"
+                }),
+            ),
+            (
+                "bear-fixture-game-launch-1",
+                "2026-08-21T04:00:01Z",
+                "game.launch",
+                "The Elder Scrolls V: Skyrim Special Edition",
+                json!({
+                    "game":"The Elder Scrolls V: Skyrim Special Edition",
+                    "source":"steam",
+                    "app_id":489830,
+                    "outcome":"succeeded",
+                    "authority":"explicit-user-request"
+                }),
+            ),
+        ] {
+            record_external_event(
+                &database,
+                NewExternalEvent {
+                    occurred_at,
+                    recorded_at: occurred_at,
+                    event_type,
+                    category: "user-action",
+                    subject,
+                    source: "bear",
+                    observation_type: "reported",
+                    confidence: "direct",
+                    source_event_id,
+                    before_state: None,
+                    after_state: None,
+                    details: Some(&details),
+                },
+            )
+            .unwrap();
+        }
+
+        let paths = render_bear_views(&generated, &database, "2026-08-21T04:03:00Z").unwrap();
+        assert_eq!(paths.len(), 8);
+
+        let events = fs::read_to_string(generated.join("Provenance/BEAR Events.md")).unwrap();
+        let timeline = fs::read_to_string(generated.join("Provenance/Timeline.md")).unwrap();
+
+        for expected in [
+            "application.launch",
+            "bear-fixture-application-launch-1",
+            "game.launch",
+            "bear-fixture-game-launch-1",
+            "The Elder Scrolls V: Skyrim Special Edition",
+        ] {
+            assert!(
+                events.contains(expected),
+                "missing BEAR event view value: {expected}"
+            );
+        }
+        assert!(timeline.contains("application.launch"));
+        assert!(timeline.contains("game.launch"));
+    }
+
+    #[test]
     fn generated_writer_rejects_symlink_escape() {
         use std::os::unix::fs::symlink;
 
