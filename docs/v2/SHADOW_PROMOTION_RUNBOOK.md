@@ -218,3 +218,17 @@ Rust V2   = isolated comparison candidate
 
 After promotion, V1 remains recoverable through the captured rollback units and
 durable-state backup until V2 operation is accepted.
+
+
+## Accepted real-machine shadow evidence — September 21, 2026
+
+Campaign `campaign-002` completed with:
+
+- 13 completed runs
+- 13 equal runs
+- 0 mismatches
+- 0 errors
+- 7,552 seconds of observed span
+- `interrupted=false`
+
+This campaign is the accepted pre-promotion real-machine shadow evidence for the current Rust V2 candidate. Python V1 remains authoritative until explicit promotion.
