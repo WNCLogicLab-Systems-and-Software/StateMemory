@@ -621,6 +621,20 @@ That run verified the previous StateMemory V2 surface plus:
 
 Python V1 remains the active service. This checkpoint verifies coverage-aware Developer reconciliation only; it is not service-promotion evidence.
 
+### Stable V1 parity work has started
+
+Rust now includes a direct port of Python V1's human-owned `projects.json` category/status semantics in `v2/src/project_metadata.rs`.
+
+This preserves:
+
+- schema version 1 validation;
+- statuses `active`, `paused`, `maintenance`, `cold`, and `archived`;
+- missing metadata file = empty configuration;
+- missing project = `Uncategorized` / `unclassified`;
+- category whitespace normalization without guessed classifications.
+
+This code is implemented but awaits the full local verifier and integration into the rebuildable generated-view surface.
+
 ## Computer Map v0.1
 
 The first Computer Map slice is implemented as an **experimental read-only projection** over existing StateMemory facts. It is not a durable source of truth, promotion gate, or permanent domain ontology:
