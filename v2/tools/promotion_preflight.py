@@ -53,6 +53,11 @@ def main() -> int:
         type=Path,
         default=Path("~/.config/systemd/user"),
     )
+    parser.add_argument(
+        "--deployment-binary",
+        type=Path,
+        default=Path("~/.local/libexec/logiclab-statememory/statememoryd"),
+    )
     parser.add_argument("--systemctl")
     parser.add_argument("--evidence-out", type=Path)
     args = parser.parse_args()
@@ -69,6 +74,7 @@ def main() -> int:
     database = args.database.expanduser().resolve()
     snapshot = database.parent / "export" / "current-v1.json"
     unit_dir = args.unit_dir.expanduser().resolve()
+    deployment_binary = args.deployment_binary.expanduser().resolve()
 
     systemctl = args.systemctl or shutil.which("systemctl")
 
@@ -99,7 +105,7 @@ def main() -> int:
         for name in UNIT_NAMES
     }
 
-    systemd_preview = preview_rust_units(binary, unit_dir)
+    systemd_preview = preview_rust_units(binary, deployment_binary, unit_dir)
 
     checks = {
         "shadow_ready": bool(readiness and readiness.get("ready") is True),
@@ -112,6 +118,7 @@ def main() -> int:
         ),
         "live_unit_dir_writable": unit_dir.is_dir()
         and os.access(unit_dir, os.W_OK | os.X_OK),
+        "deployment_path_writable": parent_path_writable(deployment_binary),
         "systemctl_available": bool(systemctl),
         "systemctl_state_readable": all(
             state.get("available") is True
@@ -145,6 +152,7 @@ def main() -> int:
         },
         "current_units": units,
         "current_service_state": service_state,
+        "deployment_binary": str(deployment_binary),
         "rust_unit_preview": systemd_preview,
         "mutation_performed": False,
     }
@@ -259,7 +267,18 @@ def read_systemctl(systemctl: str, verb: str, unit: str) -> dict[str, Any]:
     }
 
 
-def preview_rust_units(binary: Path, unit_dir: Path) -> dict[str, Any] | None:
+def parent_path_writable(path: Path) -> bool:
+    candidate = path.parent
+    while not candidate.exists() and candidate != candidate.parent:
+        candidate = candidate.parent
+    return candidate.is_dir() and os.access(candidate, os.W_OK | os.X_OK)
+
+
+def preview_rust_units(
+    binary: Path,
+    deployment_binary: Path,
+    unit_dir: Path,
+) -> dict[str, Any] | None:
     if not binary.is_file() or not os.access(binary, os.X_OK):
         return None
 
@@ -268,7 +287,7 @@ def preview_rust_units(binary: Path, unit_dir: Path) -> dict[str, Any] | None:
             str(binary),
             "systemd-install",
             "--executable",
-            str(binary),
+            str(deployment_binary),
             "--unit-dir",
             str(unit_dir),
             "--interval-minutes",
@@ -298,6 +317,7 @@ def preview_rust_units(binary: Path, unit_dir: Path) -> dict[str, Any] | None:
         "ok": True,
         "files": payload.get("files", []),
         "interval_minutes": payload.get("interval_minutes"),
+        "deployment_binary": str(deployment_binary),
         "enabled": payload.get("enabled"),
         "started": payload.get("started"),
     }
