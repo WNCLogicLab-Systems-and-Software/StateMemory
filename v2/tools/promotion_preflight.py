@@ -240,9 +240,20 @@ def read_systemctl(systemctl: str, verb: str, unit: str) -> dict[str, Any]:
             "error": str(error),
         }
 
-    value = process.stdout.strip() or process.stderr.strip()
+    stdout = process.stdout.strip()
+    stderr = process.stderr.strip()
+    value = stdout or stderr
+    lowered_error = stderr.lower()
+    unavailable = any(
+        marker in lowered_error
+        for marker in (
+            "failed to connect to bus",
+            "system has not been booted with systemd",
+            "transport endpoint is not connected",
+        )
+    )
     return {
-        "ok": True,
+        "ok": not unavailable,
         "returncode": process.returncode,
         "value": value[:500],
     }
