@@ -67,13 +67,26 @@ pub fn run_developer_scan(
     })?;
 
     let result = collect_developer_descriptors(database_path)?;
-    persist_developer_result(database_path, observed_at, result)
+    persist_developer_result(database_path, observed_at, result, true)
+}
+
+pub fn run_developer_scan_deferred_snapshot(
+    database_path: &Path,
+    observed_at: &str,
+) -> Result<DeveloperScanResult, DeveloperScanError> {
+    validate_v2_timestamp_text(observed_at).map_err(|_| {
+        DeveloperScanError::Storage(StorageError::Invalid("invalid Developer scan observed_at"))
+    })?;
+
+    let result = collect_developer_descriptors(database_path)?;
+    persist_developer_result(database_path, observed_at, result, false)
 }
 
 fn persist_developer_result(
     database_path: &Path,
     observed_at: &str,
     result: DeveloperCollectorResult,
+    publish_snapshot: bool,
 ) -> Result<DeveloperScanResult, DeveloperScanError> {
     initialize_v2_extension(database_path)?;
     let v1_revision_before = current_revision(database_path)?;
@@ -128,7 +141,9 @@ fn persist_developer_result(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
-    publish_v2_snapshot(database_path, &snapshot_path, observed_at)?;
+    if publish_snapshot {
+        publish_v2_snapshot(database_path, &snapshot_path, observed_at)?;
+    }
 
     Ok(DeveloperScanResult {
         evidence: result.evidence.len(),
@@ -223,6 +238,28 @@ mod tests {
                 .is_some()
         );
         assert!(result.snapshot_path.exists());
+    }
+
+    #[test]
+    fn deferred_developer_scan_persists_v2_state_without_publishing_snapshot() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+
+        let database = root.path().join("state/statememory.db");
+        seed_project(&database, &project);
+
+        let result =
+            run_developer_scan_deferred_snapshot(&database, "2026-09-20T20:10:00Z").unwrap();
+
+        assert!(result.v2_revision > 0);
+        assert!(
+            get_v2_state(&database, "developer-descriptors", "developer-project:demo")
+                .unwrap()
+                .is_some()
+        );
+        assert!(!result.snapshot_path.exists());
     }
 
     #[test]
