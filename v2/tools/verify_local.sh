@@ -217,6 +217,53 @@ assert not has_v2
 print("developer preview/dry-run left V2 namespace absent")
 PY
 
+  run_step "Invalid project checkpoint leaves V2 namespace absent" \
+    python3 - "$BIN" "$TMP/scan/state/statememory.db" <<'PY'
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+database = Path(sys.argv[2])
+
+result = subprocess.run(
+    [
+        str(binary),
+        "project-checkpoint",
+        "--database",
+        str(database),
+        "--project",
+        "missing-project",
+        "--success-source",
+        "explicit-user",
+        "--observed-at",
+        "2026-09-20T20:20:30Z",
+    ],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+assert result.returncode != 0
+
+connection = sqlite3.connect(database)
+for table in [
+    "v2_schema_version",
+    "v2_events",
+    "v2_states",
+    "v2_collector_coverage",
+    "v2_checkpoints",
+]:
+    exists = connection.execute(
+        "select exists(select 1 from sqlite_master where type='table' and name=?)",
+        (table,),
+    ).fetchone()[0]
+    assert not exists, table
+connection.close()
+
+print("missing project rejected without V2 initialization")
+PY
+
   run_step "Developer scan preserves V1 and publishes V2 profile" \
     python3 - "$BIN" "$TMP/scan/state/statememory.db" <<'PY'
 import hashlib
@@ -1124,6 +1171,7 @@ else
   skip_step "Developer preview smoke" "debug binary was not built"
   skip_step "Developer scan dry-run isolation" "debug binary was not built"
   skip_step "Developer dry-run leaves V2 namespace absent" "debug binary was not built"
+  skip_step "Invalid project checkpoint leaves V2 namespace absent" "debug binary was not built"
   skip_step "Developer scan preserves V1 and publishes V2 profile" "debug binary was not built"
   skip_step "Project checkpoint record latest idempotency" "debug binary was not built"
   skip_step "Project checkpoint detects later descriptor change" "debug binary was not built"
