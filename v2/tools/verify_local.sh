@@ -1796,6 +1796,149 @@ for command in commands:
 print("preflight passed read-only with", len(commands), "systemctl queries")
 PY
 
+  run_step "Promotion bundle stages without activation" \
+    python3 - "$BIN" "$V2/tools/promotion_bundle.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/promotion-bundle" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+binary = Path(sys.argv[1])
+tool = Path(sys.argv[2])
+campaign = Path(sys.argv[3])
+preflight_root = Path(sys.argv[4])
+bundle = Path(sys.argv[5])
+unit_dir = preflight_root / "systemd" / "user"
+database = preflight_root / "state" / "statememory.db"
+fake_systemctl = preflight_root / "bin" / "systemctl"
+systemctl_log = preflight_root / "systemctl.log"
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+live_before = {
+    path.name: sha(path)
+    for path in unit_dir.iterdir()
+    if path.is_file()
+}
+log_before = systemctl_log.read_text(encoding="utf-8").splitlines()
+
+process = subprocess.run(
+    [
+        sys.executable,
+        str(tool),
+        "--v2-binary",
+        str(binary),
+        "--campaign-workspace",
+        str(campaign),
+        "--min-runs",
+        "2",
+        "--min-span-seconds",
+        "0",
+        "--output-dir",
+        str(bundle),
+        "--database",
+        str(database),
+        "--unit-dir",
+        str(unit_dir),
+        "--systemctl",
+        str(fake_systemctl),
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 0, (process.stdout, process.stderr)
+payload = json.loads(process.stdout)
+assert payload["prepared"] is True, payload
+assert payload["activation_performed"] is False, payload
+
+manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+assert manifest["activation_performed"] is False, manifest
+assert manifest["authority"] == "preparation-only", manifest
+
+for name in (
+    "logiclab-statememory-observer.service",
+    "logiclab-statememory-scan.service",
+    "logiclab-statememory-scan.timer",
+):
+    assert (bundle / "rollback" / "systemd" / "user" / name).is_file(), name
+    assert (bundle / "proposed" / "systemd" / "user" / name).is_file(), name
+
+backup_db = bundle / "rollback" / "state" / "statememory.db"
+connection = sqlite3.connect(f"file:{backup_db}?mode=ro", uri=True)
+connection.execute("select count(*) from events").fetchone()
+connection.close()
+
+activation = (bundle / "ACTIVATION_PLAN.sh").read_text(encoding="utf-8")
+rollback = (bundle / "ROLLBACK_PLAN.sh").read_text(encoding="utf-8")
+assert "systemctl --user stop" in activation
+assert "systemctl --user daemon-reload" in activation
+assert "systemctl --user stop" in rollback
+assert "systemctl --user daemon-reload" in rollback
+
+live_after = {
+    path.name: sha(path)
+    for path in unit_dir.iterdir()
+    if path.is_file()
+}
+assert live_after == live_before, (live_before, live_after)
+
+log_after = systemctl_log.read_text(encoding="utf-8").splitlines()
+for command in log_after[len(log_before):]:
+    assert " is-active " in f" {command} " or " is-enabled " in f" {command} ", command
+
+print("bundle staged", len(manifest["proposed_units"]), "units; live units unchanged")
+PY
+
+  run_step "Promotion bundle refuses insufficient shadow evidence" \
+    python3 - "$BIN" "$V2/tools/promotion_bundle.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/promotion-bundle-rejected" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+binary = Path(sys.argv[1])
+tool = Path(sys.argv[2])
+campaign = Path(sys.argv[3])
+preflight_root = Path(sys.argv[4])
+bundle = Path(sys.argv[5])
+
+process = subprocess.run(
+    [
+        sys.executable,
+        str(tool),
+        "--v2-binary",
+        str(binary),
+        "--campaign-workspace",
+        str(campaign),
+        "--min-runs",
+        "3",
+        "--min-span-seconds",
+        "0",
+        "--output-dir",
+        str(bundle),
+        "--database",
+        str(preflight_root / "state" / "statememory.db"),
+        "--unit-dir",
+        str(preflight_root / "systemd" / "user"),
+        "--systemctl",
+        str(preflight_root / "bin" / "systemctl"),
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 1, (process.stdout, process.stderr)
+assert (bundle / "FAILED.txt").is_file(), bundle
+assert not (bundle / "proposed").exists(), bundle
+assert not (bundle / "manifest.json").exists(), bundle
+print("insufficient campaign correctly blocked bundle preparation")
+PY
+
   run_step "Core scan dry-run isolation" \
     "$BIN" core-scan \
     --database "$TMP/core-dry/state/statememory.db" \
@@ -2073,6 +2216,8 @@ else
   skip_step "Shadow readiness explicit criteria" "debug binary was not built"
   skip_step "Shadow readiness rejects unmet criteria" "debug binary was not built"
   skip_step "Promotion preflight is read-only" "debug binary was not built"
+  skip_step "Promotion bundle stages without activation" "debug binary was not built"
+  skip_step "Promotion bundle refuses insufficient shadow evidence" "debug binary was not built"
   skip_step "Core scan dry-run isolation" "debug binary was not built"
   skip_step "Core scan dry-run leaves database absent" "debug binary was not built"
   skip_step "Core scan isolated V2 persistence" "debug binary was not built"
