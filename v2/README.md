@@ -74,6 +74,22 @@ On September 20, 2026, the full local verification bundle completed on Kubuntu w
 
 This is **local parity evidence**, not service-promotion evidence. Python V1 remains active authority until shadow-operation and explicit promotion gates pass.
 
+## Stable generated presentation parity
+
+The Rust V2 branch now contains the remaining stable Python V1 generated-presentation implementations after locally verified checkpoint `bb7a84b` (`PASS=43 FAIL=0 SKIP=0`):
+
+- Project Dashboard/category/detail views, including the no-`projects.json` base fallback;
+- Kubuntu Workstation and per-runtime detail views;
+- Daily `Today.md` plus dated daily notes;
+- Setup History derived from durable event history;
+- System Provenance with coverage-aware stale detail cleanup;
+- the eight stable BEAR presentation pages (Dashboard, BEAR Runtime, Resource Authority, Performance Baselines, Timeline, Recent Changes, BEAR Events, Configuration Changes);
+- one-shot scan BEAR regeneration and resident BEAR refresh after durable BEAR history advances;
+- generated-root ownership/path safety gates; and
+- a reusable Python V1 ↔ Rust V2 presentation comparator at `v2/tools/presentation_compare.py`.
+
+This accumulated batch is **implemented but not yet locally verified**. It does not include the frozen Stage-0 Context ingest or semantic-Obsidian work, which remains outside stable V1 promotion scope.
+
 ## Phase 3 Core PC preview
 
 Phase 3 begins behind a deliberately non-persistent preview boundary so new V2 evidence cannot alter the verified V1 compatibility revision or `current-v1.json`.
