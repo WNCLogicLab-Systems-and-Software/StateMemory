@@ -6,6 +6,7 @@ use crate::checkpoints::{
     ProjectCheckpointRequest,
 };
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
+use crate::computer_map::build_computer_map;
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
@@ -175,6 +176,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "observe" => execute_observe(&args[1..]),
         "history" => execute_history(&args[1..]),
         "v2-history" => execute_v2_history(&args[1..]),
+        "computer-map" => execute_computer_map(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
         "developer-preview" => execute_developer_preview(&args[1..]),
@@ -192,6 +194,16 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
             usage()
         ))),
     }
+}
+
+fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    Ok(CommandOutput {
+        value: build_computer_map(&database)?,
+    })
 }
 
 fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -992,7 +1004,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd computer-map [--database PATH]\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
