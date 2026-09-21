@@ -594,7 +594,30 @@ Rules:
 
 This prevents a temporary or partial V1 project-discovery gap from being misread as proof that every previously known Developer project disappeared.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `133246b` with `PASS=38 FAIL=0 SKIP=0`.
+This slice is **locally verified at canonical formatted checkpoint `5d0ada0` with `PASS=39 FAIL=0 SKIP=0`**.
+
+## Verified Developer authoritative-empty checkpoint
+
+Commit `5d0ada0` is the canonical formatted checkpoint for Developer project-coverage authority hardening.
+
+The local verifier ran on September 21, 2026 at `2026-09-21T00:42:10Z` after `cargo fmt` had applied the exact source formatting later committed as `5d0ada0`:
+
+```text
+SUMMARY PASS=39 FAIL=0 SKIP=0
+Artifacts: v2/verification/20260921T004210Z
+```
+
+That run verified the previous StateMemory V2 surface plus:
+
+- Developer completeness requires healthy V1 `projects` coverage;
+- missing/degraded/unavailable project coverage is non-authoritative;
+- partial evidence may still be published under degraded coverage;
+- non-authoritative zero/partial project observations preserve prior Developer state;
+- healthy zero-project coverage remains an explicit authoritative-empty removal case;
+- Developer coverage reports the upstream project-coverage limitation rather than disguising it as descriptor absence;
+- full Rust format/check/test/build/Clippy and all previous regression gates.
+
+Python V1 remains the active service. This checkpoint verifies coverage-aware Developer reconciliation only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
