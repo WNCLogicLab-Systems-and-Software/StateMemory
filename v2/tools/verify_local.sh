@@ -1841,6 +1841,7 @@ snapshot = state / "export" / "current-v1.json"
 fake_systemctl = root / "bin" / "systemctl"
 systemctl_log = root / "systemctl.log"
 evidence = root / "preflight.json"
+deployment_binary = root / "install" / "statememoryd"
 
 unit_dir.mkdir(parents=True)
 snapshot.parent.mkdir(parents=True)
@@ -1890,6 +1891,8 @@ process = subprocess.run(
         str(database),
         "--unit-dir",
         str(unit_dir),
+        "--deployment-binary",
+        str(deployment_binary),
         "--systemctl",
         str(fake_systemctl),
         "--evidence-out",
@@ -1907,6 +1910,9 @@ assert payload["mutation_performed"] is False, payload
 assert payload["checks"]["shadow_ready"] is True, payload
 assert payload["checks"]["rollback_unit_hashes_available"] is True, payload
 assert payload["checks"]["live_unit_dir_writable"] is True, payload
+assert payload["checks"]["deployment_path_writable"] is True, payload
+assert payload["deployment_binary"] == str(deployment_binary.resolve()), payload
+assert payload["rust_unit_preview"]["deployment_binary"] == str(deployment_binary.resolve()), payload
 assert payload["checks"]["systemctl_state_readable"] is True, payload
 assert payload["checks"]["rust_unit_preview_safe"] is True, payload
 assert payload["current_units"]["logiclab-statememory-observer.service"]["implementation"] == "python-v1"
@@ -1943,6 +1949,7 @@ unit_dir = preflight_root / "systemd" / "user"
 database = preflight_root / "state" / "statememory.db"
 fake_systemctl = preflight_root / "bin" / "systemctl"
 systemctl_log = preflight_root / "systemctl.log"
+deployment_binary = preflight_root / "install" / "statememoryd"
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1972,6 +1979,8 @@ process = subprocess.run(
         str(database),
         "--unit-dir",
         str(unit_dir),
+        "--deployment-binary",
+        str(deployment_binary),
         "--systemctl",
         str(fake_systemctl),
     ],
@@ -1988,6 +1997,12 @@ assert payload["activation_performed"] is False, payload
 manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
 assert manifest["activation_performed"] is False, manifest
 assert manifest["authority"] == "preparation-only", manifest
+assert manifest["schema_version"] == 2, manifest
+assert manifest["binary"]["deployment_path"] == str(deployment_binary.resolve()), manifest
+assert manifest["binary"]["source_sha256"] == sha(binary), manifest
+assert manifest["binary"]["staged_sha256"] == sha(binary), manifest
+assert manifest["binary"]["preexisting"] is False, manifest
+assert manifest["binary"]["rollback_sha256"] is None, manifest
 
 for name in (
     "logiclab-statememory-observer.service",
@@ -1996,6 +2011,18 @@ for name in (
 ):
     assert (bundle / "rollback" / "systemd" / "user" / name).is_file(), name
     assert (bundle / "proposed" / "systemd" / "user" / name).is_file(), name
+
+staged_binary = bundle / "proposed" / "bin" / "statememoryd"
+assert staged_binary.is_file(), staged_binary
+assert sha(staged_binary) == sha(binary)
+assert not deployment_binary.exists(), deployment_binary
+for name in (
+    "logiclab-statememory-observer.service",
+    "logiclab-statememory-scan.service",
+):
+    text = (bundle / "proposed" / "systemd" / "user" / name).read_text(encoding="utf-8")
+    assert str(deployment_binary.resolve()) in text, text
+    assert str(binary.resolve()) not in text, text
 
 backup_db = bundle / "rollback" / "state" / "statememory.db"
 connection = sqlite3.connect(f"file:{backup_db}?mode=ro", uri=True)
@@ -2006,7 +2033,9 @@ activation = (bundle / "ACTIVATION_PLAN.sh").read_text(encoding="utf-8")
 rollback = (bundle / "ROLLBACK_PLAN.sh").read_text(encoding="utf-8")
 assert "systemctl --user stop" in activation
 assert "systemctl --user daemon-reload" in activation
+assert f"install -m 0755 {staged_binary} {deployment_binary.resolve()}" in activation
 assert "systemctl --user stop" in rollback
+assert f"rm -f {deployment_binary.resolve()}" in rollback
 assert "systemctl --user daemon-reload" in rollback
 
 live_after = {
@@ -2053,6 +2082,8 @@ process = subprocess.run(
         str(preflight_root / "state" / "statememory.db"),
         "--unit-dir",
         str(preflight_root / "systemd" / "user"),
+        "--deployment-binary",
+        str(preflight_root / "install" / "statememoryd"),
         "--systemctl",
         str(preflight_root / "bin" / "systemctl"),
     ],
