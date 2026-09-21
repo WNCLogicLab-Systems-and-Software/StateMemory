@@ -29,11 +29,13 @@ use crate::project_outcome::{
     record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
     ProjectOutcomeStatus,
 };
+use crate::reconcile::run_reconciliation;
 use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
 use crate::v2_history::{summarize_v2_history, v2_history_summary_to_json};
+use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -174,6 +176,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
 
     match command {
         "scan" => execute_scan(&args[1..]),
+        "reconcile" => execute_reconcile(&args[1..]),
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
         "observe" => execute_observe(&args[1..]),
         "history" => execute_history(&args[1..]),
@@ -703,6 +706,135 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "projects": result.projects,
             "runtimes": result.runtimes,
         }),
+    })
+}
+
+fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--generated-root",
+            "--project-metadata",
+            "--observed-at",
+        ],
+        &[],
+        &["--dry-run"],
+    )?;
+
+    let config_path = options.one_path("--config");
+    let database = options.one_path("--database");
+    let projects = options.one_path("--projects-root");
+    let generated = options.one_path("--generated-root");
+    let project_metadata = options.one_path("--project-metadata");
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+
+    if validate_v2_timestamp_text(&observed_at).is_err() {
+        return Err(CliError::Usage(
+            "--observed-at must be RFC3339".to_owned(),
+        ));
+    }
+
+    let config = load_observer_config(
+        config_path.as_deref(),
+        database.as_deref(),
+        projects.as_deref(),
+        generated.as_deref(),
+        project_metadata.as_deref(),
+    )?;
+
+    if options.flag("--dry-run") && config.project_metadata_path.exists() {
+        load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
+    }
+
+    if options.flag("--dry-run") {
+        let compatibility = preview_scan(&config, None);
+        let core = collect_core_preview(&CorePaths::default());
+        let developer = if config.database_path.exists() {
+            match preview_developer_scan(&config.database_path) {
+                Ok(result) => json!({
+                    "status": "preview",
+                    "reason_code": null,
+                    "metrics": crate::collectors::developer::developer_preview_to_json(&result),
+                }),
+                Err(_) => json!({
+                    "status": "failed",
+                    "reason_code": "developer_v2_preview_failed",
+                    "metrics": null,
+                }),
+            }
+        } else {
+            json!({
+                "status": "skipped",
+                "reason_code": "database_absent",
+                "metrics": null,
+            })
+        };
+
+        let coverage = compatibility
+            .coverage
+            .iter()
+            .map(|(collector, input)| {
+                (
+                    collector.clone(),
+                    json!({
+                        "complete": input.complete,
+                        "status": input.status,
+                    }),
+                )
+            })
+            .collect::<Map<_, _>>();
+
+        return Ok(CommandOutput {
+            value: json!({
+                "authority": "observation-only",
+                "persisted": false,
+                "overall_status": "preview",
+                "adapters": {
+                    "compatibility-v1": {
+                        "status": "preview",
+                        "reason_code": null,
+                        "metrics": {
+                            "changes": 0,
+                            "coverage": coverage,
+                            "generated_files": 0,
+                            "project_descriptors": compatibility.project_descriptors,
+                            "project_environments": compatibility.project_environments,
+                            "projects": compatibility.projects,
+                            "runtimes": compatibility.runtimes,
+                        },
+                    },
+                    "core-v2": {
+                        "status": "preview",
+                        "reason_code": null,
+                        "metrics": {
+                            "collectors": preview_to_json(&core),
+                        },
+                    },
+                    "developer-v2": developer,
+                    "snapshot-v2": {
+                        "status": "skipped",
+                        "reason_code": "dry_run",
+                        "metrics": null,
+                    },
+                },
+            }),
+        });
+    }
+
+    let result = run_reconciliation(
+        &config.database_path,
+        &config,
+        &observed_at,
+        None,
+    );
+    Ok(CommandOutput {
+        value: result.to_json(),
     })
 }
 
@@ -1567,6 +1699,64 @@ mod tests {
         assert_eq!(output.value["persisted"], false);
         assert_eq!(output.value["profile"], "core");
         assert!(output.value["collectors"].is_array());
+    }
+
+    #[test]
+    fn reconcile_dry_run_is_non_persistent_and_names_adapter_boundaries() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(projects.join("demo")).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+
+        let output = execute(&[
+            "reconcile".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-21T20:00:00Z".to_owned(),
+            "--dry-run".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["persisted"], false);
+        assert_eq!(output.value["overall_status"], "preview");
+        assert_eq!(
+            output.value["adapters"]["compatibility-v1"]["status"],
+            "preview"
+        );
+        assert_eq!(output.value["adapters"]["core-v2"]["status"], "preview");
+        assert_eq!(
+            output.value["adapters"]["developer-v2"]["reason_code"],
+            "database_absent"
+        );
+        assert_eq!(
+            output.value["adapters"]["snapshot-v2"]["reason_code"],
+            "dry_run"
+        );
+        assert!(!database.exists());
+        assert!(!generated.exists());
+    }
+
+    #[test]
+    fn reconcile_rejects_invalid_timestamp_before_persistence() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+
+        let result = execute(&[
+            "reconcile".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--observed-at".to_owned(),
+            "not-a-timestamp".to_owned(),
+        ]);
+
+        assert!(result.is_err());
+        assert!(!database.exists());
     }
 
     #[test]
