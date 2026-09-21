@@ -514,9 +514,27 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 - [x] Rust format/check/test/build and Clippy remain green
 - [x] all prior V1/Core/Developer/diagnostic/incident/read-only/checkpoint regression gates remain green
 
-## Computer Map v0.1 verification debt
+## Stable Python V1 parity debt
 
-These checks apply to work added after canonical verified checkpoint `5d0ada0`.
+Rust V2 must close these stable Python `development` capabilities before broader personal-computer profile expansion is treated as promotion scope:
+
+- [ ] human-owned project metadata category/status loading parity
+- [ ] generated project dashboard/detail/category view parity
+- [ ] generated runtime detail view parity
+- [ ] generated Daily/Today and dated daily view parity
+- [ ] generated Setup History parity
+- [ ] generated System Provenance view parity
+- [ ] generated BEAR Runtime/Resource Authority/Performance/Timeline/Recent Changes/BEAR Events/Configuration view parity
+- [ ] generated-view cleanup/lifecycle parity
+- [ ] generated-file path/ownership safety proves human-owned notes are untouched
+- [ ] deterministic presentation parity fixture(s) compare Python and Rust output semantics
+- [ ] stable V1 parity remains green together with all Rust V2 safety/history gates
+
+Frozen Stage-0 Context ingest and semantic-view work is tracked separately and is not silently counted as stable V1 parity.
+
+## Computer Map v0.1 experimental verification debt
+
+These checks apply to the experimental Computer Map work added after canonical verified checkpoint `5d0ada0`. Computer Map is not a stable-V1 parity or promotion blocker.
 
 - [ ] `computer-map` is a read-only query surface
 - [ ] missing database query does not create a database
