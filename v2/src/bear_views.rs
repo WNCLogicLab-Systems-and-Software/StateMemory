@@ -199,24 +199,38 @@ fn bear_events(database_path: &Path, limit: usize) -> Result<Vec<BearEvent>, Sto
         ",
     )?;
     let rows = statement.query_map(params![limit as i64], |row| {
-        let details_text: Option<String> = row.get(5)?;
-        let details = details_text
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        Ok(BearEvent {
-            id: row.get(0)?,
-            occurred_at: row.get(1)?,
-            event_type: row.get(2)?,
-            category: row.get(3)?,
-            subject: row.get(4)?,
-            details,
-            source_event_id: row.get(6)?,
-        })
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+        ))
     })?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(StorageError::from)
+
+    let mut events = Vec::new();
+    for row in rows {
+        let (id, occurred_at, event_type, category, subject, details_text, source_event_id) = row?;
+        let details = match details_text {
+            None => Map::new(),
+            Some(text) => match serde_json::from_str::<Value>(&text)? {
+                Value::Object(details) => details,
+                _ => Map::new(),
+            },
+        };
+        events.push(BearEvent {
+            id,
+            occurred_at,
+            event_type,
+            category,
+            subject,
+            details,
+            source_event_id,
+        });
+    }
+    Ok(events)
 }
 
 fn dashboard_markdown(p: &BearPresentation, observed_at: &str) -> String {
@@ -437,31 +451,62 @@ fn event_line(event: &BearEvent) -> String {
 }
 
 fn write_generated(root: &Path, path: &Path, content: &str) -> Result<(), BearViewError> {
-    let absolute_root = absolute_path(root)?;
-    let absolute_path = absolute_path(path)?;
-    if !absolute_path.starts_with(&absolute_root) {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| BearViewError::PathEscape)?;
+    fs::create_dir_all(root)?;
+    let canonical_root = fs::canonicalize(root)?;
+
+    let relative_parent = relative.parent().unwrap_or_else(|| Path::new(""));
+    let requested_parent = root.join(relative_parent);
+    create_confined_directory(&canonical_root, root, relative_parent)?;
+    let canonical_parent = fs::canonicalize(&requested_parent)?;
+    if !canonical_parent.starts_with(&canonical_root) {
         return Err(BearViewError::PathEscape);
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+
+    let file_name = relative
+        .file_name()
+        .ok_or(BearViewError::PathEscape)?;
+    let target = canonical_parent.join(file_name);
+    if target.exists() {
+        let resolved_target = fs::canonicalize(&target)?;
+        if !resolved_target.starts_with(&canonical_root) {
+            return Err(BearViewError::PathEscape);
+        }
     }
-    let temporary = path.with_file_name(format!(
+
+    let temporary = canonical_parent.join(format!(
         "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("bear-view")
+        file_name.to_string_lossy()
     ));
     fs::write(&temporary, content)?;
-    fs::rename(temporary, path)?;
+    fs::rename(temporary, target)?;
     Ok(())
 }
 
-fn absolute_path(path: &Path) -> Result<PathBuf, std::io::Error> {
-    if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        Ok(std::env::current_dir()?.join(path))
+fn create_confined_directory(
+    canonical_root: &Path,
+    requested_root: &Path,
+    relative: &Path,
+) -> Result<(), BearViewError> {
+    let mut requested = requested_root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(BearViewError::PathEscape);
+        };
+        requested.push(name);
+        if requested.exists() {
+            let resolved = fs::canonicalize(&requested)?;
+            if !resolved.starts_with(canonical_root) || !resolved.is_dir() {
+                return Err(BearViewError::PathEscape);
+            }
+            requested = resolved;
+        } else {
+            fs::create_dir(&requested)?;
+        }
     }
+    Ok(())
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
@@ -610,6 +655,24 @@ mod tests {
         assert!(rendered.is_empty());
         let after = build_bear_presentation(&database, 50).unwrap();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn generated_writer_rejects_symlink_escape() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempdir().unwrap();
+        let generated = root.path().join("Generated");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&generated).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, generated.join("Systems")).unwrap();
+
+        let target = generated.join("Systems/BEAR Runtime.md");
+        let result = write_generated(&generated, &target, "escape");
+
+        assert!(matches!(result, Err(BearViewError::PathEscape)));
+        assert!(!outside.join("BEAR Runtime.md").exists());
     }
 
     #[test]
