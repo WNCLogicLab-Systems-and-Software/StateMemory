@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **verified through Developer authoritative-empty hardening at `5d0ada0`; Computer Map v0.1 now accumulates verification debt from that baseline**
+Status: **canonical local green baseline `3568478` (`PASS=40 FAIL=0 SKIP=0`); generated project-view parity work now accumulates verification debt from that baseline**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -518,14 +518,14 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 
 Rust V2 must close these stable Python `development` capabilities before broader personal-computer profile expansion is treated as promotion scope:
 
-- [ ] human-owned project metadata category/status loading parity — implemented in Rust, awaiting local verification/integration into generated views
-- [ ] generated project dashboard/detail/category view parity
+- [x] human-owned project metadata category/status loading parity — locally verified at `3568478`; generated-view integration remains part of the project-view item below
+- [ ] generated project dashboard/detail/category view parity — Rust renderer implemented after `3568478`, awaiting local verification and scan-loop integration
 - [ ] generated runtime detail view parity
 - [ ] generated Daily/Today and dated daily view parity
 - [ ] generated Setup History parity
 - [ ] generated System Provenance view parity
 - [ ] generated BEAR Runtime/Resource Authority/Performance/Timeline/Recent Changes/BEAR Events/Configuration view parity
-- [ ] generated-view cleanup/lifecycle parity — detail-note cleanup port implemented, awaiting local verification and renderer integration
+- [ ] generated-view cleanup/lifecycle parity — cleanup helper locally verified at `3568478`; full renderer/lifecycle integration remains open
 - [ ] generated-file path/ownership safety proves human-owned notes are untouched
 - [ ] deterministic presentation parity fixture(s) compare Python and Rust output semantics
 - [ ] stable V1 parity remains green together with all Rust V2 safety/history gates
@@ -534,25 +534,25 @@ Frozen Stage-0 Context ingest and semantic-view work is tracked separately and i
 
 ## Computer Map v0.1 experimental verification debt
 
-These checks apply to the experimental Computer Map work added after canonical verified checkpoint `5d0ada0`. Computer Map is not a stable-V1 parity or promotion blocker.
+These checks apply to the experimental Computer Map work. The accumulated Computer Map batch passed the full local verifier at canonical checkpoint `3568478` (`PASS=40 FAIL=0 SKIP=0`). Computer Map is not a stable-V1 parity or promotion blocker.
 
-- [ ] `computer-map` is a read-only query surface
-- [ ] missing database query does not create a database
-- [ ] Computer Map has stable protocol/schema/observation-only authority fields
-- [ ] top-level domain set is exactly Core/Desktop/Artifacts/Development/Gaming/AI
-- [ ] existing V2 Core state is projected into Core
-- [ ] existing V1 project/runtime/environment state is projected into Development
-- [ ] existing V2 Developer state is projected into Development
-- [ ] Core coverage is derived from existing `core-*` coverage records
-- [ ] Development coverage merges V1 development coverage and V2 `developer-*` coverage
-- [ ] mixed healthy/unavailable sources degrade rather than collapsing the entire domain to unavailable
-- [ ] domains with no implemented adapter report unavailable + `adapter-not-implemented`
-- [ ] internal StateMemory database path is not published
-- [ ] Computer Map query does not advance V1 revision
-- [ ] Computer Map query does not advance V2 revision
-- [ ] Computer Map works against a V1-only database without creating the V2 namespace
-- [ ] Rust format/check/test/build and Clippy remain green
-- [ ] all prior StateMemory regression gates remain green
+- [x] `computer-map` is a read-only query surface
+- [x] missing database query does not create a database
+- [x] Computer Map has stable protocol/schema/observation-only authority fields
+- [x] top-level domain set is exactly Core/Desktop/Artifacts/Development/Gaming/AI
+- [x] existing V2 Core state is projected into Core
+- [x] existing V1 project/runtime/environment state is projected into Development
+- [x] existing V2 Developer state is projected into Development
+- [x] Core coverage is derived from existing `core-*` coverage records
+- [x] Development coverage merges V1 development coverage and V2 `developer-*` coverage
+- [x] mixed healthy/unavailable sources degrade rather than collapsing the entire domain to unavailable
+- [x] domains with no implemented adapter report unavailable + `adapter-not-implemented`
+- [x] internal StateMemory database path is not published
+- [x] Computer Map query does not advance V1 revision
+- [x] Computer Map query does not advance V2 revision
+- [x] Computer Map works against a V1-only database without creating the V2 namespace
+- [x] Rust format/check/test/build and Clippy remain green
+- [x] all prior StateMemory regression gates remain green
 
 ## One-command local verification
 
