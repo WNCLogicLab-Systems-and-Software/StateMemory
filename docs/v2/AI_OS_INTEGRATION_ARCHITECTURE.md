@@ -1,0 +1,570 @@
+# StateMemory AI OS Integration Architecture v1
+
+Status: proposed implementation roadmap after cross-repository audit  
+Date: 2026-09-21  
+Primary StateMemory branch: `development`  
+Live StateMemory implementation: Rust V2
+
+## 1. Purpose
+
+StateMemory is the durable observational evidence spine for the LogicLab/BJARKI AI OS.
+
+It should answer questions such as:
+
+- What changed on this computer?
+- What project/workspace context was current when it changed?
+- Which runtime/toolchain/application/system component was involved?
+- Which BEAR-authorized action occurred?
+- What was known-good before a failure and what changed before recovery?
+- Which source supplied a fact, how current is it, and was coverage complete?
+
+StateMemory must not become the authority that owns the facts it observes.
+
+The governing rule is:
+
+> **Upstream systems own live truth and actions. StateMemory owns bounded normalized observation history, coverage, and historical relationships.**
+
+## 2. AI OS authority map
+
+| System | Canonical responsibility | What StateMemory may consume | What StateMemory must not duplicate |
+| --- | --- | --- | --- |
+| Kubuntu / Linux / KDE / upstream services | operating-system and application live state | bounded read-only APIs, D-Bus, documented metadata, sysfs/procfs, package history | package manager, desktop services, audio/network stacks, file indexers |
+| BJARKI Workstation / Context | current Activity, machine, project, workspace/profile context | validated public snapshot and bounded context transitions | project selection authority, Activity control, detector internals |
+| BEAR / WorkbenchOS | capability, policy, approval, deterministic execution, containment, recovery | curated versioned provenance events only | grant state machine, cryptographic trust root, security ledger, sandbox authority |
+| StateMemory | durable observations, provenance, coverage, historical correlation, rebuildable projections | n/a | execution or approval authority |
+| Allied Memory | learned procedures, decisions, failures/fixes, durable human/AI operational knowledge | normal repository/project metadata and links | copying or interpreting Allied Memory contents as machine truth |
+| TARS Desktop | voice/conversation/session UX, STT/TTS, browser bridge, routing | generic service/software health; future explicitly bounded runtime provenance if justified | prompts, responses, transcripts, audio, conversation memory |
+| AIProgram | standalone project continuity/handoff artifacts and verification receipts | optional future read-only status/freshness metadata | continuity bundles, prompts, reports, or handoff contents |
+
+This preserves the organization-wide Allied Memory engineering rule: **one authority per responsibility**.
+
+## 3. StateMemory target shape
+
+StateMemory should remain one small Rust service with one durable database and rebuildable projections.
+
+```text
+                    UPSTREAM AUTHORITIES
+      ┌──────────────────┬──────────────────┬─────────────────┐
+      │                  │                  │                 │
+  Linux/KDE/apps      BJARKI Context      BEAR            Tool managers
+      │                  │                  │                 │
+      └──────────────┬───┴──────────────┬───┴─────────────────┘
+                     │                  │
+                     v                  v
+                thin read-only adapters
+                         │
+                         v
+               normalization + privacy
+               source + coverage + time
+                         │
+                         v
+               StateMemory durable store
+               current state + event history
+                         │
+          ┌──────────────┼───────────────────┐
+          │              │                   │
+          v              v                   v
+     current-v1      current-v2          read-only queries
+   compatibility    expanded evidence     + correlation
+          │              │                   │
+          └──────────────┼───────────────────┘
+                         v
+               rebuildable projections
+            Obsidian / Computer Map / UI
+```
+
+### Compatibility rule
+
+`current-v1.json` remains the stable compatibility surface used by the accepted StateMemory ↔ BEAR integration until a separately versioned cross-repo migration is approved.
+
+New AI-OS evidence belongs in the V2 namespace and `current-v2.json` unless it is an already frozen V1 wire contract.
+
+Do not break V1 merely to make the internal model look cleaner.
+
+## 4. Existing Rust work that should be integrated, not rebuilt
+
+Rust StateMemory already contains substantially more than the promoted V1-compatible service currently schedules.
+
+### Existing V1/live surface
+
+- project and Git observation;
+- PATH runtime observation;
+- nvm, uv, rustup;
+- project Python environments;
+- project descriptor fingerprints;
+- APT history reconstruction;
+- BEAR provenance ingest;
+- generated project/runtime/daily/setup/provenance views;
+- resident inotify observation;
+- current-v1 snapshot and live socket.
+
+### Existing V2 Core collectors
+
+- `core-os`
+- `core-hardware`
+- `core-storage`
+- `core-graphics`
+- `core-displays`
+- `core-network`
+- `core-power`
+- `core-thermal`
+- `core-usb`
+- `core-filesystems`
+- `core-pressure`
+- `core-desktop-session`
+- `core-audio`
+- `core-input`
+- `core-user-services`
+- `core-system-services`
+
+### Existing V2 Developer/diagnostic work
+
+- `developer-descriptors`;
+- V2 current snapshot;
+- known-good project checkpoints;
+- explicit build/test outcome observations;
+- changed-since-known-good diagnostics;
+- pre-failure windows;
+- recovery correlation;
+- project incident index;
+- experimental Computer Map.
+
+The current gap is orchestration: these capabilities exist but `statememoryd scan` remains the V1-compatible periodic path. The next architecture step is to compose them behind one bounded reconciliation scheduler without coupling their failure domains.
+
+## 5. Evidence classes
+
+StateMemory should use four retention behaviors rather than storing every observation the same way.
+
+### 5.1 Durable identity/configuration state
+
+Examples:
+
+- OS/kernel identity;
+- installed runtimes/toolchains;
+- project descriptors;
+- device identity/class;
+- application/runtime installation relationships;
+- BJARKI profile/project context changes.
+
+Meaningful changes create history.
+
+### 5.2 Volatile current metrics
+
+Examples:
+
+- thermal readings;
+- battery percentage;
+- pressure averages;
+- transient utilization.
+
+Update current state without creating high-frequency history unless a separately defined threshold/state transition is meaningful.
+
+The existing Core V2 thermal/power/pressure coalescing is the model.
+
+### 5.3 Curated external provenance
+
+Examples:
+
+- BEAR profile activation;
+- capability approval/revocation;
+- resource authority changes;
+- successful application/game launch;
+- future explicitly approved high-value BEAR audit projections.
+
+These are append-only source events with strict per-event schemas and idempotency.
+
+StateMemory must not mirror BEAR's entire internal security event journal. Phase 2.4 requester credentials, signed delegations, cryptographic trust-root material, containment internals, and security-ledger state remain BEAR-owned unless BEAR deliberately defines a bounded external provenance projection.
+
+### 5.4 External owned artifacts
+
+Examples:
+
+- Allied Memory;
+- AIProgram continuity artifacts;
+- TARS conversation/runtime artifacts.
+
+StateMemory should normally retain references, hashes, versions, health/freshness metadata, or ordinary project Git evidence only. It should not copy their human/AI content into the StateMemory database.
+
+## 6. Cross-repo integration decisions
+
+## 6.1 BEAR / WorkbenchOS
+
+### Adopt now
+
+Current WorkbenchOS still emits the frozen Stage-0:
+
+- `application.launch`
+- `game.launch`
+
+curated provenance events. Rust StateMemory does not currently allow these two types. Port the frozen schemas and exact fixtures into Rust StateMemory first.
+
+The accepted fields remain:
+
+```text
+application.launch:
+  application
+  outcome
+  authority
+
+game.launch:
+  game
+  source
+  app_id
+  outcome
+  authority
+```
+
+Executable paths, command lines, shell material, arbitrary args/environment, prompts, responses, stdout/stderr, and credentials remain forbidden.
+
+### Preserve the boundary
+
+The Phase 2.4 authority/identity/containment work stays BEAR-owned.
+
+StateMemory must not read BEAR's private trust root or reconstruct current authorization from historical provenance.
+
+If a future BEAR security event needs long-term workstation history, BEAR should first expose a small curated external schema. StateMemory should never scrape the internal event journal as an integration shortcut.
+
+## 6.2 BJARKI Context
+
+BJARKI Context owns current Activity/machine/project/workspace truth.
+
+StateMemory should add a Rust Context adapter with this rule:
+
+```text
+read + validate current-v1.json
+        ↓
+reduce to privacy-safe semantic projection
+        ↓
+compare with last durable projection
+        ↓
+persist meaningful transition/history
+        ↓
+connect/watch live.sock only to accelerate reconciliation
+```
+
+This design intentionally tolerates both the current main Context event stream and the frozen Stage-0 semantic-provenance branch. StateMemory need not depend on every producer event name.
+
+Persist only bounded projections such as:
+
+- recognized machine ID/status;
+- Activity ID;
+- portable profile ID;
+- active project ID/source/confidence;
+- detected project ID/confidence/ambiguity;
+- Context health.
+
+Do not persist:
+
+- raw detector evidence;
+- process CWDs;
+- project roots copied from Context;
+- window titles;
+- terminal/browser content;
+- raw hardware fingerprints;
+- arbitrary workspace metadata.
+
+StateMemory is a read-only consumer. It never connects to Context's control socket to select/clear projects.
+
+## 6.3 TARS Desktop
+
+TARS remains a conversational/voice/session interface and is still completing its Rust cutover.
+
+StateMemory should **not** add a dedicated TARS content collector now.
+
+Forbidden by default:
+
+- microphone audio;
+- WAV files;
+- STT transcripts;
+- prompts;
+- browser responses;
+- chat URLs/content;
+- TTS text;
+- voice-template contents;
+- bridge token.
+
+Useful evidence can already come through generic system/service/project observations.
+
+After TARS Rust promotion, a separate design may define tiny content-free events if troubleshooting justifies them, for example:
+
+- runtime started/stopped;
+- selected audio route class;
+- AEC available/degraded;
+- browser bridge available/degraded;
+- wake subsystem health state.
+
+Do not pre-build that protocol.
+
+## 6.4 Allied Memory
+
+Allied Memory owns learned operational knowledge. StateMemory owns machine observation history.
+
+StateMemory may observe Allied Memory as an ordinary Git project and generated UI may link to it.
+
+StateMemory must not automatically ingest, summarize, rank, or duplicate Allied Memory Markdown as machine evidence.
+
+Allied Memory may consume StateMemory evidence when a verified machine fact becomes a reusable procedure or lesson; that direction remains explicit and governed.
+
+## 6.5 AIProgram
+
+AIProgram remains a standalone local-first continuity/handoff product.
+
+No special StateMemory adapter is needed in the near term.
+
+A future adapter is justified only if a concrete workflow needs bounded facts such as:
+
+- latest continuity snapshot identifier;
+- verification status;
+- freshness/staleness;
+- safe-to-continue boolean.
+
+Do not ingest bundle contents, prompts, reports, task text, or verification output merely because files are available.
+
+## 7. Session/toolchain observation
+
+The post-promotion systemd-vs-shell PATH difference is a real observation problem, but shell startup state must not become daemon configuration.
+
+Prefer manager-native deterministic evidence:
+
+- mise CLI/config JSON;
+- nvm installation metadata;
+- uv metadata;
+- rustup;
+- project-local environment metadata;
+- later Docker/Podman APIs;
+- Dev Container project metadata.
+
+For mise specifically, query manager state directly rather than sourcing `.zshrc` or copying an interactive PATH into the service.
+
+Model separate concepts:
+
+```text
+installed tool
+configured/requested tool
+project-selected tool
+active-on-observed-PATH tool
+```
+
+Those are not synonyms.
+
+## 8. Periodic reconciliation architecture
+
+Add one orchestration layer; do not add more daemons.
+
+Conceptual command:
+
+```text
+statememoryd reconcile
+```
+
+It should run independent adapter groups and persist coverage per group.
+
+```text
+reconcile
+  ├── compatibility/V1 scan
+  ├── Core V2 scan
+  ├── Developer V2 scan
+  ├── Toolchain adapters
+  ├── BJARKI Context reconciliation
+  └── future optional upstream adapters
+```
+
+Requirements:
+
+- one adapter failing must not erase another adapter's state;
+- degraded/unavailable sources preserve prior evidence;
+- absence is authoritative only under healthy coverage;
+- `current-v1.json` remains compatible;
+- `current-v2.json` is rebuilt after V2 groups;
+- one final summarized result describes each adapter's coverage;
+- systemd continues to use one user timer and one resident observer;
+- switching the live timer from `scan` to `reconcile` requires its own verified rollout/rollback gate.
+
+Resident/live adapters should be added only where they materially improve latency. Periodic reconciliation remains the backstop.
+
+## 9. Profiles are projections, not authorities
+
+Work, Development, Personal, Gaming, Education, and AI are useful ways to select adapters and present information, but they should not define duplicate storage schemas.
+
+Example:
+
+```text
+Development view
+  = projects
+  + Git
+  + toolchains
+  + containers
+  + BJARKI active project/profile
+  + relevant BEAR provenance
+  + system context
+
+Gaming view
+  = Steam/Lutris/Heroic
+  + Proton/Wine
+  + GPU/controller
+  + BJARKI gaming profile
+  + BEAR game.launch provenance
+  + relevant system context
+```
+
+The underlying evidence remains source-owned and generic.
+
+## 10. Upstream adapter roadmap after the core integration
+
+Use the existing `UPSTREAM_SOURCE_MAP.md` as the source-selection policy.
+
+Priority after the immediate integration work:
+
+### Development
+
+- mise;
+- Docker/Podman API;
+- Dev Container metadata;
+- additional manager-native runtimes only when installed.
+
+### Local AI
+
+- Ollama local API;
+- llama.cpp server metadata when used;
+- Hugging Face cache metadata when useful;
+- model -> runtime -> device relationships;
+- no prompts/responses.
+
+### Gaming
+
+- Steam library/application metadata;
+- installed Proton/compatibility tools;
+- later Lutris/Heroic if installed;
+- game -> launcher -> runtime relationships;
+- controller/GPU relationships;
+- no launching from StateMemory.
+
+### Desktop/everyday
+
+Refine dynamic adapters upstream-first where historical value exists:
+
+- NetworkManager;
+- PipeWire/WirePlumber;
+- UPower;
+- BlueZ;
+- systemd;
+- KDE/Baloo/KFileMetaData/KRecentDocument when a concrete use case exists.
+
+Do not replace healthy existing Core identity collectors merely to chase architectural purity. Add richer upstream adapters when they supply facts the current collector cannot safely provide.
+
+## 11. Historical correlation
+
+The long-term value of StateMemory is not raw inventory. It is bounded cross-source time correlation.
+
+Build on the existing project checkpoint/incident machinery to answer:
+
+- what changed before this project failed?;
+- what toolchain was selected?;
+- which BJARKI project/profile was current?;
+- did a BEAR-authorized action occur in the same bounded interval?;
+- did an OS/runtime/device state change?;
+- what changed before recovery?
+
+Correlation output must remain:
+
+- source-backed;
+- temporal;
+- non-causal unless causation is explicitly proven;
+- composed of durable event references;
+- free of AI-generated ranking presented as fact.
+
+## 12. Presentation
+
+Port the frozen semantic Obsidian donor after the underlying integrations are stable.
+
+Useful generated semantics:
+
+- StateMemory-owned YAML/frontmatter only;
+- project/runtime/system/context/provenance types;
+- safe project/category/status metadata;
+- `StateMemory.base` for human exploration;
+- no writes to human-owned notes;
+- no `.obsidian/` mutation.
+
+Computer Map remains a derived projection over the same normalized database. It should evolve only after evidence domains stabilize.
+
+BJARKI/TARS/model-facing views should consume the same normalized facts rather than creating a second AI-only inventory.
+
+## 13. Implementation phases
+
+### Phase A — current contract repair
+
+1. Accept frozen BEAR `application.launch` and `game.launch` provenance in Rust.
+2. Port exact fixtures/privacy/idempotency tests.
+3. Run the full local verifier.
+4. No service architecture change.
+
+### Phase B — unified reconciliation
+
+1. Add a V2 reconciliation orchestrator around existing V1/Core/Developer scans.
+2. Preserve independent coverage/failure boundaries.
+3. Leave live systemd on the existing `scan` command until shadow verification passes.
+4. Compare old scan vs reconcile behavior on the real workstation.
+5. Promote the timer only through an explicit rollback-capable gate.
+
+### Phase C — session/toolchain context
+
+1. Implement Issue #4 manager-native toolchain evidence.
+2. Start with mise because it exposed the real service-vs-shell discrepancy.
+3. Integrate the adapter into V2 reconciliation.
+4. Keep active PATH context distinct from installed/configured state.
+
+### Phase D — BJARKI Context history
+
+1. Add snapshot validation/reduction.
+2. Add durable checkpoint/projection state.
+3. Add meaningful transition history.
+4. Add optional live.sock acceleration.
+5. Verify Context can stop/restart without StateMemory failure and vice versa.
+
+### Phase E — semantic presentation
+
+1. Port semantic StateMemory frontmatter.
+2. Generate `StateMemory.base`.
+3. Extend Computer Map from real normalized V2 domains.
+4. Add context/toolchain/BEAR cross-links without turning presentation into authority.
+
+### Phase F — additional upstream domains
+
+Add Development, AI, Gaming, Desktop, Artifact, Security, Phone/remote adapters one at a time only when each source contract, privacy boundary, and coverage semantics are explicit.
+
+## 14. Immediate order
+
+The next work order is:
+
+1. BEAR application/game launch provenance repair;
+2. unified reconciliation scheduler for already-implemented V2 Core/Developer evidence;
+3. Issue #4 session/toolchain observation;
+4. BJARKI Context history adapter;
+5. semantic Obsidian/Base projection;
+6. additional upstream adapters;
+7. broader cross-domain historical diagnostics.
+
+This order first repairs a live contract gap, then activates code StateMemory already has, then adds new evidence.
+
+## 15. Explicit non-goals
+
+StateMemory will not become:
+
+- an AI agent;
+- BEAR's security ledger;
+- a second BJARKI Context daemon;
+- a shell/session manager;
+- an application/game launcher;
+- a model router;
+- TARS conversation memory;
+- an Allied Memory clone;
+- an AIProgram continuity store;
+- a full-home file index;
+- an antivirus engine;
+- a package manager;
+- a container engine;
+- a remote desktop system;
+- an authority for mutations.
+
+The target is a **small, trustworthy, local historical evidence service that makes the rest of the AI OS understandable over time**.
