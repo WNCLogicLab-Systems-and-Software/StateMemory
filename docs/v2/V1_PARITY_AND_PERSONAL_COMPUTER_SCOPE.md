@@ -58,22 +58,25 @@ Rust V2 must match the accepted `development` Python implementation before new p
 | dry-run / non-mutation behavior | implemented |
 | read-only history/query surfaces | implemented and hardened |
 
-### Stable V1 parity still to close
+### Stable V1 parity status
 
-These are present on Python `development` but do not yet have a Rust V2 counterpart with equivalent behavior:
+Stable Python `development` parity is **closed at locally verified checkpoint `359d80b` with `PASS=49 FAIL=0 SKIP=0`**.
+
+The verified Rust surface includes:
 
 - generated human-readable StateMemory views;
-- generated project dashboard/detail/category views;
-- generated runtime detail views;
-- generated daily/setup-history views;
-- System Provenance generated view;
+- project dashboard/detail/category views, including the no-metadata fallback;
+- runtime detail views;
+- Daily/Today and dated daily views;
+- Setup History;
+- System Provenance;
 - generated BEAR presentation views;
-- human-owned project metadata loading for category/status — **implemented in Rust, awaiting local verification and generated-view integration**;
-- generated-view cleanup/lifecycle behavior — **detail-note cleanup implemented in Rust, awaiting local verification and renderer integration**;
-- generated-file ownership/safety rules proving human-owned notes are untouched;
-- parity verification for the generated presentation surface.
+- human-owned project metadata loading for category/status;
+- generated-view cleanup/lifecycle behavior;
+- generated-file ownership/safety rules proving human-owned notes are untouched; and
+- deterministic Python ↔ Rust presentation comparison.
 
-These are **parity work**, not new product scope.
+The remaining migration work is operational promotion evidence: repeated real-machine shadow comparison, review of any drift, explicit promotion, and rollback readiness.
 
 ## 3. Promotion gate B — frozen Stage-0 work
 
