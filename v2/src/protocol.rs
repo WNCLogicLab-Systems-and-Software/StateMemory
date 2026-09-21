@@ -656,6 +656,26 @@ fn bear_schema(event_type: &str) -> Option<BearSchema> {
                 spec("duration_seconds", Int),
             ],
         },
+        "application.launch" => BearSchema {
+            category: "user-action",
+            required: vec![
+                spec("application", Text),
+                spec("outcome", Text),
+                spec("authority", Text),
+            ],
+            optional: vec![],
+        },
+        "game.launch" => BearSchema {
+            category: "user-action",
+            required: vec![
+                spec("game", Text),
+                spec("source", Text),
+                spec("app_id", Int),
+                spec("outcome", Text),
+                spec("authority", Text),
+            ],
+            optional: vec![],
+        },
         _ => return None,
     };
     Some(schema)
@@ -876,6 +896,124 @@ mod tests {
         assert_eq!(
             validate_bear_provenance(&fixture).unwrap_err().code,
             "forbidden_field"
+        );
+    }
+
+    #[test]
+    fn frozen_bear_user_action_fixtures_validate_exact_contract() {
+        let application: Value = serde_json::from_str(include_str!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-application-launch-valid.ndjson"
+        ))
+        .unwrap();
+        let validated_application = validate_bear_provenance(&application).unwrap();
+        assert_eq!(validated_application.category, "user-action");
+        assert_eq!(validated_application.event_type, "application.launch");
+        assert_eq!(
+            validated_application
+                .details
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["application", "authority", "outcome"])
+        );
+
+        let game: Value = serde_json::from_str(include_str!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-game-launch-valid.ndjson"
+        ))
+        .unwrap();
+        let validated_game = validate_bear_provenance(&game).unwrap();
+        assert_eq!(validated_game.category, "user-action");
+        assert_eq!(validated_game.event_type, "game.launch");
+        assert_eq!(validated_game.details["app_id"], json!(489830));
+        assert!(validated_game.details.get("appid").is_none());
+    }
+
+    #[test]
+    fn bear_user_action_allowlists_reject_executable_and_private_material() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-application-launch-valid.ndjson"
+        ))
+        .unwrap();
+
+        for (key, expected) in [
+            ("path", "unknown_detail_field"),
+            ("executable", "unknown_detail_field"),
+            ("command", "unknown_detail_field"),
+            ("cmdline", "unknown_detail_field"),
+            ("shell", "unknown_detail_field"),
+            ("args", "unknown_detail_field"),
+            ("env", "forbidden_field"),
+            ("prompt", "forbidden_field"),
+            ("response", "forbidden_field"),
+            ("model_generated_executable", "unknown_detail_field"),
+            ("unexpected", "unknown_detail_field"),
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"][key] = json!("not-allowed");
+            assert_eq!(
+                validate_bear_provenance(&candidate).unwrap_err().code,
+                expected,
+                "unexpected validation result for {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn bear_user_action_game_contract_rejects_appid_missing_and_malformed_values() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-game-launch-valid.ndjson"
+        ))
+        .unwrap();
+
+        let mut bad_name = fixture.clone();
+        let app_id = bad_name["details"]
+            .as_object_mut()
+            .unwrap()
+            .remove("app_id")
+            .unwrap();
+        bad_name["details"]["appid"] = app_id;
+        assert_eq!(
+            validate_bear_provenance(&bad_name).unwrap_err().code,
+            "unknown_detail_field"
+        );
+
+        for (field, value, expected) in [
+            ("app_id", json!("489830"), "invalid_integer"),
+            ("app_id", json!(true), "invalid_integer"),
+            ("app_id", json!(-1), "invalid_integer"),
+            ("game", json!(489830), "invalid_text"),
+            ("source", json!({}), "invalid_text"),
+            ("outcome", json!(false), "invalid_text"),
+            ("authority", json!([]), "invalid_text"),
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"][field] = value;
+            assert_eq!(
+                validate_bear_provenance(&candidate).unwrap_err().code,
+                expected,
+                "unexpected validation result for {field}"
+            );
+        }
+
+        let application: Value = serde_json::from_str(include_str!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-application-launch-valid.ndjson"
+        ))
+        .unwrap();
+        let mut missing = application.clone();
+        missing["details"]
+            .as_object_mut()
+            .unwrap()
+            .remove("application");
+        assert_eq!(
+            validate_bear_provenance(&missing).unwrap_err().code,
+            "missing_detail_field"
+        );
+
+        let mut malformed = application;
+        malformed["details"]["application"] = json!(123);
+        assert_eq!(
+            validate_bear_provenance(&malformed).unwrap_err().code,
+            "invalid_text"
         );
     }
 
