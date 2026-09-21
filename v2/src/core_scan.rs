@@ -92,6 +92,7 @@ pub fn run_core_scan_with_paths(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn run_core_scan_with_paths_deferred_snapshot(
     database_path: &Path,
     observed_at: &str,
