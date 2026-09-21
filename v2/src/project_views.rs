@@ -553,7 +553,7 @@ fn category_link_target(category: &str) -> String {
 }
 
 fn category_filename(category: &str) -> String {
-    let replaced = category.replace('/', " - ").replace('\\', " - ");
+    let replaced = category.replace(['/', '\\'], " - ");
     let sanitized = replaced
         .chars()
         .map(|character| {
