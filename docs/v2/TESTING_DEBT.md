@@ -426,6 +426,27 @@ These checks apply to work added after the locally verified recovery-correlation
 - [x] Rust tests and Clippy remain green
 - [x] all V1/Core/Developer/historical/grouped/failure/window/recovery regression gates remain green
 
+## Read-only query hardening verification debt
+
+These checks apply to work added after the locally verified project-incident-index checkpoint `74061c3`.
+
+- [ ] shared query opener uses SQLite `SQLITE_OPEN_READ_ONLY`
+- [ ] shared query opener enables `PRAGMA query_only=ON`
+- [ ] opening a missing database for read fails without creating the file
+- [ ] mutation through the shared read-only connection is rejected
+- [ ] V1 event/state/coverage/revision read helpers use the shared read-only opener
+- [ ] V2 state/coverage/revision read helpers use the shared read-only opener
+- [ ] V1 history queries have no writable SQLite open
+- [ ] V2 history queries have no writable SQLite open
+- [ ] project checkpoint lookup/recovery lookup use read-only connections
+- [ ] project diagnostic correlation has no writable SQLite open
+- [ ] project incident history uses the shared read-only opener
+- [ ] query-only CLI commands leave a missing database path absent
+- [ ] missing-database read failure does not initialize schema or directories
+- [ ] intended mutation paths remain writable and existing persistence tests stay green
+- [ ] Rust format/check/test/build and Clippy remain green
+- [ ] all V1/Core/Developer/historical/grouped/failure/window/recovery/incident regression gates remain green
+
 ## One-command local verification
 
 Run from the repository root:
