@@ -280,3 +280,15 @@ Observed immediately after activation:
 - Python V1 units remain preserved in `promotion-bundle-003` for rollback.
 
 Post-promotion acceptance remains pending confirmation that the scheduled scan completes successfully and the timer returns to its normal waiting state.
+
+
+## Post-promotion operational acceptance
+
+The first two live Rust V2 scans completed successfully after promotion:
+
+- scan service returned `Result=success` and `ExecMainStatus=0`;
+- timer returned to `active/waiting`;
+- resident observer remained `active/running`;
+- durable database and `current-v1.json` were updated.
+
+One environment-parity follow-up remains before closing migration: live systemd scans reported 25 runtimes and 124 generated files, while the accepted interactive-shell shadow campaign reported 29 runtimes and 128 generated files. The matching four-count delta suggests PATH/runtime discovery differences between the user-systemd manager environment and the interactive shell. No rollback is indicated; identify the four runtime subjects and environment source before final closure.
