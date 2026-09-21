@@ -407,6 +407,8 @@ Query-only SQLite access is enforced at the connection boundary. Read helpers an
 
 Checkpoint persistence is also mutation-gated: argument validation and V1 project/evidence resolution must succeed before V2 extension initialization. Invalid or nonexistent project checkpoint requests must not create V2 schema state.
 
+Developer removal authority is coverage-gated. The current V1 project-row set is not treated as authoritative unless the V1 `projects` collector reports healthy coverage. Missing/degraded/unavailable project coverage may contribute partial evidence but cannot prove absence or authorize removal of previously persisted Developer state. Healthy zero-project coverage is the explicit authoritative-empty case.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
