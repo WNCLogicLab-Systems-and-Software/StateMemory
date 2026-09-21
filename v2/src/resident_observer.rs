@@ -1,0 +1,451 @@
+use crate::config::ObserverConfig;
+use crate::linux_inotify::{LinuxInotify, DEFAULT_WATCH_MASK};
+use crate::live_server::{publish_event_ids, LiveEventServer, LiveServerError};
+use crate::targeted_observation::{run_targeted_observation, TargetedObservationError};
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+const DESCRIPTOR_PATHS: &[&str] = &[
+    "package.json",
+    "package-lock.json",
+    ".nvmrc",
+    ".node-version",
+    "pyproject.toml",
+    "uv.lock",
+    "requirements.txt",
+    ".python-version",
+    ".venv/pyvenv.cfg",
+    "venv/pyvenv.cfg",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    "project.godot",
+];
+
+#[derive(Debug, Clone)]
+pub struct DebouncedCollectorQueue {
+    delay: Duration,
+    deadlines: HashMap<String, Duration>,
+}
+
+impl DebouncedCollectorQueue {
+    pub fn new(delay_ms: u64) -> Self {
+        Self {
+            delay: Duration::from_millis(delay_ms),
+            deadlines: HashMap::new(),
+        }
+    }
+
+    pub fn note_at(&mut self, key: impl Into<String>, now: Duration) {
+        self.deadlines.insert(key.into(), now + self.delay);
+    }
+
+    pub fn ready_at(&mut self, now: Duration) -> Vec<String> {
+        let mut ready = self
+            .deadlines
+            .iter()
+            .filter_map(|(key, deadline)| (*deadline <= now).then_some(key.clone()))
+            .collect::<Vec<_>>();
+        ready.sort();
+        for key in &ready {
+            self.deadlines.remove(key);
+        }
+        ready
+    }
+}
+
+pub fn classify_changed_path(path: &Path, config: &ObserverConfig) -> BTreeSet<String> {
+    let changed = normalized(path);
+
+    if within(&changed, &normalized(&config.generated_root))
+        || within(&changed, &normalized(&config.export_root()))
+    {
+        return BTreeSet::new();
+    }
+
+    let nvm_root = normalized(&config.nvm_root());
+    if config.provenance.nvm_enabled && within(&changed, &nvm_root) {
+        return singleton("nvm");
+    }
+
+    let uv_root = normalized(&config.uv_root());
+    if config.provenance.uv_enabled && within(&changed, &uv_root) {
+        return singleton("uv");
+    }
+
+    let rustup_root = normalized(&config.rustup_root());
+    if config.provenance.rustup_enabled && within(&changed, &rustup_root) {
+        return singleton("rustup");
+    }
+
+    let projects = normalized(&config.projects_root);
+    if changed == projects {
+        return singleton("projects");
+    }
+    if !within(&changed, &projects) {
+        return BTreeSet::new();
+    }
+
+    let Ok(relative) = changed.strip_prefix(&projects) else {
+        return BTreeSet::new();
+    };
+    let parts = relative.components().collect::<Vec<_>>();
+    if parts.len() == 1 {
+        return singleton("projects");
+    }
+
+    let inner = parts[1..]
+        .iter()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+
+    if inner == ".git" || inner.starts_with(".git/") {
+        return singleton("projects");
+    }
+
+    if config.provenance.project_environments_enabled
+        && matches!(inner.as_str(), ".venv/pyvenv.cfg" | "venv/pyvenv.cfg")
+    {
+        return singleton("project-python-environments");
+    }
+
+    if config.provenance.project_descriptors && DESCRIPTOR_PATHS.contains(&inner.as_str()) {
+        return singleton("project-descriptors");
+    }
+
+    BTreeSet::new()
+}
+
+pub fn approved_watch_paths(config: &ObserverConfig) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let projects = &config.projects_root;
+
+    if projects.is_dir() {
+        paths.push(projects.clone());
+
+        let mut project_dirs = fs::read_dir(projects)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        project_dirs.sort_by_key(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        });
+
+        for project in project_dirs {
+            paths.push(project.clone());
+            let mut relatives = vec![
+                PathBuf::from(".git"),
+                PathBuf::from(".git/refs/heads"),
+                PathBuf::from(".git/refs/remotes"),
+            ];
+            if config.provenance.project_environments_enabled {
+                relatives.extend(
+                    config
+                        .provenance
+                        .project_environment_names
+                        .iter()
+                        .map(PathBuf::from),
+                );
+            }
+
+            for relative in relatives {
+                let candidate = project.join(relative);
+                if candidate.is_dir() {
+                    paths.push(candidate);
+                }
+            }
+        }
+    }
+
+    if config.provenance.nvm_enabled {
+        let root = config.nvm_root();
+        for candidate in [root.clone(), root.join("versions/node")] {
+            if candidate.is_dir() {
+                paths.push(candidate);
+            }
+        }
+    }
+
+    if config.provenance.uv_enabled {
+        let root = config.uv_root();
+        if root.is_dir() {
+            paths.push(root);
+        }
+    }
+
+    if config.provenance.rustup_enabled {
+        let root = config.rustup_root();
+        for candidate in [root.clone(), root.join("toolchains")] {
+            if candidate.is_dir() {
+                paths.push(candidate);
+            }
+        }
+    }
+
+    let mut unique = BTreeMap::new();
+    for path in paths {
+        unique.insert(normalized(&path).to_string_lossy().into_owned(), path);
+    }
+    unique.into_values().collect()
+}
+
+#[derive(Debug)]
+pub enum ResidentObserverError {
+    Io(std::io::Error),
+    Targeted(TargetedObservationError),
+    Live(LiveServerError),
+}
+
+impl fmt::Display for ResidentObserverError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::Targeted(error) => write!(formatter, "{error}"),
+            Self::Live(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ResidentObserverError {}
+
+impl From<std::io::Error> for ResidentObserverError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<TargetedObservationError> for ResidentObserverError {
+    fn from(value: TargetedObservationError) -> Self {
+        Self::Targeted(value)
+    }
+}
+
+impl From<LiveServerError> for ResidentObserverError {
+    fn from(value: LiveServerError) -> Self {
+        Self::Live(value)
+    }
+}
+
+pub struct ResidentObserver {
+    config: ObserverConfig,
+    queue: DebouncedCollectorQueue,
+    watcher: Option<LinuxInotify>,
+}
+
+impl ResidentObserver {
+    pub fn new(config: ObserverConfig, delay_ms: u64) -> Self {
+        Self {
+            config,
+            queue: DebouncedCollectorQueue::new(delay_ms),
+            watcher: None,
+        }
+    }
+
+    pub fn run(
+        &mut self,
+        stop: &AtomicBool,
+        event_server: Option<&LiveEventServer>,
+    ) -> Result<(), ResidentObserverError> {
+        self.rebuild_watches()?;
+        let started = Instant::now();
+
+        while !stop.load(Ordering::Acquire) {
+            let events = match self.watcher.as_mut() {
+                Some(watcher) => watcher.read(100)?,
+                None => Vec::new(),
+            };
+            let now = started.elapsed();
+
+            for event in events {
+                for key in classify_changed_path(&event.path, &self.config) {
+                    self.queue.note_at(key, now);
+                }
+            }
+
+            for key in self.queue.ready_at(now) {
+                let observed_at = utc_now();
+                let event_ids = run_targeted_observation(
+                    &self.config.database_path,
+                    &key,
+                    &self.config,
+                    &observed_at,
+                )?;
+
+                if let Some(server) = event_server {
+                    publish_event_ids(&self.config.database_path, &event_ids, server)?;
+                }
+
+                if key == "projects" {
+                    self.rebuild_watches()?;
+                }
+            }
+        }
+
+        self.close();
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        if let Some(mut watcher) = self.watcher.take() {
+            watcher.close();
+        }
+    }
+
+    fn rebuild_watches(&mut self) -> Result<(), ResidentObserverError> {
+        self.close();
+        let mut watcher = LinuxInotify::new()?;
+        for path in approved_watch_paths(&self.config) {
+            let _ = watcher.add_watch(&path, DEFAULT_WATCH_MASK);
+        }
+        self.watcher = Some(watcher);
+        Ok(())
+    }
+}
+
+impl Drop for ResidentObserver {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn utc_now() -> String {
+    let now: DateTime<Utc> = SystemTime::now().into();
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn singleton(value: &str) -> BTreeSet<String> {
+    BTreeSet::from([value.to_owned()])
+}
+
+fn normalized(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("/"))
+        .join(path)
+}
+
+fn within(path: &Path, root: &Path) -> bool {
+    path.strip_prefix(root).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ObserverConfig, ProvenanceConfig};
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn make_config(root: &Path) -> ObserverConfig {
+        ObserverConfig {
+            database_path: root.join("state/statememory.db"),
+            projects_root: root.join("Projects"),
+            generated_root: root.join("Knowledge/LogicLab/Generated"),
+            project_metadata_path: root.join("projects.json"),
+            provenance: ProvenanceConfig {
+                nvm_root: Some(root.join("nvm")),
+                uv_root: Some(root.join("uv")),
+                rustup_root: Some(root.join("rustup")),
+                ..ProvenanceConfig::default()
+            },
+        }
+    }
+
+    #[test]
+    fn debounce_collapses_many_events_for_one_collector() {
+        let mut queue = DebouncedCollectorQueue::new(250);
+        for index in 0..20 {
+            queue.note_at("projects", Duration::from_millis(index));
+        }
+
+        assert!(queue.ready_at(Duration::from_millis(200)).is_empty());
+        assert_eq!(
+            queue.ready_at(Duration::from_millis(300)),
+            vec!["projects".to_owned()]
+        );
+        assert!(queue.ready_at(Duration::from_secs(1)).is_empty());
+    }
+
+    #[test]
+    fn classifier_ignores_generated_and_export_writes() {
+        let root = tempdir().unwrap();
+        let config = make_config(root.path());
+
+        assert!(classify_changed_path(
+            &config.generated_root.join("Systems/BEAR Runtime.md"),
+            &config
+        )
+        .is_empty());
+        assert!(
+            classify_changed_path(&config.export_root().join("current-v1.json"), &config)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn classifier_routes_only_approved_project_and_manager_paths() {
+        let root = tempdir().unwrap();
+        let config = make_config(root.path());
+        let project = config.projects_root.join("WorkbenchOS");
+
+        assert_eq!(
+            classify_changed_path(&project.join(".git/HEAD"), &config),
+            singleton("projects")
+        );
+        assert_eq!(
+            classify_changed_path(&project.join("Cargo.toml"), &config),
+            singleton("project-descriptors")
+        );
+        assert_eq!(
+            classify_changed_path(&project.join(".venv/pyvenv.cfg"), &config),
+            singleton("project-python-environments")
+        );
+        assert_eq!(
+            classify_changed_path(&config.nvm_root().join("versions/node"), &config),
+            singleton("nvm")
+        );
+        assert!(classify_changed_path(&project.join("src/main.rs"), &config).is_empty());
+    }
+
+    #[test]
+    fn approved_watches_are_bounded_and_skip_source_tree() {
+        let root = tempdir().unwrap();
+        let config = make_config(root.path());
+        let project = config.projects_root.join("WorkbenchOS");
+
+        fs::create_dir_all(project.join(".git/refs/heads")).unwrap();
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(project.join(".venv")).unwrap();
+        fs::create_dir_all(config.nvm_root()).unwrap();
+
+        let watched = approved_watch_paths(&config)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+
+        assert!(watched.contains(&config.projects_root));
+        assert!(watched.contains(&project));
+        assert!(watched.contains(&project.join(".git")));
+        assert!(watched.contains(&project.join(".git/refs/heads")));
+        assert!(watched.contains(&project.join(".venv")));
+        assert!(!watched.contains(&project.join("src")));
+        assert!(!watched.contains(&config.generated_root));
+        assert!(!watched.contains(&config.export_root()));
+    }
+}

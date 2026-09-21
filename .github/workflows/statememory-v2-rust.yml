@@ -1,0 +1,53 @@
+name: StateMemory V2 Rust
+
+# Hosted Actions are intentionally manual-only while the project is operating
+# in offline-verification mode. See docs/v2/TESTING_DEBT.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: statememory-v2-rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust parity foundation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup component add rustfmt
+
+      - name: Format migration checkout
+        run: cargo fmt --manifest-path v2/Cargo.toml
+
+      - name: Check locked dependencies
+        run: cargo check --manifest-path v2/Cargo.toml --locked
+
+      - name: Test
+        run: cargo test --manifest-path v2/Cargo.toml --locked
+
+      - name: Build
+        run: cargo build --manifest-path v2/Cargo.toml --locked
+
+      - name: Daemon identity smoke
+        run: cargo run --manifest-path v2/Cargo.toml --locked --quiet
+
+      - name: V1 to V2 shadow snapshot parity
+        run: |
+          python3 v2/tools/shadow_compare.py \
+            --v2-binary "$GITHUB_WORKSPACE/v2/target/debug/statememoryd" \
+            --projects-root "$GITHUB_WORKSPACE"
+
+      - name: Require committed rustfmt output
+        run: git diff --exit-code -- v2

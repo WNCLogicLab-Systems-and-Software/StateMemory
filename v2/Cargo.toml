@@ -1,0 +1,29 @@
+[package]
+name = "statememory-v2"
+version = "2.0.0-alpha.0"
+edition = "2021"
+rust-version = "1.80"
+description = "StateMemory V2 local observation and provenance daemon"
+publish = false
+
+[lib]
+name = "statememory"
+path = "src/lib.rs"
+
+[[bin]]
+name = "statememoryd"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+libc = "0.2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

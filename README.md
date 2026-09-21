@@ -6,6 +6,33 @@ It records bounded evidence about workstation setup, software/runtime changes, p
 
 StateMemory does **not** automatically install, remove, update, clean, move, repair, activate, execute, or reconfigure workstation resources.
 
+## Current implementation status
+
+**Rust V2 is the accepted live StateMemory implementation.** The live user service runs the promoted `statememoryd` binary from:
+
+```text
+~/.local/libexec/logiclab-statememory/statememoryd
+```
+
+Promotion followed stable Python V1 parity verification, a 13/13 zero-difference real-workstation shadow campaign, guarded rollback preparation, and successful post-promotion live scans. The canonical pre-promotion Rust code checkpoint passed the full local verifier with `PASS=56 FAIL=0 SKIP=0`.
+
+The Python implementation under `src/statememory/` is intentionally preserved as the V1 regression/reference and rollback-era implementation. It is **not** the active service authority. Historical Python command examples below remain useful for regression, recovery, and contract comparison; new runtime development should target `v2/`.
+
+Current development checks:
+
+```bash
+cargo build --manifest-path v2/Cargo.toml --locked
+bash v2/tools/verify_local.sh
+```
+
+Current live-service checks:
+
+```bash
+systemctl --user status logiclab-statememory-observer.service --no-pager -l
+systemctl --user status logiclab-statememory-scan.timer --no-pager -l
+```
+
+
 ## StateMemory ↔ BEAR v1 boundary
 
 The v1 integration keeps authority deliberately separated:

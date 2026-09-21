@@ -1,0 +1,233 @@
+use crate::storage::StorageError;
+use crate::v2_storage::{delete_v2_state, get_v2_state, put_v2_state, record_v2_event, NewV2Event};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V2ObservationResult {
+    pub changed: bool,
+    pub event_id: Option<i64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_v2_observation(
+    database_path: &Path,
+    state_type: &str,
+    subject: &str,
+    state: &Value,
+    observed_at: &str,
+    category: &str,
+    first_event_type: &str,
+    changed_event_type: &str,
+    source: &str,
+    ignored_fields: &[&str],
+) -> Result<V2ObservationResult, StorageError> {
+    let previous = get_v2_state(database_path, state_type, subject)?;
+    if previous.as_ref() == Some(state) {
+        return Ok(V2ObservationResult {
+            changed: false,
+            event_id: None,
+        });
+    }
+
+    if let Some(previous_state) = &previous {
+        if comparable(previous_state, ignored_fields) == comparable(state, ignored_fields) {
+            put_v2_state(database_path, state_type, subject, observed_at, state)?;
+            return Ok(V2ObservationResult {
+                changed: false,
+                event_id: None,
+            });
+        }
+    }
+
+    let event_type = if previous.is_none() {
+        first_event_type
+    } else {
+        changed_event_type
+    };
+    let details = json!({
+        "changed_fields": changed_fields(previous.as_ref(), state, ignored_fields),
+        "state_type": state_type,
+    });
+
+    let event_id = record_v2_event(
+        database_path,
+        NewV2Event {
+            occurred_at: observed_at,
+            recorded_at: observed_at,
+            event_type,
+            category,
+            subject,
+            source,
+            confidence: "direct",
+            before_state: previous.as_ref(),
+            after_state: Some(state),
+            details: Some(&details),
+        },
+    )?;
+    put_v2_state(database_path, state_type, subject, observed_at, state)?;
+
+    Ok(V2ObservationResult {
+        changed: true,
+        event_id: Some(event_id),
+    })
+}
+
+pub struct RemoveV2Observation<'a> {
+    pub state_type: &'a str,
+    pub subject: &'a str,
+    pub previous_state: &'a Value,
+    pub observed_at: &'a str,
+    pub category: &'a str,
+    pub event_type: &'a str,
+    pub source: &'a str,
+}
+
+pub fn remove_v2_observation(
+    database_path: &Path,
+    removal: RemoveV2Observation<'_>,
+) -> Result<i64, StorageError> {
+    let details = json!({
+        "state_type": removal.state_type,
+    });
+    let event_id = record_v2_event(
+        database_path,
+        NewV2Event {
+            occurred_at: removal.observed_at,
+            recorded_at: removal.observed_at,
+            event_type: removal.event_type,
+            category: removal.category,
+            subject: removal.subject,
+            source: removal.source,
+            confidence: "direct",
+            before_state: Some(removal.previous_state),
+            after_state: None,
+            details: Some(&details),
+        },
+    )?;
+    delete_v2_state(database_path, removal.state_type, removal.subject)?;
+    Ok(event_id)
+}
+
+fn comparable(state: &Value, ignored_fields: &[&str]) -> Value {
+    let Some(object) = state.as_object() else {
+        return state.clone();
+    };
+    Value::Object(
+        object
+            .iter()
+            .filter(|(key, _)| !ignored_fields.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Map<_, _>>(),
+    )
+}
+
+fn changed_fields(before: Option<&Value>, after: &Value, ignored_fields: &[&str]) -> Vec<String> {
+    let before = before.and_then(Value::as_object);
+    let after = after.as_object();
+    let mut keys = BTreeSet::new();
+
+    if let Some(before) = before {
+        keys.extend(before.keys().cloned());
+    }
+    if let Some(after) = after {
+        keys.extend(after.keys().cloned());
+    }
+
+    keys.into_iter()
+        .filter(|key| !ignored_fields.contains(&key.as_str()))
+        .filter(|key| {
+            before.and_then(|object| object.get(key)) != after.and_then(|object| object.get(key))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{current_revision, initialize_database};
+    use crate::v2_storage::{initialize_v2_extension, v2_current_revision};
+    use tempfile::tempdir;
+
+    #[test]
+    fn v2_observation_does_not_advance_v1_revision() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        let state = json!({"kernel_release": "7.0.0-31-generic"});
+        let result = record_v2_observation(
+            &database,
+            "core-os",
+            "system:os",
+            &state,
+            "2026-09-20T19:40:00Z",
+            "system",
+            "core_state_discovered",
+            "core_state_changed",
+            "statememory-v2-core",
+            &[],
+        )
+        .unwrap();
+
+        assert!(result.changed);
+        assert_eq!(current_revision(&database).unwrap(), 0);
+        assert_eq!(v2_current_revision(&database).unwrap(), 1);
+    }
+
+    #[test]
+    fn ignored_dynamic_field_updates_state_without_new_event() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        let first = json!({
+            "type": "x86_pkg_temp",
+            "temperature_millicelsius": 45000
+        });
+        record_v2_observation(
+            &database,
+            "core-thermal",
+            "thermal:thermal_zone0",
+            &first,
+            "2026-09-20T19:40:00Z",
+            "system",
+            "core_state_discovered",
+            "core_state_changed",
+            "statememory-v2-core",
+            &["temperature_millicelsius"],
+        )
+        .unwrap();
+        let revision = v2_current_revision(&database).unwrap();
+
+        let second = json!({
+            "type": "x86_pkg_temp",
+            "temperature_millicelsius": 47000
+        });
+        let result = record_v2_observation(
+            &database,
+            "core-thermal",
+            "thermal:thermal_zone0",
+            &second,
+            "2026-09-20T19:41:00Z",
+            "system",
+            "core_state_discovered",
+            "core_state_changed",
+            "statememory-v2-core",
+            &["temperature_millicelsius"],
+        )
+        .unwrap();
+
+        assert!(!result.changed);
+        assert_eq!(v2_current_revision(&database).unwrap(), revision);
+        assert_eq!(
+            get_v2_state(&database, "core-thermal", "thermal:thermal_zone0")
+                .unwrap()
+                .unwrap()["temperature_millicelsius"],
+            47000
+        );
+    }
+}

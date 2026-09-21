@@ -1,0 +1,330 @@
+# StateMemory V2 — Shadow and Promotion Runbook
+
+Status: stable Python V1 parity is locally verified at `359d80b` with
+`PASS=49 FAIL=0 SKIP=0`.
+
+Python V1 remains the active authority until real-machine shadow evidence is
+reviewed and promotion is explicitly approved.
+
+This runbook does **not** define a mandatory run count or soak duration. Those
+acceptance criteria are deliberately supplied by the human operator.
+
+## 1. Build the Rust binary
+
+From the repository root:
+
+```bash
+cargo build --manifest-path v2/Cargo.toml --locked
+```
+
+The expected binary is:
+
+```text
+v2/target/debug/statememoryd
+```
+
+## 2. Run one isolated comparison
+
+```bash
+python3 v2/tools/shadow_compare.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/single
+```
+
+The comparison gives Python V1 and Rust V2 separate databases and Generated
+trees. It compares:
+
+- `current-v1.json`;
+- every generated Markdown path;
+- every generated Markdown file's exact bytes.
+
+A mismatch report exposes relative paths, hashes, and the first differing line.
+It does not print generated note contents.
+
+## 3. Accumulate repeated real-machine evidence
+
+`shadow_campaign.py` repeats the isolated comparison and records:
+
+- one directory per run;
+- the complete comparison report for each run;
+- append-only `campaign.jsonl`;
+- cumulative `summary.json`.
+
+Example only — two hours sampled every ten minutes:
+
+```bash
+python3 v2/tools/shadow_campaign.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/campaign-001 \
+  --runs 13 \
+  --interval-seconds 600
+```
+
+Example only — approximately one day sampled hourly:
+
+```bash
+python3 v2/tools/shadow_campaign.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/campaign-001 \
+  --runs 25 \
+  --interval-seconds 3600
+```
+
+These are examples, not StateMemory policy.
+
+If a long campaign is interrupted after at least one completed run, continue the
+same append-only ledger with `--resume` and a new count of additional runs:
+
+```bash
+python3 v2/tools/shadow_campaign.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/campaign-001 \
+  --runs 6 \
+  --interval-seconds 600 \
+  --resume
+```
+
+Without `--resume`, a workspace that already contains campaign evidence is
+rejected rather than overwritten or appended ambiguously.
+
+The campaign does not stop or modify the active Python service.
+
+## 4. Evaluate explicit acceptance criteria
+
+Use the criteria chosen for that campaign.
+
+Example only:
+
+```bash
+python3 v2/tools/shadow_readiness.py \
+  --campaign-workspace ~/statememory-shadow/campaign-001 \
+  --min-runs 25 \
+  --min-span-seconds 86400
+```
+
+Readiness requires all of the following:
+
+- the requested minimum run count;
+- the requested minimum observed span;
+- every completed comparison equal;
+- zero mismatch runs;
+- zero error runs;
+- an uninterrupted campaign.
+
+The tool reports `ready: true|false`; it does not promote anything.
+
+## 5. Run read-only promotion preflight
+
+After a campaign meets the chosen criteria:
+
+```bash
+python3 v2/tools/promotion_preflight.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --campaign-workspace ~/statememory-shadow/campaign-001 \
+  --min-runs 25 \
+  --min-span-seconds 86400 \
+  --evidence-out ~/statememory-shadow/campaign-001/promotion-preflight.json
+```
+
+The preflight checks:
+
+- shadow readiness;
+- Rust binary availability/executability;
+- current StateMemory database and `current-v1.json`;
+- exact hashes of the three current user unit files for rollback;
+- current user-systemd state through read-only queries;
+- Rust systemd generation in `--dry-run` mode.
+
+The preflight does **not** invoke:
+
+- `enable`;
+- `disable`;
+- `start`;
+- `stop`;
+- `restart`;
+- `daemon-reload`;
+- `mask` or `unmask`.
+
+## 6. Prepare a promotion/rollback bundle
+
+A passing preflight can be converted into a preparation-only bundle:
+
+```bash
+python3 v2/tools/promotion_bundle.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --campaign-workspace ~/statememory-shadow/campaign-001 \
+  --min-runs 25 \
+  --min-span-seconds 86400 \
+  --output-dir ~/statememory-shadow/promotion-bundle-001
+```
+
+The bundle contains:
+
+```text
+preflight.json
+manifest.json
+README.txt
+proposed/
+  systemd/user/
+rollback/
+  systemd/user/
+  state/statememory.db
+  state/export/current-v1.json
+ACTIVATION_PLAN.sh
+ROLLBACK_PLAN.sh
+```
+
+The SQLite backup uses SQLite's backup API rather than copying a live database
+file byte-for-byte.
+
+The current live unit files are copied exactly into the rollback bundle. The
+proposed Rust units are rendered into the bundle, **not** into
+`~/.config/systemd/user`.
+
+Creating the bundle does not activate Rust V2.
+
+## 7. Human review before promotion
+
+Before any service switch:
+
+1. review `summary.json` and any individual comparison reports;
+2. review `promotion-preflight.json`;
+3. verify `manifest.json` hashes;
+4. inspect all proposed Rust unit files;
+5. inspect `ACTIVATION_PLAN.sh`;
+6. inspect `ROLLBACK_PLAN.sh`;
+7. keep the rollback bundle available locally.
+
+Only then should activation be explicitly approved and performed.
+
+## 8. Promotion boundary
+
+Promotion is an operational decision, not an automatic StateMemory action.
+
+Until activation is explicitly approved:
+
+```text
+Python V1 = active service authority
+Rust V2   = isolated comparison candidate
+```
+
+After promotion, V1 remains recoverable through the captured rollback units and
+durable-state backup until V2 operation is accepted.
+
+
+## Accepted real-machine shadow evidence — September 21, 2026
+
+Campaign `campaign-002` completed with:
+
+- 13 completed runs
+- 13 equal runs
+- 0 mismatches
+- 0 errors
+- 7,552 seconds of observed span
+- `interrupted=false`
+
+This campaign is the accepted pre-promotion real-machine shadow evidence for the current Rust V2 candidate. Python V1 remains authoritative until explicit promotion.
+
+
+## Promotion preflight accepted on September 21, 2026
+
+The read-only preflight for accepted campaign `campaign-002` passed all checks:
+
+- shadow readiness: passed
+- current database and snapshot: present
+- rollback unit hashes: available
+- live unit directory: writable
+- user-systemd state: readable
+- Rust V2 binary: executable
+- Rust systemd preview: safe
+- mutation performed: false
+
+Python V1 remained authoritative after this check.
+
+
+## Promotion bundle hardening verified at `0af273a`
+
+The hardened deployment boundary passed the complete local verifier with
+`PASS=56 FAIL=0 SKIP=0`.
+
+The promotion bundle now:
+
+- stages the exact verified Rust binary;
+- targets `~/.local/libexec/logiclab-statememory/statememoryd`;
+- avoids live dependence on the repository `target/debug` path;
+- stops the timer, scan service, and observer before replacement;
+- verifies live rollback-unit hashes and staged artifact hashes before switching;
+- preserves/restores or removes the prior deployment binary correctly on rollback.
+
+The earlier `promotion-bundle-002` is superseded. Use a newly generated hardened bundle such as `promotion-bundle-003`.
+
+
+## Live Rust V2 promotion — September 21, 2026
+
+The guarded `promotion-bundle-003/ACTIVATION_PLAN.sh` was executed successfully.
+
+Observed immediately after activation:
+
+- `logiclab-statememory-observer.service` running Rust V2 from `~/.local/libexec/logiclab-statememory/statememoryd`;
+- deployed binary SHA-256 `c1899c2b8b9b2ff1fea4e5ba30a5b3d3d11a1c7513824d3e52d3541dcc70e086`, matching the accepted shadow-tested binary;
+- observer and scan units both reference the stable deployment path rather than the repository build tree;
+- timer remained active and fired its first scheduled Rust scan shortly after activation;
+- Python V1 units remain preserved in `promotion-bundle-003` for rollback.
+
+Post-promotion acceptance remains pending confirmation that the scheduled scan completes successfully and the timer returns to its normal waiting state.
+
+
+## Post-promotion operational acceptance
+
+The first two live Rust V2 scans completed successfully after promotion:
+
+- scan service returned `Result=success` and `ExecMainStatus=0`;
+- timer returned to `active/waiting`;
+- resident observer remained `active/running`;
+- durable database and `current-v1.json` were updated.
+
+One environment-parity follow-up remains before closing migration: live systemd scans reported 25 runtimes and 124 generated files, while the accepted interactive-shell shadow campaign reported 29 runtimes and 128 generated files. The matching four-count delta suggests PATH/runtime discovery differences between the user-systemd manager environment and the interactive shell. No rollback is indicated; identify the four runtime subjects and environment source before final closure.
+
+
+## Migration accepted — Rust V2 live authority
+
+The Python V1 to Rust V2 service migration is accepted.
+
+Post-promotion evidence established:
+
+- repeated live Rust scans completed with `Result=success` and exit status 0;
+- the scan timer returned to `active/waiting`;
+- the resident Rust observer remained `active/running`;
+- the live database and `current-v1.json` continued updating;
+- the deployed Rust binary matched the accepted shadow-tested SHA-256;
+- live systemd units reference the stable user-local deployment binary.
+
+The remaining runtime-count difference is not a Rust parity defect. The accepted
+interactive-shell shadow environment exposed user toolchain directories that the
+user-systemd manager PATH does not expose. Seven shell-only runtime identities
+came from mise/user-local paths. Three live-only Rust path identities are
+previously known executable-backed path states retained by StateMemory after they
+leave the current service PATH. NVM active-on-PATH differences follow the same
+environment boundary.
+
+Do not hard-code volatile shell-manager version directories into the StateMemory
+service unit merely to make service PATH equal an interactive shell. Treat
+interactive/session toolchain observation as a separate post-migration feature.
+
+At this point:
+
+```text
+Rust V2   = active StateMemory service authority
+Python V1 = preserved rollback/reference implementation
+```
+
+Keep `promotion-bundle-003` available until the Rust live deployment has had a
+reasonable operational acceptance period.

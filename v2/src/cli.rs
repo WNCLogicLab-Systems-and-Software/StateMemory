@@ -1,0 +1,1693 @@
+use crate::apt_history::parse_apt_history;
+use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
+use crate::bear_views::render_bear_views_safely;
+use crate::checkpoints::{
+    compare_project_to_latest_checkpoint, latest_project_checkpoint, record_project_checkpoint,
+    CheckpointError, CheckpointSuccessSource, ProjectCheckpoint, ProjectCheckpointDiff,
+    ProjectCheckpointRequest,
+};
+use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
+use crate::computer_map::build_computer_map;
+use crate::config::{
+    config_history_start, default_config_path, default_database_path, expand_user_path,
+    load_observer_config, ConfigError,
+};
+use crate::core_scan::{run_core_scan, CoreScanError};
+use crate::correlation::{
+    diagnose_project_since_checkpoint_with_window, diagnose_project_since_known_good_with_window,
+    diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
+};
+use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
+use crate::history::{summarize_history, summary_to_json};
+use crate::importer::{import_event_candidates, ImportError};
+use crate::incidents::{
+    incident_index_to_json, list_project_incidents, IncidentError, DEFAULT_INCIDENT_LIMIT,
+    MAX_INCIDENT_LIMIT,
+};
+use crate::project_metadata::load_project_metadata;
+use crate::project_outcome::{
+    record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
+    ProjectOutcomeStatus,
+};
+use crate::resident_service::{run_resident_service, ResidentServiceError};
+use crate::scan::{preview_scan, run_scan, ScanError};
+use crate::storage::{initialize_database, StorageError};
+use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
+use crate::v2_history::{summarize_v2_history, v2_history_summary_to_json};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
+
+#[derive(Debug)]
+pub enum CliError {
+    Usage(String),
+    Config(ConfigError),
+    Storage(StorageError),
+    Scan(ScanError),
+    CoreScan(CoreScanError),
+    DeveloperScan(DeveloperScanError),
+    Checkpoint(CheckpointError),
+    Correlation(CorrelationError),
+    ProjectOutcome(ProjectOutcomeError),
+    Incident(IncidentError),
+    Import(ImportError),
+    Resident(ResidentServiceError),
+    Systemd(SystemdError),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(message) => formatter.write_str(message),
+            Self::Config(error) => write!(formatter, "{error}"),
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Scan(error) => write!(formatter, "{error}"),
+            Self::CoreScan(error) => write!(formatter, "{error}"),
+            Self::DeveloperScan(error) => write!(formatter, "{error}"),
+            Self::Checkpoint(error) => write!(formatter, "{error}"),
+            Self::Correlation(error) => write!(formatter, "{error}"),
+            Self::ProjectOutcome(error) => write!(formatter, "{error}"),
+            Self::Incident(error) => write!(formatter, "{error}"),
+            Self::Import(error) => write!(formatter, "{error}"),
+            Self::Resident(error) => write!(formatter, "{error}"),
+            Self::Systemd(error) => write!(formatter, "{error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl From<ConfigError> for CliError {
+    fn from(value: ConfigError) -> Self {
+        Self::Config(value)
+    }
+}
+
+impl From<StorageError> for CliError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<ScanError> for CliError {
+    fn from(value: ScanError) -> Self {
+        Self::Scan(value)
+    }
+}
+
+impl From<CoreScanError> for CliError {
+    fn from(value: CoreScanError) -> Self {
+        Self::CoreScan(value)
+    }
+}
+
+impl From<DeveloperScanError> for CliError {
+    fn from(value: DeveloperScanError) -> Self {
+        Self::DeveloperScan(value)
+    }
+}
+
+impl From<CheckpointError> for CliError {
+    fn from(value: CheckpointError) -> Self {
+        Self::Checkpoint(value)
+    }
+}
+
+impl From<CorrelationError> for CliError {
+    fn from(value: CorrelationError) -> Self {
+        Self::Correlation(value)
+    }
+}
+
+impl From<ProjectOutcomeError> for CliError {
+    fn from(value: ProjectOutcomeError) -> Self {
+        Self::ProjectOutcome(value)
+    }
+}
+
+impl From<IncidentError> for CliError {
+    fn from(value: IncidentError) -> Self {
+        Self::Incident(value)
+    }
+}
+
+impl From<ImportError> for CliError {
+    fn from(value: ImportError) -> Self {
+        Self::Import(value)
+    }
+}
+
+impl From<ResidentServiceError> for CliError {
+    fn from(value: ResidentServiceError) -> Self {
+        Self::Resident(value)
+    }
+}
+
+impl From<SystemdError> for CliError {
+    fn from(value: SystemdError) -> Self {
+        Self::Systemd(value)
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandOutput {
+    pub value: Value,
+}
+
+pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
+    let Some(command) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage(usage()));
+    };
+
+    match command {
+        "scan" => execute_scan(&args[1..]),
+        "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
+        "observe" => execute_observe(&args[1..]),
+        "history" => execute_history(&args[1..]),
+        "v2-history" => execute_v2_history(&args[1..]),
+        "computer-map" => execute_computer_map(&args[1..]),
+        "core-preview" => execute_core_preview(&args[1..]),
+        "core-scan" => execute_core_scan(&args[1..]),
+        "developer-preview" => execute_developer_preview(&args[1..]),
+        "developer-scan" => execute_developer_scan(&args[1..]),
+        "project-checkpoint" => execute_project_checkpoint(&args[1..]),
+        "project-outcome" => execute_project_outcome(&args[1..]),
+        "project-incidents" => execute_project_incidents(&args[1..]),
+        "project-diagnose" => execute_project_diagnose(&args[1..]),
+        "systemd-install" => execute_systemd_install(&args[1..]),
+        "help" | "--help" | "-h" => Ok(CommandOutput {
+            value: json!({"help": usage()}),
+        }),
+        other => Err(CliError::Usage(format!(
+            "unsupported StateMemory V2 command: {other}\n{}",
+            usage()
+        ))),
+    }
+}
+
+fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    Ok(CommandOutput {
+        value: build_computer_map(&database)?,
+    })
+}
+
+fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let result = preview_developer_scan(&database)?;
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": false,
+            "profile": "developer",
+            "collector": crate::collectors::developer::developer_preview_to_json(&result),
+        }),
+    })
+}
+
+fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database", "--observed-at"], &[], &["--dry-run"])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    if options.flag("--dry-run") {
+        let result = preview_developer_scan(&database)?;
+        return Ok(CommandOutput {
+            value: json!({
+                "authority": "observation-only",
+                "persisted": false,
+                "profile": "developer",
+                "collector": crate::collectors::developer::developer_preview_to_json(&result),
+            }),
+        });
+    }
+
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let result = run_developer_scan(&database, &observed_at)?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": true,
+            "profile": "developer",
+            "evidence": result.evidence,
+            "changes": result.changes,
+            "removals": result.removals,
+            "v1_revision_before": result.v1_revision_before,
+            "v1_revision_after": result.v1_revision_after,
+            "v2_revision": result.v2_revision,
+            "snapshot_path": result.snapshot_path.to_string_lossy(),
+        }),
+    })
+}
+
+fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--database",
+            "--project",
+            "--kind",
+            "--status",
+            "--source",
+            "--observed-at",
+        ],
+        &[],
+        &[],
+    )?;
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-outcome requires --project".to_owned()))?;
+    let kind = options
+        .one("--kind")
+        .ok_or_else(|| CliError::Usage("project-outcome requires --kind".to_owned()))
+        .and_then(|value| ProjectOutcomeKind::parse(value).map_err(CliError::ProjectOutcome))?;
+    let status = options
+        .one("--status")
+        .ok_or_else(|| CliError::Usage("project-outcome requires --status".to_owned()))
+        .and_then(|value| ProjectOutcomeStatus::parse(value).map_err(CliError::ProjectOutcome))?;
+    let source_label = options
+        .one("--source")
+        .ok_or_else(|| CliError::Usage("project-outcome requires --source".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+
+    let outcome = record_project_outcome(
+        &database,
+        ProjectOutcomeRequest {
+            project_id,
+            observed_at: &observed_at,
+            kind,
+            status,
+            source_label,
+        },
+    )?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "recorded": true,
+            "outcome": {
+                "event_id": outcome.event_id,
+                "project_id": outcome.project_id,
+                "observed_at": outcome.observed_at,
+                "kind": outcome.kind,
+                "status": outcome.status,
+                "source_label": outcome.source_label,
+            },
+        }),
+    })
+}
+
+fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database", "--project", "--limit"], &[], &[])?;
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-incidents requires --project".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let limit = match options.one("--limit") {
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| CliError::Usage("--limit must be a positive integer".to_owned()))?,
+        None => DEFAULT_INCIDENT_LIMIT,
+    };
+    if limit == 0 || limit > MAX_INCIDENT_LIMIT {
+        return Err(CliError::Usage(format!(
+            "--limit must be between 1 and {MAX_INCIDENT_LIMIT}"
+        )));
+    }
+
+    let index = list_project_incidents(&database, project_id, limit)?;
+    Ok(CommandOutput {
+        value: incident_index_to_json(&index),
+    })
+}
+
+fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--database",
+            "--project",
+            "--checkpoint-id",
+            "--limit",
+            "--pre-failure-window-minutes",
+        ],
+        &[],
+        &[],
+    )?;
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-diagnose requires --project".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let limit = match options.one("--limit") {
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| CliError::Usage("--limit must be a positive integer".to_owned()))?,
+        None => 128,
+    };
+    if limit == 0 {
+        return Err(CliError::Usage(
+            "--limit must be greater than zero".to_owned(),
+        ));
+    }
+
+    let pre_failure_window_minutes = match options.one("--pre-failure-window-minutes") {
+        Some(value) => {
+            let minutes = value.parse::<u64>().map_err(|_| {
+                CliError::Usage(
+                    "--pre-failure-window-minutes must be a positive integer".to_owned(),
+                )
+            })?;
+            if minutes == 0 || minutes > MAX_PRE_FAILURE_WINDOW_MINUTES {
+                return Err(CliError::Usage(format!(
+                    "--pre-failure-window-minutes must be between 1 and {MAX_PRE_FAILURE_WINDOW_MINUTES}"
+                )));
+            }
+            Some(minutes)
+        }
+        None => None,
+    };
+
+    let report = match options.one("--checkpoint-id") {
+        Some(checkpoint_id) => diagnose_project_since_checkpoint_with_window(
+            &database,
+            project_id,
+            checkpoint_id,
+            limit,
+            pre_failure_window_minutes,
+        )?,
+        None => diagnose_project_since_known_good_with_window(
+            &database,
+            project_id,
+            limit,
+            pre_failure_window_minutes,
+        )?,
+    };
+    Ok(CommandOutput {
+        value: json!({
+            "project": project_id,
+            "diagnostic": report.as_ref().map(diagnostic_report_to_json),
+        }),
+    })
+}
+
+fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--database",
+            "--project",
+            "--success-source",
+            "--observed-at",
+        ],
+        &[],
+        &["--latest", "--diff-latest"],
+    )?;
+
+    let project_id = options
+        .one("--project")
+        .ok_or_else(|| CliError::Usage("project-checkpoint requires --project".to_owned()))?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    if options.flag("--latest") && options.flag("--diff-latest") {
+        return Err(CliError::Usage(
+            "--latest and --diff-latest are mutually exclusive".to_owned(),
+        ));
+    }
+
+    if options.flag("--diff-latest") {
+        if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
+            return Err(CliError::Usage(
+                "--diff-latest cannot be combined with --success-source or --observed-at"
+                    .to_owned(),
+            ));
+        }
+        let diff = compare_project_to_latest_checkpoint(&database, project_id)?;
+        return Ok(CommandOutput {
+            value: json!({
+                "project": project_id,
+                "diff": diff.as_ref().map(project_checkpoint_diff_to_json),
+            }),
+        });
+    }
+
+    if options.flag("--latest") {
+        if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
+            return Err(CliError::Usage(
+                "--latest cannot be combined with --success-source or --observed-at".to_owned(),
+            ));
+        }
+        let checkpoint = latest_project_checkpoint(&database, project_id)?;
+        return Ok(CommandOutput {
+            value: json!({
+                "project": project_id,
+                "latest": checkpoint.as_ref().map(project_checkpoint_to_json),
+            }),
+        });
+    }
+
+    let success_source = options
+        .one("--success-source")
+        .ok_or_else(|| {
+            CliError::Usage(
+                "project-checkpoint requires --success-source unless --latest is used".to_owned(),
+            )
+        })
+        .and_then(|value| CheckpointSuccessSource::parse(value).map_err(CliError::Checkpoint))?;
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let checkpoint = record_project_checkpoint(
+        &database,
+        ProjectCheckpointRequest {
+            project_id,
+            observed_at: &observed_at,
+            success_source,
+        },
+    )?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "recorded": true,
+            "checkpoint": project_checkpoint_to_json(&checkpoint),
+        }),
+    })
+}
+
+fn project_checkpoint_diff_to_json(diff: &ProjectCheckpointDiff) -> Value {
+    json!({
+        "checkpoint_id": diff.checkpoint_id,
+        "project_id": diff.project_id,
+        "checkpoint_observed_at": diff.checkpoint_observed_at,
+        "project_state_changed": diff.project_state_changed,
+        "project_environment_changed": diff.project_environment_changed,
+        "git_head_before": diff.git_head_before,
+        "git_head_now": diff.git_head_now,
+        "git_head_changed": diff.git_head_changed,
+        "runtime_added": diff.runtime_added,
+        "runtime_removed": diff.runtime_removed,
+        "runtime_changed": diff.runtime_changed,
+        "changed": diff.changed,
+        "causation": "not-inferred",
+    })
+}
+
+fn project_checkpoint_to_json(checkpoint: &ProjectCheckpoint) -> Value {
+    json!({
+        "checkpoint_id": checkpoint.checkpoint_id,
+        "project_id": checkpoint.project_id,
+        "observed_at": checkpoint.observed_at,
+        "status": checkpoint.status,
+        "success_source": checkpoint.success_source,
+        "v1_revision": checkpoint.v1_revision,
+        "v2_revision": checkpoint.v2_revision,
+        "evidence": checkpoint.evidence,
+        "evidence_hash": checkpoint.evidence_hash,
+    })
+}
+
+fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database", "--observed-at"], &[], &["--dry-run"])?;
+    if options.flag("--dry-run") {
+        let results = collect_core_preview(&CorePaths::default());
+        return Ok(CommandOutput {
+            value: json!({
+                "authority": "observation-only",
+                "persisted": false,
+                "profile": "core",
+                "collectors": preview_to_json(&results),
+            }),
+        });
+    }
+
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let result = run_core_scan(&database, &observed_at)?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": true,
+            "profile": "core",
+            "collectors": result.collectors,
+            "evidence": result.evidence,
+            "changes": result.changes,
+            "removals": result.removals,
+            "v1_revision_before": result.v1_revision_before,
+            "v1_revision_after": result.v1_revision_after,
+            "v2_revision": result.v2_revision,
+            "snapshot_path": result.snapshot_path.to_string_lossy(),
+        }),
+    })
+}
+
+fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
+    if !args.is_empty() {
+        return Err(CliError::Usage(
+            "core-preview does not accept options yet".to_owned(),
+        ));
+    }
+    let results = collect_core_preview(&CorePaths::default());
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": false,
+            "profile": "core",
+            "collectors": preview_to_json(&results),
+        }),
+    })
+}
+
+fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &["--summary"])?;
+    if !options.flag("--summary") {
+        return Err(CliError::Usage(
+            "v2-history currently requires --summary".to_owned(),
+        ));
+    }
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let summary = summarize_v2_history(&database)?;
+    Ok(CommandOutput {
+        value: v2_history_summary_to_json(&summary),
+    })
+}
+
+fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &["--summary"])?;
+    if !options.flag("--summary") {
+        return Err(CliError::Usage(
+            "history currently requires --summary".to_owned(),
+        ));
+    }
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let summary = summarize_history(&database)?;
+    Ok(CommandOutput {
+        value: summary_to_json(&summary),
+    })
+}
+
+fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--generated-root",
+            "--project-metadata",
+            "--observed-at",
+        ],
+        &[],
+        &["--dry-run"],
+    )?;
+
+    let config_path = options.one_path("--config");
+    let database = options.one_path("--database");
+    let projects = options.one_path("--projects-root");
+    let generated = options.one_path("--generated-root");
+    let project_metadata = options.one_path("--project-metadata");
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+
+    let config = load_observer_config(
+        config_path.as_deref(),
+        database.as_deref(),
+        projects.as_deref(),
+        generated.as_deref(),
+        project_metadata.as_deref(),
+    )?;
+
+    if options.flag("--dry-run") && config.project_metadata_path.exists() {
+        load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
+    }
+
+    let result = if options.flag("--dry-run") {
+        preview_scan(&config, None)
+    } else {
+        run_scan(&config.database_path, &config, &observed_at, None)?
+    };
+    let bear_generated_files = if result.dry_run {
+        0
+    } else {
+        render_bear_views_safely(&config.generated_root, &config.database_path, &observed_at).len()
+    };
+
+    let coverage = result
+        .coverage
+        .iter()
+        .map(|(collector, input)| {
+            (
+                collector.clone(),
+                json!({
+                    "complete": input.complete,
+                    "status": input.status,
+                }),
+            )
+        })
+        .collect::<Map<_, _>>();
+
+    Ok(CommandOutput {
+        value: json!({
+            "changes": result.changes,
+            "coverage": coverage,
+            "dry_run": result.dry_run,
+            "generated_files": result.generated_files + bear_generated_files,
+            "project_descriptors": result.project_descriptors,
+            "project_environments": result.project_environments,
+            "projects": result.projects,
+            "runtimes": result.runtimes,
+        }),
+    })
+}
+
+fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--apt-dir",
+            "--utc-offset",
+            "--history-start",
+            "--recorded-at",
+        ],
+        &["--apt-log"],
+        &["--dry-run"],
+    )?;
+
+    let config_path = options
+        .one_path("--config")
+        .or_else(|| Some(default_config_path()));
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let history_start = options
+        .one("--history-start")
+        .map(ToOwned::to_owned)
+        .or(config_history_start(config_path.as_deref())?);
+
+    let utc_offset = options
+        .one("--utc-offset")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| offset_from_history_start(history_start.as_deref()));
+
+    let apt_paths = if let Some(values) = options.many.get("--apt-log") {
+        values
+            .iter()
+            .map(|value| expand_user_path(Path::new(value)))
+            .collect::<Vec<_>>()
+    } else {
+        let apt_dir = options
+            .one_path("--apt-dir")
+            .unwrap_or_else(|| PathBuf::from("/var/log/apt"));
+        discover_apt_history_logs(&apt_dir)
+    };
+
+    if apt_paths.is_empty() {
+        return Err(CliError::Usage("no APT history logs found".to_owned()));
+    }
+
+    let log_text = read_apt_history_files(&apt_paths)?;
+    let candidates = parse_apt_history(&log_text, &utc_offset);
+
+    if options.flag("--dry-run") {
+        let eligible = count_eligible(&candidates, history_start.as_deref())?;
+        return Ok(CommandOutput {
+            value: json!({
+                "candidates": candidates.len(),
+                "dry_run": true,
+                "eligible": eligible,
+                "filtered": candidates.len().saturating_sub(eligible),
+                "logs": apt_paths.len(),
+            }),
+        });
+    }
+
+    initialize_database(&database)?;
+    let recorded_at = options
+        .one("--recorded-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let result = import_event_candidates(
+        &database,
+        &candidates,
+        &recorded_at,
+        history_start.as_deref(),
+    )?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "considered": result.considered,
+            "dry_run": false,
+            "duplicates": result.duplicates,
+            "filtered": result.filtered,
+            "imported": result.imported,
+            "logs": apt_paths.len(),
+        }),
+    })
+}
+
+fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--executable", "--unit-dir", "--interval-minutes"],
+        &[],
+        &["--dry-run"],
+    )?;
+
+    let executable = match options.one_path("--executable") {
+        Some(path) => path,
+        None => std::env::current_exe()?,
+    };
+    let unit_dir = options
+        .one_path("--unit-dir")
+        .unwrap_or_else(default_unit_dir);
+    let interval_minutes = match options.one("--interval-minutes") {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| CliError::Usage("--interval-minutes must be an integer".to_owned()))?,
+        None => 15,
+    };
+    let dry_run = options.flag("--dry-run");
+
+    let paths = install_user_units(&executable, &unit_dir, interval_minutes, dry_run)?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "dry_run": dry_run,
+            "files": paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "interval_minutes": interval_minutes,
+            "enabled": false,
+            "started": false,
+        }),
+    })
+}
+
+static OBSERVE_STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_observe_stop(_signal: libc::c_int) {
+    OBSERVE_STOP.store(true, Ordering::Release);
+}
+
+fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--generated-root",
+            "--runtime-dir",
+        ],
+        &[],
+        &[],
+    )?;
+
+    let config_path = options.one_path("--config");
+    let database = options.one_path("--database");
+    let projects = options.one_path("--projects-root");
+    let generated = options.one_path("--generated-root");
+    let runtime_dir = options.one_path("--runtime-dir");
+
+    let config = load_observer_config(
+        config_path.as_deref(),
+        database.as_deref(),
+        projects.as_deref(),
+        generated.as_deref(),
+        None,
+    )?;
+
+    OBSERVE_STOP.store(false, Ordering::Release);
+    install_observe_signal_handlers();
+    run_resident_service(config, &OBSERVE_STOP, runtime_dir.as_deref())?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "observer": "stopped",
+            "authority": "observation-only",
+        }),
+    })
+}
+
+#[cfg(unix)]
+fn install_observe_signal_handlers() {
+    unsafe {
+        libc::signal(
+            libc::SIGINT,
+            request_observe_stop as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            request_observe_stop as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn install_observe_signal_handlers() {}
+
+#[derive(Debug, Default)]
+struct ParsedOptions {
+    one: BTreeMap<String, String>,
+    many: BTreeMap<String, Vec<String>>,
+    flags: Vec<String>,
+}
+
+impl ParsedOptions {
+    fn one(&self, key: &str) -> Option<&str> {
+        self.one.get(key).map(String::as_str)
+    }
+
+    fn one_path(&self, key: &str) -> Option<PathBuf> {
+        self.one(key)
+            .map(|value| expand_user_path(Path::new(value)))
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        self.flags.iter().any(|value| value == key)
+    }
+}
+
+fn parse_options(
+    args: &[String],
+    single: &[&str],
+    repeated: &[&str],
+    flags: &[&str],
+) -> Result<ParsedOptions, CliError> {
+    let mut parsed = ParsedOptions::default();
+    let mut index = 0;
+
+    while index < args.len() {
+        let argument = args[index].as_str();
+
+        if flags.contains(&argument) {
+            if !parsed.flags.iter().any(|value| value == argument) {
+                parsed.flags.push(argument.to_owned());
+            }
+            index += 1;
+            continue;
+        }
+
+        if single.contains(&argument) || repeated.contains(&argument) {
+            let value = args
+                .get(index + 1)
+                .ok_or_else(|| CliError::Usage(format!("{argument} requires a value")))?;
+            if value.starts_with("--") {
+                return Err(CliError::Usage(format!("{argument} requires a value")));
+            }
+
+            if single.contains(&argument) {
+                if parsed
+                    .one
+                    .insert(argument.to_owned(), value.clone())
+                    .is_some()
+                {
+                    return Err(CliError::Usage(format!(
+                        "{argument} may only be provided once"
+                    )));
+                }
+            } else {
+                parsed
+                    .many
+                    .entry(argument.to_owned())
+                    .or_default()
+                    .push(value.clone());
+            }
+            index += 2;
+            continue;
+        }
+
+        return Err(CliError::Usage(format!(
+            "unsupported option for StateMemory V2: {argument}"
+        )));
+    }
+
+    Ok(parsed)
+}
+
+fn now_utc() -> String {
+    let now: DateTime<Utc> = SystemTime::now().into();
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn offset_from_history_start(history_start: Option<&str>) -> String {
+    if let Some(value) = history_start {
+        if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+            return parsed.format("%:z").to_string();
+        }
+    }
+
+    Command::new("date")
+        .arg("+%:z")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| value.len() == 6)
+        .unwrap_or_else(|| "+00:00".to_owned())
+}
+
+fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize, CliError> {
+    let Some(history_start) = history_start else {
+        return Ok(events.len());
+    };
+    let boundary = DateTime::parse_from_rfc3339(history_start)
+        .map_err(|_| CliError::Usage("history_start must be RFC3339".to_owned()))?;
+
+    let mut eligible = 0;
+    for event in events {
+        let occurred_at = event
+            .get("occurred_at")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CliError::Usage("APT event missing occurred_at".to_owned()))?;
+        let occurred = DateTime::parse_from_rfc3339(occurred_at)
+            .map_err(|_| CliError::Usage("APT event has invalid occurred_at".to_owned()))?;
+        if occurred >= boundary {
+            eligible += 1;
+        }
+    }
+    Ok(eligible)
+}
+
+fn usage() -> String {
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd computer-map [--database PATH]\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::put_observed_state;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn option_parser_rejects_duplicate_single_value_options() {
+        let args = vec![
+            "--database".to_owned(),
+            "one".to_owned(),
+            "--database".to_owned(),
+            "two".to_owned(),
+        ];
+        assert!(parse_options(&args, &["--database"], &[], &[]).is_err());
+    }
+
+    fn seed_checkpoint_project(database: &Path) {
+        initialize_database(database).unwrap();
+        put_observed_state(
+            database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "0123456789abcdef0123456789abcdef01234567",
+                    "last_commit_at": "2026-09-20T19:59:00Z",
+                    "remote": null,
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn developer_preview_is_non_persistent() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": project.to_string_lossy(),
+                "types": ["rust"]
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "developer-preview".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["persisted"], false);
+        assert_eq!(output.value["profile"], "developer");
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let has_v2_states: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_states')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_v2_states);
+    }
+
+    #[test]
+    fn developer_scan_persists_v2_state_and_profile() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:00:00Z",
+            &json!({
+                "name": "demo",
+                "path": project.to_string_lossy(),
+                "types": ["rust"]
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "developer-scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["persisted"], true);
+        let snapshot_path = database.parent().unwrap().join("export/current-v2.json");
+        let snapshot: Value = serde_json::from_slice(&fs::read(snapshot_path).unwrap()).unwrap();
+        assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
+    }
+
+    #[test]
+    fn project_checkpoint_requires_explicit_success_source() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let result = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn project_checkpoint_record_and_latest_round_trip() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let recorded = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--success-source".to_owned(),
+            "build-and-tests-passed".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(recorded.value["recorded"], true);
+        assert_eq!(recorded.value["checkpoint"]["status"], "known_good");
+
+        let latest = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--latest".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            latest.value["latest"]["checkpoint_id"],
+            recorded.value["checkpoint"]["checkpoint_id"]
+        );
+    }
+
+    #[test]
+    fn project_checkpoint_diff_latest_reports_changes_without_causation_claim() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--success-source".to_owned(),
+            "tests-passed".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "fedcba9876543210fedcba9876543210fedcba98",
+                    "last_commit_at": "2026-09-20T20:06:00Z",
+                    "remote": null,
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--diff-latest".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["diff"]["changed"], true);
+        assert_eq!(output.value["diff"]["git_head_changed"], true);
+        assert_eq!(output.value["diff"]["causation"], "not-inferred");
+    }
+
+    #[test]
+    fn project_outcome_records_only_bounded_failure_metadata() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let output = execute(&[
+            "project-outcome".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--kind".to_owned(),
+            "tests".to_owned(),
+            "--status".to_owned(),
+            "failed".to_owned(),
+            "--source".to_owned(),
+            "cargo-test".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:10:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["recorded"], true);
+        assert_eq!(output.value["outcome"]["kind"], "tests");
+        assert_eq!(output.value["outcome"]["status"], "failed");
+        assert_eq!(output.value["outcome"]["source_label"], "cargo-test");
+    }
+
+    #[test]
+    fn project_outcome_rejects_free_form_source_text() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let result = execute(&[
+            "project-outcome".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--kind".to_owned(),
+            "build".to_owned(),
+            "--status".to_owned(),
+            "failed".to_owned(),
+            "--source".to_owned(),
+            "cargo build --all".to_owned(),
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn project_diagnose_requires_known_good_checkpoint() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let output = execute(&[
+            "project-diagnose".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+        ])
+        .unwrap();
+
+        assert!(output.value["diagnostic"].is_null());
+    }
+
+    #[test]
+    fn project_diagnose_reports_candidate_changes_without_causal_claim() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        execute(&[
+            "project-checkpoint".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--success-source".to_owned(),
+            "tests-passed".to_owned(),
+            "--observed-at".to_owned(),
+            "2026-09-20T20:05:00Z".to_owned(),
+        ])
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "demo",
+                "path": "/tmp/demo",
+                "types": ["rust"],
+                "git": {
+                    "is_repo": true,
+                    "branch": "main",
+                    "head": "fedcba9876543210fedcba9876543210fedcba98",
+                    "last_commit_at": "2026-09-20T20:06:00Z",
+                    "remote": null,
+                    "dirty": false
+                }
+            }),
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "project-diagnose".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+            "--limit".to_owned(),
+            "16".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["diagnostic"]["changed_since_known_good"], true);
+        assert_eq!(output.value["diagnostic"]["causation"], "not-inferred");
+        assert_eq!(output.value["diagnostic"]["diff"]["git_head_changed"], true);
+    }
+
+    #[test]
+    fn project_incidents_lists_recovered_and_open_history() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        let first = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+        record_project_outcome(
+            &database,
+            ProjectOutcomeRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:06:00Z",
+                kind: ProjectOutcomeKind::Tests,
+                status: ProjectOutcomeStatus::Failed,
+                source_label: "cargo-test",
+            },
+        )
+        .unwrap();
+        let recovery = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:07:00Z",
+                success_source: CheckpointSuccessSource::BuildAndTestsPassed,
+            },
+        )
+        .unwrap();
+        record_project_outcome(
+            &database,
+            ProjectOutcomeRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:08:00Z",
+                kind: ProjectOutcomeKind::Build,
+                status: ProjectOutcomeStatus::Failed,
+                source_label: "cargo-build",
+            },
+        )
+        .unwrap();
+
+        let output = execute(&[
+            "project-incidents".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "demo".to_owned(),
+        ])
+        .unwrap();
+
+        let incidents = output.value["incidents"].as_array().unwrap();
+        assert_eq!(incidents.len(), 2);
+        assert_eq!(incidents[0]["state"], "open");
+        assert_eq!(
+            incidents[0]["anchor"]["checkpoint_id"],
+            recovery.checkpoint_id
+        );
+        assert_eq!(incidents[1]["state"], "recovered");
+        assert_eq!(incidents[1]["anchor"]["checkpoint_id"], first.checkpoint_id);
+        assert_eq!(
+            incidents[1]["recovery"]["checkpoint_id"],
+            recovery.checkpoint_id
+        );
+        assert_eq!(output.value["causation"], "not-inferred");
+    }
+
+    #[test]
+    fn project_incidents_rejects_invalid_limit() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        for value in ["0", "129", "not-a-number"] {
+            let result = execute(&[
+                "project-incidents".to_owned(),
+                "--database".to_owned(),
+                database.to_string_lossy().into_owned(),
+                "--project".to_owned(),
+                "demo".to_owned(),
+                "--limit".to_owned(),
+                value.to_owned(),
+            ]);
+            assert!(result.is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn project_diagnose_rejects_checkpoint_from_other_project() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+        let checkpoint = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+
+        put_observed_state(
+            &database,
+            "project",
+            "other",
+            "2026-09-20T20:06:00Z",
+            &json!({
+                "name": "other",
+                "path": "/tmp/other",
+                "types": ["rust"]
+            }),
+        )
+        .unwrap();
+
+        let result = execute(&[
+            "project-diagnose".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--project".to_owned(),
+            "other".to_owned(),
+            "--checkpoint-id".to_owned(),
+            checkpoint.checkpoint_id,
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn project_diagnose_rejects_invalid_pre_failure_window() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        seed_checkpoint_project(&database);
+
+        for value in ["0", "10081", "not-a-number"] {
+            let result = execute(&[
+                "project-diagnose".to_owned(),
+                "--database".to_owned(),
+                database.to_string_lossy().into_owned(),
+                "--project".to_owned(),
+                "demo".to_owned(),
+                "--pre-failure-window-minutes".to_owned(),
+                value.to_owned(),
+            ]);
+            assert!(result.is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn v2_history_summary_is_empty_without_initializing_extension_tables() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+
+        let output = execute(&[
+            "v2-history".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--summary".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["total"], 0);
+    }
+
+    #[test]
+    fn core_scan_dry_run_is_non_persistent() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let output = execute(&[
+            "core-scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--dry-run".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["persisted"], false);
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn core_preview_is_explicitly_non_persistent() {
+        let output = execute(&["core-preview".to_owned()]).unwrap();
+        assert_eq!(output.value["authority"], "observation-only");
+        assert_eq!(output.value["persisted"], false);
+        assert_eq!(output.value["profile"], "core");
+        assert!(output.value["collectors"].is_array());
+    }
+
+    #[test]
+    fn reconstruct_apt_dry_run_does_not_create_database() {
+        let root = tempdir().unwrap();
+        let log = root.path().join("history.log");
+        fs::write(
+            &log,
+            "Start-Date: 2026-08-18  18:33:00\n\
+Commandline: apt install alpha\n\
+Install: alpha:amd64 (1.2.3)\n\
+End-Date: 2026-08-18  18:33:04\n",
+        )
+        .unwrap();
+        let database = root.path().join("state/statememory.db");
+        let args = vec![
+            "reconstruct-apt".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--apt-log".to_owned(),
+            log.to_string_lossy().into_owned(),
+            "--utc-offset".to_owned(),
+            "-04:00".to_owned(),
+            "--dry-run".to_owned(),
+        ];
+
+        let output = execute(&args).unwrap();
+        assert_eq!(output.value["eligible"], 1);
+        assert_eq!(output.value["dry_run"], true);
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn scan_dry_run_does_not_create_database() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(projects.join("demo")).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        let args = vec![
+            "scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--dry-run".to_owned(),
+        ];
+
+        let output = execute(&args).unwrap();
+        assert_eq!(output.value["dry_run"], true);
+        assert_eq!(output.value["projects"], 1);
+        assert_eq!(output.value["changes"], 0);
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn scan_command_uses_explicit_paths_and_publishes_snapshot() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(projects.join("demo")).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        let args = vec![
+            "scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--observed-at".to_owned(),
+            "2026-08-19T19:00:00Z".to_owned(),
+        ];
+
+        let output = execute(&args).unwrap();
+        assert_eq!(output.value["projects"], 1);
+        assert!(output.value["generated_files"].as_u64().unwrap_or(0) >= 8);
+        assert!(database.exists());
+        assert!(generated.join("Dashboard.md").exists());
+        assert!(generated.join("Systems/BEAR Runtime.md").exists());
+        assert!(database
+            .parent()
+            .unwrap()
+            .join("export/current-v1.json")
+            .exists());
+    }
+
+    #[test]
+    fn scan_dry_run_rejects_invalid_project_metadata_without_persistence() {
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        fs::create_dir_all(&projects).unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        let metadata = root.path().join("projects.json");
+        fs::write(
+            &metadata,
+            r#"{"schema_version":1,"projects":{"demo":{"category":"Tools","status":"invalid"}}}"#,
+        )
+        .unwrap();
+
+        let args = vec![
+            "scan".to_owned(),
+            "--database".to_owned(),
+            database.to_string_lossy().into_owned(),
+            "--projects-root".to_owned(),
+            projects.to_string_lossy().into_owned(),
+            "--generated-root".to_owned(),
+            generated.to_string_lossy().into_owned(),
+            "--project-metadata".to_owned(),
+            metadata.to_string_lossy().into_owned(),
+            "--dry-run".to_owned(),
+        ];
+
+        assert!(matches!(
+            execute(&args),
+            Err(CliError::Scan(ScanError::ProjectMetadata(_)))
+        ));
+        assert!(!database.exists());
+        assert!(!generated.exists());
+    }
+}
