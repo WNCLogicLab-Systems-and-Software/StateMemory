@@ -49,6 +49,8 @@ The branch now contains Rust implementations for:
 
 These remain migration implementations; the active Python service is unchanged.
 
+The cross-domain collector roadmap now follows the upstream-first source map in `docs/v2/UPSTREAM_SOURCE_MAP.md`: prefer existing KDE/Linux/application APIs and metadata, then let StateMemory add bounded normalization, coverage, relationships, and history.
+
 ## Verified V1-parity checkpoint
 
 Commit `f36fbcf` is the first locally verified Rust V2 parity baseline.
