@@ -321,16 +321,33 @@ def run_command(
     cwd: Path,
     env: dict[str, str],
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command,
-        cwd=cwd,
-        env=env,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-        timeout=120,
-    )
+    try:
+        return subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as error:
+        stdout = error.stdout if isinstance(error.stdout, str) else ""
+        stderr = error.stderr if isinstance(error.stderr, str) else ""
+        return subprocess.CompletedProcess(
+            command,
+            124,
+            stdout,
+            (stderr + "\nshadow command timed out").strip(),
+        )
+    except OSError as error:
+        return subprocess.CompletedProcess(
+            command,
+            127,
+            "",
+            f"shadow command launch failed: {error}",
+        )
 
 
 def process_summary(process: subprocess.CompletedProcess[str]) -> dict[str, Any]:
