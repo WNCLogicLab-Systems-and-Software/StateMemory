@@ -540,6 +540,21 @@ That run verified the previous StateMemory V2 surface plus:
 
 Python V1 remains the active service. This checkpoint verifies query hardening only; it is not service-promotion evidence.
 
+## Invalid checkpoint non-mutation
+
+Checkpoint creation now validates and resolves all V1-backed project evidence before any V2 extension initialization.
+
+For `project-checkpoint`:
+
+- subject/timestamp/success-source validation happens first;
+- the requested project must already exist in V1 observed project state;
+- project/environment/runtime evidence is read before V2 initialization;
+- only after those checks succeed may StateMemory initialize V2 tables, read the V2 revision, and persist the checkpoint.
+
+A missing project therefore cannot create `v2_schema_version`, `v2_events`, `v2_states`, `v2_collector_coverage`, or `v2_checkpoints` as a side effect of an invalid checkpoint request.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `15309cd` with `PASS=37 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
