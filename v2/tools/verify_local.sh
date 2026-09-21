@@ -1025,6 +1025,65 @@ PY
     --database "$TMP/core/state/statememory.db" \
     --summary || true
 
+  run_step "Query-only commands never create missing database" \
+    python3 - "$BIN" "$TMP/read-only-missing/state/statememory.db" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+database = Path(sys.argv[2])
+
+def run(args, expect_success):
+    result = subprocess.run(
+        [str(binary), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if expect_success:
+        assert result.returncode == 0, (args, result.stderr)
+    else:
+        assert result.returncode != 0, (args, result.stdout)
+    assert not database.exists(), (args, database)
+
+run(["history", "--database", str(database), "--summary"], False)
+run(["v2-history", "--database", str(database), "--summary"], False)
+run(
+    [
+        "project-checkpoint",
+        "--database",
+        str(database),
+        "--project",
+        "demo",
+        "--latest",
+    ],
+    False,
+)
+run(
+    [
+        "project-diagnose",
+        "--database",
+        str(database),
+        "--project",
+        "demo",
+    ],
+    False,
+)
+run(
+    [
+        "project-incidents",
+        "--database",
+        str(database),
+        "--project",
+        "demo",
+    ],
+    True,
+)
+
+print("query-only commands left missing database absent")
+PY
+
   run_step "Core invalid timestamp non-mutation" \
     python3 - "$BIN" "$TMP/core-invalid/state/statememory.db" <<'PY'
 import subprocess
