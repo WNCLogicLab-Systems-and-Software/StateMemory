@@ -534,6 +534,9 @@ Frozen Stage-0 Context ingest and semantic-view work is tracked separately and i
 
 ## Real-machine shadow findings
 
+- [ ] Live Git-state shadow race — second real-machine shadow run on September 21, 2026 found one project dirty-flag mismatch (plus five derived presentation differences) even though Python and Rust use the same Git status command. The shadow harness was running the full V1 scan before the full V2 scan, creating a live observation gap across 79 projects. Comparator now launches V1/V2 concurrently and the verifier requires `comparison_mode=concurrent`; awaiting local + real-machine confirmation.
+
+
 - [ ] Project venv executable alias parity — first real-machine shadow run on September 21, 2026 found nine V1/Rust snapshot mismatches plus nine derived runtime-view mismatches because Rust reused the uv selector (`python3` first) for project venvs while V1 prefers `python` first. Root-cause fix is implemented after `1a1a4ab` and awaits local + real-machine shadow verification.
 
 ## Shadow/promotion tooling verification debt
