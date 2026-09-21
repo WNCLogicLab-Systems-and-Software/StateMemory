@@ -337,7 +337,7 @@ fn dedupe_display_events(events: Vec<&HistoryEvent>) -> Vec<&HistoryEvent> {
             result.push(event);
             continue;
         };
-        let name = runtime_name(state);
+        let name = raw_runtime_name(state);
         if name.is_empty() {
             result.push(event);
             continue;
@@ -400,7 +400,7 @@ fn runtime_link_key(runtime: &Value) -> RuntimeLinkKey {
 
 fn legacy_runtime_link_key(runtime: &Value) -> RuntimeLinkKey {
     RuntimeLinkKey::Legacy {
-        name: runtime_name(runtime),
+        name: raw_runtime_name(runtime),
         real_path: runtime
             .get("real_path")
             .and_then(Value::as_str)
@@ -418,11 +418,20 @@ fn duplicate_runtime_names(runtimes: &[Value]) -> BTreeMap<String, usize> {
 }
 
 fn runtime_name(runtime: &Value) -> String {
+    let name = raw_runtime_name(runtime);
+    if name.is_empty() {
+        "runtime".to_owned()
+    } else {
+        name
+    }
+}
+
+fn raw_runtime_name(runtime: &Value) -> String {
     runtime
         .get("name")
         .and_then(Value::as_str)
         .or_else(|| runtime.get("kind").and_then(Value::as_str))
-        .unwrap_or("runtime")
+        .unwrap_or_default()
         .to_owned()
 }
 
