@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, diagnostics, incident history, and read-only query hardening locally verified; invalid-checkpoint non-mutation now accumulates debt from `15309cd`**
+Status: **V1 parity, Core, Developer foundation, diagnostics, incident history, read-only queries, and invalid-checkpoint non-mutation locally verified; Developer authoritative-empty hardening now accumulates debt from `133246b`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -117,6 +117,16 @@ SUMMARY PASS=37 FAIL=0 SKIP=0
 ```
 
 This verifies the shared read-only SQLite query boundary while preserving all earlier guarantees. New invalid-checkpoint non-mutation work creates verification debt from this baseline.
+
+## Locally verified invalid checkpoint baseline
+
+Commit `133246b` completed the expanded local verification bundle on September 21, 2026 with:
+
+```text
+SUMMARY PASS=38 FAIL=0 SKIP=0
+```
+
+This verifies checkpoint mutation ordering while preserving all earlier guarantees. New Developer authoritative-empty hardening creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -461,18 +471,18 @@ These checks apply to work added after the locally verified project-incident-ind
 
 These checks apply to work added after the locally verified read-only-query checkpoint `15309cd`.
 
-- [ ] project-checkpoint validates bounded arguments before V2 initialization
-- [ ] missing project lookup happens before V2 initialization
-- [ ] missing project returns `ProjectNotObserved`
-- [ ] missing project leaves `v2_schema_version` absent
-- [ ] missing project leaves `v2_events` absent
-- [ ] missing project leaves `v2_states` absent
-- [ ] missing project leaves `v2_collector_coverage` absent
-- [ ] missing project leaves `v2_checkpoints` absent
-- [ ] valid checkpoint requests still initialize/persist V2 normally
-- [ ] checkpoint idempotency remains intact
-- [ ] Rust format/check/test/build and Clippy remain green
-- [ ] all prior V1/Core/Developer/diagnostic/incident/read-only regression gates remain green
+- [x] project-checkpoint validates bounded arguments before V2 initialization
+- [x] missing project lookup happens before V2 initialization
+- [x] missing project returns `ProjectNotObserved`
+- [x] missing project leaves `v2_schema_version` absent
+- [x] missing project leaves `v2_events` absent
+- [x] missing project leaves `v2_states` absent
+- [x] missing project leaves `v2_collector_coverage` absent
+- [x] missing project leaves `v2_checkpoints` absent
+- [x] valid checkpoint requests still initialize/persist V2 normally
+- [x] checkpoint idempotency remains intact
+- [x] Rust format/check/test/build and Clippy remain green
+- [x] all prior V1/Core/Developer/diagnostic/incident/read-only regression gates remain green
 
 ## One-command local verification
 
