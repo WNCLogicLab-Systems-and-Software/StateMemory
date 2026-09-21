@@ -1,4 +1,5 @@
-use crate::storage::{list_observed_states, StorageError};
+use crate::coverage::CoverageStatus;
+use crate::storage::{list_collector_coverage, list_observed_states, StorageError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -38,20 +39,42 @@ pub fn collect_developer_descriptors(
     database_path: &Path,
 ) -> Result<DeveloperCollectorResult, StorageError> {
     let projects = list_observed_states(database_path, "project")?;
+    let project_coverage = list_collector_coverage(database_path)?
+        .into_iter()
+        .find(|record| record.collector_id == "projects");
     let mut evidence = Vec::new();
-    let mut complete = true;
-    let mut status = None;
+    let mut complete = project_coverage
+        .as_ref()
+        .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy);
+    let mut status = match project_coverage.as_ref() {
+        Some(record) if record.coverage_status == CoverageStatus::Healthy => None,
+        Some(record) => Some(
+            record
+                .reason_code
+                .clone()
+                .unwrap_or_else(|| match record.coverage_status {
+                    CoverageStatus::Degraded => "project-coverage-degraded".to_owned(),
+                    CoverageStatus::Unavailable => "project-coverage-unavailable".to_owned(),
+                    CoverageStatus::Healthy => unreachable!(),
+                }),
+        ),
+        None => Some("project-coverage-missing".to_owned()),
+    };
 
     for (project_id, project_state) in projects {
         let Some(project_path) = project_state.get("path").and_then(Value::as_str) else {
             complete = false;
-            status = Some("project-path-missing".to_owned());
+            if status.is_none() {
+                status = Some("project-path-missing".to_owned());
+            }
             continue;
         };
         let project_path = PathBuf::from(project_path);
         if !project_path.is_dir() {
             complete = false;
-            status = Some("project-path-unavailable".to_owned());
+            if status.is_none() {
+                status = Some("project-path-unavailable".to_owned());
+            }
             continue;
         }
 
@@ -63,7 +86,9 @@ pub fn collect_developer_descriptors(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
                     complete = false;
-                    status = Some("descriptor-metadata-failed".to_owned());
+                    if status.is_none() {
+                        status = Some("descriptor-metadata-failed".to_owned());
+                    }
                     continue;
                 }
             };
@@ -72,7 +97,9 @@ pub fn collect_developer_descriptors(
             }
             if metadata.len() > MAX_DESCRIPTOR_BYTES {
                 complete = false;
-                status = Some("descriptor-too-large".to_owned());
+                if status.is_none() {
+                    status = Some("descriptor-too-large".to_owned());
+                }
                 continue;
             }
 
@@ -85,7 +112,9 @@ pub fn collect_developer_descriptors(
                 })),
                 Err(_) => {
                     complete = false;
-                    status = Some("descriptor-read-failed".to_owned());
+                    if status.is_none() {
+                        status = Some("descriptor-read-failed".to_owned());
+                    }
                 }
             }
         }
@@ -159,7 +188,10 @@ fn fingerprint(path: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{initialize_database, put_observed_state};
+    use crate::coverage::{CoverageRecord, DeliveryMode};
+    use crate::storage::{
+        initialize_database, put_collector_coverage, put_observed_state,
+    };
     use tempfile::tempdir;
 
     fn seed_project(database: &Path, project_path: &Path) {
@@ -174,6 +206,18 @@ mod tests {
                 "path": project_path.to_string_lossy(),
                 "types": ["rust"]
             }),
+        )
+        .unwrap();
+        put_collector_coverage(
+            database,
+            &CoverageRecord::new(
+                "projects",
+                DeliveryMode::Periodic,
+                CoverageStatus::Healthy,
+                Some("2026-09-20T20:00:00Z".to_owned()),
+                None,
+            )
+            .unwrap(),
         )
         .unwrap();
     }
@@ -215,6 +259,73 @@ mod tests {
         assert!(!serialized.contains("private-name"));
         assert!(!serialized.contains("notes.txt"));
         assert!(!serialized.contains(project.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn missing_project_coverage_is_not_authoritative_empty() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+
+        let result = collect_developer_descriptors(&database).unwrap();
+
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("project-coverage-missing"));
+        assert!(result.evidence.is_empty());
+    }
+
+    #[test]
+    fn degraded_project_coverage_preserves_non_authoritative_semantics() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+
+        let database = root.path().join("state/statememory.db");
+        seed_project(&database, &project);
+        put_collector_coverage(
+            &database,
+            &CoverageRecord::new(
+                "projects",
+                DeliveryMode::Periodic,
+                CoverageStatus::Degraded,
+                Some("2026-09-20T20:00:00Z".to_owned()),
+                Some("projects-root-partial".to_owned()),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let result = collect_developer_descriptors(&database).unwrap();
+
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("projects-root-partial"));
+        assert_eq!(result.evidence.len(), 1);
+    }
+
+    #[test]
+    fn healthy_empty_project_coverage_is_authoritative_empty() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        put_collector_coverage(
+            &database,
+            &CoverageRecord::new(
+                "projects",
+                DeliveryMode::Periodic,
+                CoverageStatus::Healthy,
+                Some("2026-09-20T20:00:00Z".to_owned()),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let result = collect_developer_descriptors(&database).unwrap();
+
+        assert!(result.complete);
+        assert!(result.status.is_none());
+        assert!(result.evidence.is_empty());
     }
 
     #[test]
