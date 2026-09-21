@@ -532,6 +532,12 @@ Rust V2 must close these stable Python `development` capabilities before broader
 
 Frozen Stage-0 Context ingest and semantic-view work is tracked separately and is not silently counted as stable V1 parity.
 
+## Promotion bundle hardening after preflight review
+
+- [ ] Stable binary deployment path — the first prepared bundle correctly preserved rollback state but proposed systemd units pointed at the repository debug build. The bundle tooling now stages the exact verified Rust binary and proposes deployment to `~/.local/libexec/logiclab-statememory/statememoryd`; local verification is pending.
+- [ ] Scan-safe guarded switch — activation/rollback now stop the timer, oneshot scan service, and observer, and verify captured/staged hashes before replacing live artifacts; local verification is pending.
+- [ ] The original `promotion-bundle-002` is superseded and must not be activated.
+
 ## Real-machine shadow findings
 
 - [x] September 21, 2026 read-only promotion preflight accepted against `campaign-002`: `preflight_passed=true`, `mutation_performed=false`, all durable-state, rollback-hash, user-systemd, binary, and Rust unit-preview checks passed.
