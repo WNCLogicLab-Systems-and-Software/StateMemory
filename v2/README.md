@@ -49,7 +49,7 @@ The branch now contains Rust implementations for:
 
 These remain migration implementations; the active Python service is unchanged.
 
-The cross-domain collector roadmap now follows the upstream-first source map in `docs/v2/UPSTREAM_SOURCE_MAP.md`: prefer existing KDE/Linux/application APIs and metadata, then let StateMemory add bounded normalization, coverage, relationships, and history.
+The scope/promotion contract is in `docs/v2/V1_PARITY_AND_PERSONAL_COMPUTER_SCOPE.md`. Stable Python V1 parity comes before broad personal-computer expansion. After parity, collectors remain upstream-first as described in `docs/v2/UPSTREAM_SOURCE_MAP.md`.
 
 ## Verified V1-parity checkpoint
 
@@ -623,7 +623,7 @@ Python V1 remains the active service. This checkpoint verifies coverage-aware De
 
 ## Computer Map v0.1
 
-The first upstream-first Computer Map slice is now implemented as a **read-only projection** over existing StateMemory facts:
+The first Computer Map slice is implemented as an **experimental read-only projection** over existing StateMemory facts. It is not a durable source of truth, promotion gate, or permanent domain ontology:
 
 ```bash
 statememoryd computer-map [--database PATH]
