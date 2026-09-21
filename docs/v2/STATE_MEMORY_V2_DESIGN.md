@@ -403,6 +403,8 @@ Recovery correlation is an explicitly historical view. Current diagnosis remains
 
 Incident indexing is a derived read-only view over known-good checkpoints and bounded project outcome events. It does not create a parallel incident store. Each checkpoint interval can yield at most one incident, anchored by the first failure/degradation in that interval; the next known-good checkpoint marks observed recovery, while an unclosed latest interval remains open.
 
+Query-only SQLite access is enforced at the connection boundary. Read helpers and diagnostic/history surfaces open existing databases with SQLite read-only flags and `query_only` enabled; they must never create a database or gain mutation capability as a side effect of inspection. Writable connections remain confined to explicit persistence paths.
+
 ### Phase 7 — Promotion
 Run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, then explicitly switch the user service to `statememoryd`.
 
