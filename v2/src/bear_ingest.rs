@@ -370,6 +370,18 @@ mod tests {
         )
     }
 
+    fn application_launch_fixture_line() -> &'static [u8] {
+        include_bytes!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-application-launch-valid.ndjson"
+        )
+    }
+
+    fn game_launch_fixture_line() -> &'static [u8] {
+        include_bytes!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-game-launch-valid.ndjson"
+        )
+    }
+
     fn event_count(database_path: &Path) -> i64 {
         let connection = Connection::open(database_path).unwrap();
         connection
@@ -406,6 +418,67 @@ mod tests {
 
         assert_eq!(first["status"], "persisted");
         assert_eq!(second["status"], "duplicate");
+        assert_eq!(event_count(&database), 1);
+    }
+
+    #[test]
+    fn user_action_fixtures_persist_idempotently_and_preserve_app_id() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+
+        for line in [application_launch_fixture_line(), game_launch_fixture_line()] {
+            let first =
+                handle_bear_provenance_line(&database, line, Some("2026-08-21T04:01:00Z"), false)
+                    .unwrap()
+                    .unwrap();
+            let duplicate =
+                handle_bear_provenance_line(&database, line, Some("2026-08-21T04:01:01Z"), false)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(first["status"], "persisted");
+            assert_eq!(duplicate["status"], "duplicate");
+            assert_eq!(first["event_id"], duplicate["event_id"]);
+        }
+
+        let connection = Connection::open(&database).unwrap();
+        let details: String = connection
+            .query_row(
+                "SELECT details FROM events WHERE source = 'bear' AND source_event_id = ?",
+                ["bear-fixture-game-launch-1"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let details: Value = serde_json::from_str(&details).unwrap();
+        assert_eq!(details["app_id"], 489830);
+        assert!(details.get("appid").is_none());
+        assert_eq!(event_count(&database), 2);
+    }
+
+    #[test]
+    fn user_action_reused_event_id_with_changed_content_conflicts() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+
+        handle_bear_provenance_line(
+            &database,
+            application_launch_fixture_line(),
+            Some("2026-08-21T04:01:00Z"),
+            false,
+        )
+        .unwrap();
+
+        let mut event: Value =
+            serde_json::from_slice(application_launch_fixture_line()).unwrap();
+        event["details"]["outcome"] = Value::String("failed".to_owned());
+        let mut line = canonical_json_bytes(&event);
+        line.push(b'\n');
+
+        let error =
+            handle_bear_provenance_line(&database, &line, Some("2026-08-21T04:01:02Z"), false)
+                .unwrap_err();
+        assert!(matches!(error, BearIngestError::IdentityConflict));
         assert_eq!(event_count(&database), 1);
     }
 
