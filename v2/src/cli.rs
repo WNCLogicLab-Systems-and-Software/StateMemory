@@ -1,5 +1,6 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
+use crate::bear_views::render_bear_views_safely;
 use crate::checkpoints::{
     compare_project_to_latest_checkpoint, latest_project_checkpoint, record_project_checkpoint,
     CheckpointError, CheckpointSuccessSource, ProjectCheckpoint, ProjectCheckpointDiff,
@@ -671,6 +672,16 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     } else {
         run_scan(&config.database_path, &config, &observed_at, None)?
     };
+    let bear_generated_files = if result.dry_run {
+        0
+    } else {
+        render_bear_views_safely(
+            &config.generated_root,
+            &config.database_path,
+            &observed_at,
+        )
+        .len()
+    };
 
     let coverage = result
         .coverage
@@ -691,7 +702,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "changes": result.changes,
             "coverage": coverage,
             "dry_run": result.dry_run,
-            "generated_files": result.generated_files,
+            "generated_files": result.generated_files + bear_generated_files,
             "project_descriptors": result.project_descriptors,
             "project_environments": result.project_environments,
             "projects": result.projects,
