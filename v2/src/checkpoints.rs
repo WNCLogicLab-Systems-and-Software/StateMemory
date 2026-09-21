@@ -142,8 +142,6 @@ pub fn record_project_checkpoint(
     validate_v2_label_text(request.success_source.as_str())
         .map_err(|_| CheckpointError::Invalid("invalid checkpoint success source"))?;
 
-    initialize_v2_extension(database_path)?;
-
     let project_state = get_observed_state(database_path, "project", request.project_id)?
         .ok_or_else(|| CheckpointError::ProjectNotObserved(request.project_id.to_owned()))?;
     let project_environment =
@@ -166,6 +164,8 @@ pub fn record_project_checkpoint(
     })?;
     let evidence_hash = hash_json(&evidence)?;
     let v1_revision = current_revision(database_path)?;
+
+    initialize_v2_extension(database_path)?;
     let v2_revision = v2_current_revision(database_path)?;
 
     let checkpoint_id = checkpoint_id(
@@ -617,6 +617,24 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, CheckpointError::ProjectNotObserved(_)));
+
+        let connection = Connection::open(&database).unwrap();
+        for table in [
+            "v2_schema_version",
+            "v2_events",
+            "v2_states",
+            "v2_collector_coverage",
+            "v2_checkpoints",
+        ] {
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!exists, "{table}");
+        }
     }
 
     #[test]
