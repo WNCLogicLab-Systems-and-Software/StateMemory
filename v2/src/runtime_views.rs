@@ -13,7 +13,9 @@ pub fn render_runtime_views(
     daily_events: &[HistoryEvent],
 ) -> std::io::Result<Vec<PathBuf>> {
     let duplicate_names = duplicate_runtime_names(runtimes);
-    let workstation_path = generated_root.join("Systems").join("Kubuntu Workstation.md");
+    let workstation_path = generated_root
+        .join("Systems")
+        .join("Kubuntu Workstation.md");
 
     let mut generated = Vec::with_capacity(runtimes.len() + 1);
     atomic_write(
@@ -299,9 +301,10 @@ fn runtime_detail_path(
 ) -> PathBuf {
     let name = runtime_name(runtime);
     let duplicate_count = duplicate_names.get(&name).copied().unwrap_or(1);
-    root.join("Systems")
-        .join("Runtimes")
-        .join(format!("{}.md", runtime_detail_filename(runtime, duplicate_count)))
+    root.join("Systems").join("Runtimes").join(format!(
+        "{}.md",
+        runtime_detail_filename(runtime, duplicate_count)
+    ))
 }
 
 fn runtime_detail_link(
@@ -474,7 +477,7 @@ mod tests {
                 "project": "demo",
                 "provenance_hint": "project-venv",
                 "active_on_path": false
-            })
+            }),
         ];
         let events = vec![event(
             1,
@@ -495,22 +498,14 @@ mod tests {
         assert!(!workstation.contains("/home/test/Projects/demo/.venv/bin/python"));
 
         let counts = duplicate_runtime_names(&runtimes);
-        let system_detail = fs::read_to_string(runtime_detail_path(
-            root.path(),
-            &runtimes[0],
-            &counts,
-        ))
-        .unwrap();
+        let system_detail =
+            fs::read_to_string(runtime_detail_path(root.path(), &runtimes[0], &counts)).unwrap();
         assert!(system_detail.contains("| Active on PATH | yes |"));
         assert!(system_detail.contains("**Runtime discovered**"));
         assert!(system_detail.contains("Python 3.13.15"));
 
-        let project_detail = fs::read_to_string(runtime_detail_path(
-            root.path(),
-            &runtimes[1],
-            &counts,
-        ))
-        .unwrap();
+        let project_detail =
+            fs::read_to_string(runtime_detail_path(root.path(), &runtimes[1], &counts)).unwrap();
         assert!(project_detail.contains("| Project | demo |"));
         assert!(project_detail.contains("| Active on PATH | no |"));
     }
@@ -535,7 +530,7 @@ mod tests {
                 "real_path": "/home/test/.nvm/versions/node/v24/bin/node",
                 "toolchain": "v24",
                 "project": null
-            })
+            }),
         ];
 
         let counts = duplicate_runtime_names(&runtimes);
