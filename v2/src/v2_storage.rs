@@ -1,4 +1,4 @@
-use crate::storage::{make_event_key, StorageError};
+use crate::storage::{make_event_key, open_database_read_only, StorageError};
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
     validate_v2_timestamp_text,
@@ -128,7 +128,7 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
 }
 
 pub fn v2_current_revision(database_path: &Path) -> Result<i64, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     connection
         .query_row("SELECT COALESCE(MAX(id), 0) FROM v2_events", [], |row| {
             row.get(0)
@@ -141,7 +141,7 @@ pub fn get_v2_state(
     state_type: &str,
     subject: &str,
 ) -> Result<Option<Value>, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let text: Option<String> = connection
         .query_row(
             "
@@ -210,7 +210,7 @@ pub fn list_v2_states(
     database_path: &Path,
     state_type: &str,
 ) -> Result<Vec<V2StateRecord>, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT state_type, subject, observed_at, state_json
@@ -242,7 +242,7 @@ pub fn list_v2_states(
 }
 
 pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT state_type, subject, observed_at, state_json
@@ -273,7 +273,7 @@ pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, St
 }
 
 pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT collector_id, coverage_status, observed_at, reason_code
