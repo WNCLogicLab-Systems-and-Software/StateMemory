@@ -2,11 +2,11 @@
 
 Status: design source map
 Baseline: canonical verified checkpoint `5d0ada0` — `PASS=39 FAIL=0 SKIP=0`
-Rule: **adapt upstream state first; invent collectors only for missing historical relationships.**
+Rule: **finish stable Python V1 parity first; then adapt upstream state and invent collectors only for missing historical relationships.**
 
 ## 1. Purpose
 
-StateMemory is the local historical map of the computer. It should not become a competing package manager, file indexer, game launcher, container engine, model runtime, desktop settings service, or antivirus engine.
+StateMemory is the local observation/provenance history service for the computer. It should not become a competing package manager, file indexer, game launcher, container engine, model runtime, desktop settings service, or antivirus engine.
 
 For every domain:
 
@@ -236,9 +236,9 @@ StateMemory may record bounded verdict metadata and source/version/timestamp. It
 
 StateMemory records safe device/service relationships and availability. It should not reimplement a remote-desktop protocol.
 
-## 11. Human computer map
+## 11. Optional human/model projections
 
-The visual map and model-facing map should be projections of the same normalized StateMemory facts:
+Human and model-facing views may project the same normalized StateMemory facts. Computer Map is one experimental projection, not a required StateMemory ontology:
 
 ```text
 Computer
@@ -291,15 +291,11 @@ If these questions are unanswered, the collector is not ready to implement.
 
 ## 13. Immediate implementation order
 
-After checkpoint `5d0ada0`:
+1. close stable Python V1 parity, especially project metadata and rebuildable generated views;
+2. extend local verification to cover deterministic Python/Rust presentation parity;
+3. review the frozen Stage-0 Context/semantic-view/user-action provenance work instead of reinventing it;
+4. complete real-machine shadow comparison and promotion evidence;
+5. only then add small upstream-first personal-computer adapters under optional Work, Development, Personal, Gaming, and Education profiles;
+6. keep Computer Map as an optional derived consumer/projection rather than a storage/schema requirement.
 
-1. **Computer Map v0.1 projection — implemented, awaiting local verification**: project existing Core + Development state into the stable cross-domain map without new persistence;
-2. add Desktop/Artifact sources that require no new crawler: Baloo, file metadata, recent documents, package/app metadata;
-3. expose one normalized read-only map/query surface;
-4. add bounded artifact move/rename history only for explicit watched locations;
-5. add Gaming adapters for Steam/Proton, then Lutris/Heroic, then mod-manager relationships;
-6. expand Development through Docker/Podman/devcontainer adapters rather than additional bespoke scanning;
-7. add Local AI adapters for Ollama/llama.cpp/model caches;
-8. only then resume deeper cross-domain diagnostics and promotion work.
-
-The goal is not to make StateMemory collect more. The goal is to make it **understand more by reusing what the computer already knows**.
+The goal is not to make StateMemory collect more. The goal is to preserve a small provenance/history core and let it understand additional bounded facts by reusing what the computer already knows.
