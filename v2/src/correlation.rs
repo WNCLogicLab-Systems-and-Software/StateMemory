@@ -1380,7 +1380,6 @@ fn short_hash(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
     use crate::checkpoints::{
         record_project_checkpoint, CheckpointSuccessSource, ProjectCheckpointRequest,
     };
@@ -1389,6 +1388,7 @@ mod tests {
     };
     use crate::storage::{initialize_database, put_observed_state, record_event, NewEvent};
     use crate::v2_storage::{initialize_v2_extension, record_v2_event, NewV2Event};
+    use rusqlite::Connection;
     use serde_json::json;
     use tempfile::tempdir;
 

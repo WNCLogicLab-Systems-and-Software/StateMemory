@@ -90,9 +90,9 @@ pub fn v2_history_summary_to_json(summary: &V2HistorySummary) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
     use crate::storage::initialize_database;
     use crate::v2_storage::{initialize_v2_extension, record_v2_event, NewV2Event};
+    use rusqlite::Connection;
     use serde_json::json;
     use tempfile::tempdir;
 

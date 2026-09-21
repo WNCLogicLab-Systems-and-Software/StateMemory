@@ -773,10 +773,7 @@ mod tests {
         initialize_database(&database).unwrap();
 
         let connection = open_database_read_only(&database).unwrap();
-        let result = connection.execute(
-            "INSERT INTO schema_version (version) VALUES (999)",
-            [],
-        );
+        let result = connection.execute("INSERT INTO schema_version (version) VALUES (999)", []);
         assert!(result.is_err());
 
         let writable = Connection::open(&database).unwrap();
