@@ -431,6 +431,38 @@ That run verified the previous diagnostic surfaces plus:
 
 Python V1 remains the active service. This checkpoint verifies recovery correlation only; it is not service-promotion evidence.
 
+## Project incident index
+
+Project incident indexing continues from the verified recovery-correlation checkpoint `2e02448`.
+
+The read-only command:
+
+```bash
+statememoryd project-incidents --project NAME [--database PATH] [--limit N]
+```
+
+derives a bounded incident history from existing durable evidence only. No incident table is created.
+
+Incident rules:
+
+- an incident must have an explicit known-good checkpoint before its first observed failure/degradation;
+- failures before the first known-good checkpoint are not classified as incidents;
+- each interval between consecutive known-good checkpoints may produce at most one incident;
+- the first bounded failure/degradation in that interval is the incident failure boundary;
+- additional bounded failures before recovery contribute only to `observed_outcome_count`;
+- the next known-good checkpoint closes the incident as `recovered`;
+- a failure after the latest known-good checkpoint creates an `open` incident;
+- a checkpoint interval with no failure creates no incident;
+- incident ordering is newest failure first;
+- timestamps are compared as parsed RFC3339 absolute times, not strings;
+- the command is strictly read-only and does not create a missing database;
+- output is bounded to at most 128 incidents and reports truncation;
+- every index and incident reports `causation: not-inferred`.
+
+Detailed incident evidence remains available through the verified historical command `project-diagnose --checkpoint-id ID`.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `2e02448` with `PASS=36 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
