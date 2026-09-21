@@ -5,7 +5,10 @@ use crate::collectors::runtime::{
     collect_uv_pythons, scan_path_runtimes, CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
 };
 use crate::config::ObserverConfig;
-use crate::history::list_events_for_date;
+use crate::daily_views::render_daily_views;
+use crate::history::{list_events_by_types, list_events_for_date, summarize_history};
+use crate::setup_history_views::render_setup_history_view;
+use crate::system_provenance_views::render_system_provenance_view;
 use crate::lifecycle::{reconcile_removals, record_removal};
 use crate::observation::record_observation;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
@@ -26,6 +29,25 @@ use std::fs;
 use std::path::Path;
 
 pub const SCAN_SOURCE: &str = "statememory-scan";
+
+const SETUP_EVENT_TYPES: &[&str] = &[
+    "software_installed",
+    "software_upgraded",
+    "software_removed",
+    "software_purged",
+];
+
+const PROVENANCE_EVENT_TYPES: &[&str] = &[
+    "runtime_discovered",
+    "runtime_state_changed",
+    "runtime_removed",
+    "project_discovered",
+    "project_state_changed",
+    "project_removed",
+    "project_environment_discovered",
+    "project_environment_changed",
+    "project_environment_removed",
+];
 
 #[derive(Debug, Clone)]
 pub struct ScanResult {
@@ -369,6 +391,19 @@ pub fn run_scan_with_specs(
 
     let local_date = observed_at.get(..10).unwrap_or(observed_at);
     let daily_events = list_events_for_date(database_path, local_date)?;
+    let history_summary = summarize_history(database_path)?;
+    let setup_event_types = SETUP_EVENT_TYPES
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    let provenance_event_types = PROVENANCE_EVENT_TYPES
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    let recent_setup_events = list_events_by_types(database_path, &setup_event_types, 20)?;
+    let recent_provenance_events =
+        list_events_by_types(database_path, &provenance_event_types, 30)?;
+
     let mut generated_paths = render_runtime_views(
         &config.generated_root,
         observed_at,
@@ -386,6 +421,20 @@ pub fn run_scan_with_specs(
         &runtimes,
         &descriptor_states,
     )?);
+    generated_paths.extend(render_daily_views(
+        &config.generated_root,
+        observed_at,
+        &projects,
+        &runtimes,
+        &daily_events,
+        &history_summary,
+    )?);
+    generated_paths.extend(render_setup_history_view(
+        &config.generated_root,
+        observed_at,
+        &history_summary,
+        &recent_setup_events,
+    )?);
 
     if project_result.complete {
         if let Some(metadata) = project_metadata.as_ref() {
@@ -400,6 +449,16 @@ pub fn run_scan_with_specs(
             )?);
         }
     }
+
+    generated_paths.extend(render_system_provenance_view(
+        &config.generated_root,
+        observed_at,
+        &runtimes,
+        &projects,
+        &descriptor_states,
+        &coverage,
+        &recent_provenance_events,
+    )?);
     let generated_files = generated_paths.len();
 
     persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
@@ -812,7 +871,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(first.generated_files, 4);
+        assert_eq!(first.generated_files, 8);
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let category = config
@@ -836,7 +895,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(degraded.generated_files, 2);
+        assert_eq!(degraded.generated_files, 6);
         assert_eq!(
             degraded.coverage["projects"].status.as_deref(),
             Some("root-unavailable")
@@ -863,7 +922,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.generated_files, 3);
+        assert_eq!(result.generated_files, 7);
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let detail = config.generated_root.join("Projects/Details/demo.md");
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
