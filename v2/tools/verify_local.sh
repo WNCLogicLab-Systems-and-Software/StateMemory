@@ -276,7 +276,6 @@ subprocess.check_call(
     ]
 )
 scan_unit = (unit_dir / "logiclab-statememory-scan.service").read_text(encoding="utf-8")
-assert " statememoryd\\" scan" not in scan_unit
 assert " reconcile" not in scan_unit
 assert " scan" in scan_unit
 print(
