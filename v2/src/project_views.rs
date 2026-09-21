@@ -304,7 +304,7 @@ fn project_detail_markdown(
     if project_events.is_empty() {
         lines.push("- No project-state changes recorded today.".to_owned());
     } else {
-        for event in project_events.iter().rev().take(10).rev() {
+        for event in project_events.iter().rev().take(10) {
             lines.push(project_event_summary(event));
         }
     }
