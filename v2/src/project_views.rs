@@ -140,11 +140,7 @@ fn dashboard_markdown(
 
     for category in sorted_categories(grouped) {
         let mut projects = grouped.get(category).cloned().unwrap_or_default();
-        projects.sort_by_key(|project| {
-            project_name(project)
-                .unwrap_or_default()
-                .to_lowercase()
-        });
+        projects.sort_by_key(|project| project_name(project).unwrap_or_default().to_lowercase());
         lines.extend([
             format!("## {category}"),
             String::new(),
@@ -191,11 +187,7 @@ fn category_markdown(
     ];
 
     let mut projects = projects.to_vec();
-    projects.sort_by_key(|project| {
-        project_name(project)
-            .unwrap_or_default()
-            .to_lowercase()
-    });
+    projects.sort_by_key(|project| project_name(project).unwrap_or_default().to_lowercase());
     for project in projects {
         let Some(name) = project_name(project) else {
             continue;
@@ -203,7 +195,11 @@ fn category_markdown(
         let organization = metadata_for_project(name, metadata);
         lines.push(project_table_row(project, &organization.status));
     }
-    lines.extend([String::new(), format!("Last scan: `{observed_at}`"), String::new()]);
+    lines.extend([
+        String::new(),
+        format!("Last scan: `{observed_at}`"),
+        String::new(),
+    ]);
     lines.join("\n")
 }
 
@@ -309,7 +305,11 @@ fn project_detail_markdown(
         }
     }
 
-    lines.extend([String::new(), format!("Last scan: `{observed_at}`"), String::new()]);
+    lines.extend([
+        String::new(),
+        format!("Last scan: `{observed_at}`"),
+        String::new(),
+    ]);
     lines.join("\n")
 }
 
@@ -344,17 +344,14 @@ fn project_provenance_lines(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let digest = &digest[..digest.len().min(12)];
-            let requirements = requirements_summary(std::slice::from_ref(&Value::Object(
-                descriptor.clone(),
-            )));
+            let requirements =
+                requirements_summary(std::slice::from_ref(&Value::Object(descriptor.clone())));
             let suffix = if requirements == "—" {
                 String::new()
             } else {
                 format!(" · {requirements}")
             };
-            lines.push(format!(
-                "- `{path}` · SHA-256 `{digest}`{suffix}"
-            ));
+            lines.push(format!("- `{path}` · SHA-256 `{digest}`{suffix}"));
         }
     } else {
         lines.push("- No approved environment descriptors observed.".to_owned());
@@ -457,10 +454,7 @@ fn project_event_summary(event: &HistoryEvent) -> String {
                 .get("branch")
                 .and_then(Value::as_str)
                 .unwrap_or("detached");
-            let commit = git
-                .get("head")
-                .and_then(Value::as_str)
-                .unwrap_or("—");
+            let commit = git.get("head").and_then(Value::as_str).unwrap_or("—");
             let commit = if commit == "—" {
                 commit
             } else {
@@ -517,7 +511,11 @@ fn project_types(project: &Value) -> String {
     }
     types
         .iter()
-        .map(|item| item.as_str().map(ToOwned::to_owned).unwrap_or_else(|| item.to_string()))
+        .map(|item| {
+            item.as_str()
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| item.to_string())
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -549,7 +547,10 @@ fn category_path(root: &Path, category: &str) -> PathBuf {
 }
 
 fn category_link_target(category: &str) -> String {
-    format!("Generated/Projects/Categories/{}", category_filename(category))
+    format!(
+        "Generated/Projects/Categories/{}",
+        category_filename(category)
+    )
 }
 
 fn category_filename(category: &str) -> String {
@@ -716,10 +717,9 @@ mod tests {
         assert!(dashboard.contains("[[Generated/Projects/Details/demo\\|demo]]"));
         assert!(dashboard.contains("| active | rust | main | 1234567890 | clean |"));
 
-        let category = fs::read_to_string(
-            generated.join("Projects/Categories/Development - Tools.md"),
-        )
-        .unwrap();
+        let category =
+            fs::read_to_string(generated.join("Projects/Categories/Development - Tools.md"))
+                .unwrap();
         assert!(category.contains("# 🗂 Development / Tools"));
 
         let detail = fs::read_to_string(generated.join("Projects/Details/demo.md")).unwrap();
