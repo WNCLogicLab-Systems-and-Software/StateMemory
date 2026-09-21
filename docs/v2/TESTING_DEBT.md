@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, diagnostics, incident history, read-only queries, invalid-checkpoint non-mutation, and Developer authoritative-empty hardening locally verified; upstream-first source mapping is now the next design boundary from `5d0ada0`**
+Status: **verified through Developer authoritative-empty hardening at `5d0ada0`; Computer Map v0.1 now accumulates verification debt from that baseline**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -513,6 +513,28 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 - [x] integration fixture proves degraded zero-row preservation followed by healthy-empty removal
 - [x] Rust format/check/test/build and Clippy remain green
 - [x] all prior V1/Core/Developer/diagnostic/incident/read-only/checkpoint regression gates remain green
+
+## Computer Map v0.1 verification debt
+
+These checks apply to work added after canonical verified checkpoint `5d0ada0`.
+
+- [ ] `computer-map` is a read-only query surface
+- [ ] missing database query does not create a database
+- [ ] Computer Map has stable protocol/schema/observation-only authority fields
+- [ ] top-level domain set is exactly Core/Desktop/Artifacts/Development/Gaming/AI
+- [ ] existing V2 Core state is projected into Core
+- [ ] existing V1 project/runtime/environment state is projected into Development
+- [ ] existing V2 Developer state is projected into Development
+- [ ] Core coverage is derived from existing `core-*` coverage records
+- [ ] Development coverage merges V1 development coverage and V2 `developer-*` coverage
+- [ ] mixed healthy/unavailable sources degrade rather than collapsing the entire domain to unavailable
+- [ ] domains with no implemented adapter report unavailable + `adapter-not-implemented`
+- [ ] internal StateMemory database path is not published
+- [ ] Computer Map query does not advance V1 revision
+- [ ] Computer Map query does not advance V2 revision
+- [ ] Computer Map works against a V1-only database without creating the V2 namespace
+- [ ] Rust format/check/test/build and Clippy remain green
+- [ ] all prior StateMemory regression gates remain green
 
 ## One-command local verification
 
