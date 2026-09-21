@@ -757,6 +757,40 @@ mod tests {
     }
 
     #[test]
+    fn read_only_open_does_not_create_missing_database() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("missing/statememory.db");
+
+        let result = open_database_read_only(&database);
+        assert!(result.is_err());
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn read_only_open_rejects_mutation() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+
+        let connection = open_database_read_only(&database).unwrap();
+        let result = connection.execute(
+            "INSERT INTO schema_version (version) VALUES (999)",
+            [],
+        );
+        assert!(result.is_err());
+
+        let writable = Connection::open(&database).unwrap();
+        let count: i64 = writable
+            .query_row(
+                "SELECT COUNT(*) FROM schema_version WHERE version = 999",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
     fn event_identity_is_idempotent_and_revision_is_durable() {
         let root = tempdir().unwrap();
         let database = root.path().join("statememory.db");
