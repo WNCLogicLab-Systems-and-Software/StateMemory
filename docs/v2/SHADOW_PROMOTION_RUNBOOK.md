@@ -1,0 +1,203 @@
+# StateMemory V2 — Shadow and Promotion Runbook
+
+Status: stable Python V1 parity is locally verified at `359d80b` with
+`PASS=49 FAIL=0 SKIP=0`.
+
+Python V1 remains the active authority until real-machine shadow evidence is
+reviewed and promotion is explicitly approved.
+
+This runbook does **not** define a mandatory run count or soak duration. Those
+acceptance criteria are deliberately supplied by the human operator.
+
+## 1. Build the Rust binary
+
+From the repository root:
+
+```bash
+cargo build --manifest-path v2/Cargo.toml --locked
+```
+
+The expected binary is:
+
+```text
+v2/target/debug/statememoryd
+```
+
+## 2. Run one isolated comparison
+
+```bash
+python3 v2/tools/shadow_compare.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/single
+```
+
+The comparison gives Python V1 and Rust V2 separate databases and Generated
+trees. It compares:
+
+- `current-v1.json`;
+- every generated Markdown path;
+- every generated Markdown file's exact bytes.
+
+A mismatch report exposes relative paths, hashes, and the first differing line.
+It does not print generated note contents.
+
+## 3. Accumulate repeated real-machine evidence
+
+`shadow_campaign.py` repeats the isolated comparison and records:
+
+- one directory per run;
+- the complete comparison report for each run;
+- append-only `campaign.jsonl`;
+- cumulative `summary.json`.
+
+Example only — two hours sampled every ten minutes:
+
+```bash
+python3 v2/tools/shadow_campaign.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/campaign-001 \
+  --runs 13 \
+  --interval-seconds 600
+```
+
+Example only — approximately one day sampled hourly:
+
+```bash
+python3 v2/tools/shadow_campaign.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --projects-root ~/Projects \
+  --config ~/.config/logiclab/statememory/config.json \
+  --workspace ~/statememory-shadow/campaign-001 \
+  --runs 25 \
+  --interval-seconds 3600
+```
+
+These are examples, not StateMemory policy.
+
+The campaign does not stop or modify the active Python service.
+
+## 4. Evaluate explicit acceptance criteria
+
+Use the criteria chosen for that campaign.
+
+Example only:
+
+```bash
+python3 v2/tools/shadow_readiness.py \
+  --campaign-workspace ~/statememory-shadow/campaign-001 \
+  --min-runs 25 \
+  --min-span-seconds 86400
+```
+
+Readiness requires all of the following:
+
+- the requested minimum run count;
+- the requested minimum observed span;
+- every completed comparison equal;
+- zero mismatch runs;
+- zero error runs;
+- an uninterrupted campaign.
+
+The tool reports `ready: true|false`; it does not promote anything.
+
+## 5. Run read-only promotion preflight
+
+After a campaign meets the chosen criteria:
+
+```bash
+python3 v2/tools/promotion_preflight.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --campaign-workspace ~/statememory-shadow/campaign-001 \
+  --min-runs 25 \
+  --min-span-seconds 86400 \
+  --evidence-out ~/statememory-shadow/campaign-001/promotion-preflight.json
+```
+
+The preflight checks:
+
+- shadow readiness;
+- Rust binary availability/executability;
+- current StateMemory database and `current-v1.json`;
+- exact hashes of the three current user unit files for rollback;
+- current user-systemd state through read-only queries;
+- Rust systemd generation in `--dry-run` mode.
+
+The preflight does **not** invoke:
+
+- `enable`;
+- `disable`;
+- `start`;
+- `stop`;
+- `restart`;
+- `daemon-reload`;
+- `mask` or `unmask`.
+
+## 6. Prepare a promotion/rollback bundle
+
+A passing preflight can be converted into a preparation-only bundle:
+
+```bash
+python3 v2/tools/promotion_bundle.py \
+  --v2-binary v2/target/debug/statememoryd \
+  --campaign-workspace ~/statememory-shadow/campaign-001 \
+  --min-runs 25 \
+  --min-span-seconds 86400 \
+  --output-dir ~/statememory-shadow/promotion-bundle-001
+```
+
+The bundle contains:
+
+```text
+preflight.json
+manifest.json
+README.txt
+proposed/
+  systemd/user/
+rollback/
+  systemd/user/
+  state/statememory.db
+  state/export/current-v1.json
+ACTIVATION_PLAN.sh
+ROLLBACK_PLAN.sh
+```
+
+The SQLite backup uses SQLite's backup API rather than copying a live database
+file byte-for-byte.
+
+The current live unit files are copied exactly into the rollback bundle. The
+proposed Rust units are rendered into the bundle, **not** into
+`~/.config/systemd/user`.
+
+Creating the bundle does not activate Rust V2.
+
+## 7. Human review before promotion
+
+Before any service switch:
+
+1. review `summary.json` and any individual comparison reports;
+2. review `promotion-preflight.json`;
+3. verify `manifest.json` hashes;
+4. inspect all proposed Rust unit files;
+5. inspect `ACTIVATION_PLAN.sh`;
+6. inspect `ROLLBACK_PLAN.sh`;
+7. keep the rollback bundle available locally.
+
+Only then should activation be explicitly approved and performed.
+
+## 8. Promotion boundary
+
+Promotion is an operational decision, not an automatic StateMemory action.
+
+Until activation is explicitly approved:
+
+```text
+Python V1 = active service authority
+Rust V2   = isolated comparison candidate
+```
+
+After promotion, V1 remains recoverable through the captured rollback units and
+durable-state backup until V2 operation is accepted.
