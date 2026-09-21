@@ -293,8 +293,8 @@ If these questions are unanswered, the collector is not ready to implement.
 
 After checkpoint `5d0ada0`:
 
-1. build a read-only **Computer Map source adapter prototype** from sources already present on Kubuntu;
-2. start with Desktop/Artifact sources that require no new crawler: Baloo, file metadata, recent documents, package/app metadata;
+1. **Computer Map v0.1 projection — implemented, awaiting local verification**: project existing Core + Development state into the stable cross-domain map without new persistence;
+2. add Desktop/Artifact sources that require no new crawler: Baloo, file metadata, recent documents, package/app metadata;
 3. expose one normalized read-only map/query surface;
 4. add bounded artifact move/rename history only for explicit watched locations;
 5. add Gaming adapters for Steam/Proton, then Lutris/Heroic, then mod-manager relationships;
