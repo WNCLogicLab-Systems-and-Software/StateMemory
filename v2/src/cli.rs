@@ -832,7 +832,8 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         &config,
         &observed_at,
         None,
-    );
+    )
+    .map_err(|error| CliError::Usage(error.to_string()))?;
     Ok(CommandOutput {
         value: result.to_json(),
     })
