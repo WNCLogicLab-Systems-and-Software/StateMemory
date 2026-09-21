@@ -25,7 +25,7 @@ See `docs/v2/SHADOW_PROMOTION_RUNBOOK.md` for the detailed evidence trail.
 
 ### Merge/promotion line
 
-- `v2/rust-foundation` — Rust rewrite, V1 parity, promotion tooling, and accepted live implementation. Merge into `development` through PR #3.
+- `v2/rust-foundation` — Rust rewrite, V1 parity, promotion tooling, and accepted live implementation. Merged into `development` through PR #3 at merge commit `235d686`.
 - `archive/python-v1-pre-rust-promotion` — exact pre-merge Python-era `development` checkpoint retained as an archival recovery/reference line.
 
 ### Frozen donor / experimental lines
@@ -45,6 +45,10 @@ These contain no unique commits relative to the promoted Rust line and are retai
 - `master`
 - `design/bear-provenance-integration`
 - `feature/typed-obsidian-metadata-v0.1`
+
+## Promotion result
+
+PR #3 is merged. `development` is the primary post-migration line and contains both the preserved Python V1 source/history and the promoted Rust V2 implementation.
 
 ## Next development rule
 
