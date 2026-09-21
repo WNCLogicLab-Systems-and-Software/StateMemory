@@ -1686,11 +1686,105 @@ EOF
     --database "$TMP/apt/statememory.db" \
     --summary || true
 
-  run_step "V1 V2 shadow snapshot parity" \
+  run_step "V1 V2 shadow snapshot and presentation parity" \
     python3 "$V2/tools/shadow_compare.py" \
     --v2-binary "$BIN" \
     --projects-root "$ROOT" \
     --workspace "$TMP/shadow" || true
+
+  run_step "Shadow campaign evidence accumulation" \
+    python3 "$V2/tools/shadow_campaign.py" \
+    --v2-binary "$BIN" \
+    --projects-root "$ROOT" \
+    --workspace "$TMP/shadow-campaign" \
+    --runs 2 \
+    --interval-seconds 0 || true
+
+  run_step "Shadow readiness explicit criteria" \
+    python3 "$V2/tools/shadow_readiness.py" \
+    --campaign-workspace "$TMP/shadow-campaign" \
+    --min-runs 2 \
+    --min-span-seconds 0 || true
+
+  run_step "Shadow readiness rejects unmet criteria" \
+    python3 - "$V2/tools/shadow_readiness.py" "$TMP/shadow-campaign" <<'PY'
+import json
+import subprocess
+import sys
+
+tool, workspace = sys.argv[1], sys.argv[2]
+process = subprocess.run(
+    [
+        sys.executable,
+        tool,
+        "--campaign-workspace",
+        workspace,
+        "--min-runs",
+        "3",
+        "--min-span-seconds",
+        "0",
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 1, process
+payload = json.loads(process.stdout)
+assert payload["ready"] is False, payload
+assert payload["checks"]["minimum_runs"] is False, payload
+assert payload["checks"]["zero_mismatches"] is True, payload
+assert payload["checks"]["zero_errors"] is True, payload
+print("unmet criteria correctly rejected")
+PY
+
+  run_step "Shadow campaign resume preserves ledger" \
+    python3 - "$V2/tools/shadow_campaign.py" "$TMP/shadow-campaign" "$BIN" "$ROOT" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+tool = Path(sys.argv[1])
+workspace = Path(sys.argv[2])
+binary = Path(sys.argv[3])
+projects = Path(sys.argv[4])
+
+process = subprocess.run(
+    [
+        sys.executable,
+        str(tool),
+        "--v2-binary",
+        str(binary),
+        "--projects-root",
+        str(projects),
+        "--workspace",
+        str(workspace),
+        "--runs",
+        "1",
+        "--interval-seconds",
+        "0",
+        "--resume",
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 0, (process.stdout, process.stderr)
+summary = json.loads((workspace / "summary.json").read_text(encoding="utf-8"))
+records = [
+    json.loads(line)
+    for line in (workspace / "campaign.jsonl").read_text(encoding="utf-8").splitlines()
+    if line.strip()
+]
+assert summary["completed_runs"] == 3, summary
+assert summary["equal_runs"] == 3, summary
+assert summary["mismatch_runs"] == 0, summary
+assert summary["error_runs"] == 0, summary
+assert [record["run"] for record in records] == [1, 2, 3], records
+print("resumed campaign to", summary["completed_runs"], "runs")
+PY
 
   run_step "Promotion preflight is read-only" \
     python3 - "$BIN" "$V2/tools/promotion_preflight.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" <<'PY'
@@ -1756,7 +1850,7 @@ process = subprocess.run(
         "--campaign-workspace",
         str(campaign),
         "--min-runs",
-        "2",
+        "3",
         "--min-span-seconds",
         "0",
         "--database",
@@ -1834,7 +1928,7 @@ process = subprocess.run(
         "--campaign-workspace",
         str(campaign),
         "--min-runs",
-        "2",
+        "3",
         "--min-span-seconds",
         "0",
         "--output-dir",
@@ -1915,7 +2009,7 @@ process = subprocess.run(
         "--campaign-workspace",
         str(campaign),
         "--min-runs",
-        "3",
+        "4",
         "--min-span-seconds",
         "0",
         "--output-dir",
@@ -2215,6 +2309,7 @@ else
   skip_step "Shadow campaign evidence accumulation" "debug binary was not built"
   skip_step "Shadow readiness explicit criteria" "debug binary was not built"
   skip_step "Shadow readiness rejects unmet criteria" "debug binary was not built"
+  skip_step "Shadow campaign resume preserves ledger" "debug binary was not built"
   skip_step "Promotion preflight is read-only" "debug binary was not built"
   skip_step "Promotion bundle stages without activation" "debug binary was not built"
   skip_step "Promotion bundle refuses insufficient shadow evidence" "debug binary was not built"
