@@ -1,5 +1,5 @@
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -84,6 +84,12 @@ impl From<serde_json::Error> for StorageError {
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;
+
+pub fn open_database_read_only(database_path: &Path) -> StorageResult<Connection> {
+    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.pragma_update(None, "query_only", "ON")?;
+    Ok(connection)
+}
 
 pub struct NewEvent<'a> {
     pub occurred_at: &'a str,
@@ -380,7 +386,7 @@ pub fn record_external_event(
 }
 
 pub fn event_id_for_key(database_path: &Path, event_key: &str) -> StorageResult<Option<i64>> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     connection
         .query_row(
             "SELECT id FROM events WHERE event_key = ?",
@@ -392,7 +398,7 @@ pub fn event_id_for_key(database_path: &Path, event_key: &str) -> StorageResult<
 }
 
 pub fn current_revision(database_path: &Path) -> StorageResult<i64> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     connection
         .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| {
             row.get(0)
@@ -401,7 +407,7 @@ pub fn current_revision(database_path: &Path) -> StorageResult<i64> {
 }
 
 pub fn get_event_by_id(database_path: &Path, event_id: i64) -> StorageResult<EventRecord> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     connection
         .query_row(
             "
@@ -423,7 +429,7 @@ pub fn get_event_by_source_event_id(
     source: &str,
     source_event_id: &str,
 ) -> StorageResult<Option<EventRecord>> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     connection
         .query_row(
             "
@@ -445,7 +451,7 @@ pub fn get_observed_state(
     state_type: &str,
     subject: &str,
 ) -> StorageResult<Option<Value>> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let state_json: Option<String> = connection
         .query_row(
             "
@@ -468,7 +474,7 @@ pub fn list_observed_states(
     database_path: &Path,
     state_type: &str,
 ) -> StorageResult<Vec<(String, Value)>> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT subject, state_json
@@ -520,7 +526,7 @@ pub fn put_observed_state(
 pub fn list_observed_state_records(
     database_path: &Path,
 ) -> StorageResult<Vec<ObservedStateRecord>> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT state_type, subject, observed_at, state_json
@@ -589,7 +595,7 @@ pub fn put_collector_coverage(database_path: &Path, record: &CoverageRecord) -> 
 }
 
 pub fn list_collector_coverage(database_path: &Path) -> StorageResult<Vec<CoverageRecord>> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT collector_id, delivery_mode, coverage_status,
