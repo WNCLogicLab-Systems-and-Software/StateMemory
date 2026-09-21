@@ -17,9 +17,7 @@ pub fn render_system_provenance_view(
     coverage: &BTreeMap<String, PeriodicCoverageInput>,
     recent_events: &[HistoryEvent],
 ) -> std::io::Result<Vec<PathBuf>> {
-    let path = generated_root
-        .join("Systems")
-        .join("System Provenance.md");
+    let path = generated_root.join("Systems").join("System Provenance.md");
     let duplicate_names = duplicate_runtime_names(runtimes);
 
     let mut lines = vec![
@@ -220,9 +218,7 @@ fn collector_authoritative(
         .is_some_and(|state| state.complete && state.status.as_deref() != Some("disabled"))
 }
 
-fn runtime_cleanup_authoritative(
-    coverage: &BTreeMap<String, PeriodicCoverageInput>,
-) -> bool {
+fn runtime_cleanup_authoritative(coverage: &BTreeMap<String, PeriodicCoverageInput>) -> bool {
     ["path", "nvm", "uv", "rustup", "project-python-environments"]
         .iter()
         .all(|collector_id| collector_authoritative(coverage, collector_id))
@@ -318,9 +314,7 @@ fn wikilink(target: &str, label: Option<&str>, table: bool) -> String {
 }
 
 fn table_text(value: &str) -> String {
-    value
-        .replace('|', "\\|")
-        .replace(['\n', '\r'], " ")
+    value.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
 fn code_text(value: &str) -> String {
@@ -351,18 +345,25 @@ mod tests {
     use tempfile::tempdir;
 
     fn healthy_coverage() -> BTreeMap<String, PeriodicCoverageInput> {
-        ["projects", "path", "nvm", "uv", "rustup", "project-python-environments"]
-            .into_iter()
-            .map(|id| {
-                (
-                    id.to_owned(),
-                    PeriodicCoverageInput {
-                        complete: true,
-                        status: None,
-                    },
-                )
-            })
-            .collect()
+        [
+            "projects",
+            "path",
+            "nvm",
+            "uv",
+            "rustup",
+            "project-python-environments",
+        ]
+        .into_iter()
+        .map(|id| {
+            (
+                id.to_owned(),
+                PeriodicCoverageInput {
+                    complete: true,
+                    status: None,
+                },
+            )
+        })
+        .collect()
     }
 
     #[test]

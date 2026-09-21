@@ -7,14 +7,13 @@ use crate::collectors::runtime::{
 use crate::config::ObserverConfig;
 use crate::daily_views::render_daily_views;
 use crate::history::{list_events_by_types, list_events_for_date, summarize_history};
-use crate::setup_history_views::render_setup_history_view;
-use crate::system_provenance_views::render_system_provenance_view;
 use crate::lifecycle::{reconcile_removals, record_removal};
 use crate::observation::record_observation;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
 use crate::project_views::{render_project_base_views, render_project_metadata_views};
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
 use crate::runtime_views::render_runtime_views;
+use crate::setup_history_views::render_setup_history_view;
 use crate::snapshot::{
     persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput, SnapshotError,
 };
@@ -22,6 +21,7 @@ use crate::storage::{
     delete_observed_state, get_observed_state, initialize_database, list_observed_states,
     put_observed_state, StorageError,
 };
+use crate::system_provenance_views::render_system_provenance_view;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;

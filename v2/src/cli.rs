@@ -675,12 +675,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let bear_generated_files = if result.dry_run {
         0
     } else {
-        render_bear_views_safely(
-            &config.generated_root,
-            &config.database_path,
-            &observed_at,
-        )
-        .len()
+        render_bear_views_safely(&config.generated_root, &config.database_path, &observed_at).len()
     };
 
     let coverage = result

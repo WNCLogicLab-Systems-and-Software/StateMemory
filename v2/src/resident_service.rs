@@ -114,11 +114,7 @@ pub fn run_resident_service(
     }
 
     publish_current_snapshot(&config.database_path, &export_path, &startup_observed_at)?;
-    render_bear_views_safely(
-        &config.generated_root,
-        &config.database_path,
-        &utc_now(),
-    );
+    render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
 
     let mut live_server = LiveEventServer::new(live_socket_path);
     let mut bear_server = BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
@@ -147,11 +143,7 @@ pub fn run_resident_service(
     result.map_err(ResidentServiceError::from)
 }
 
-fn render_bear_changes(
-    config: &ObserverConfig,
-    stop: &AtomicBool,
-    render_stop: &AtomicBool,
-) {
+fn render_bear_changes(config: &ObserverConfig, stop: &AtomicBool, render_stop: &AtomicBool) {
     let mut rendered_event_id = latest_bear_event_id(&config.database_path).unwrap_or(0);
 
     while !stop.load(Ordering::Acquire) && !render_stop.load(Ordering::Acquire) {
@@ -167,11 +159,8 @@ fn render_bear_changes(
             continue;
         }
 
-        let rendered = render_bear_views_safely(
-            &config.generated_root,
-            &config.database_path,
-            &utc_now(),
-        );
+        let rendered =
+            render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
         if !rendered.is_empty() {
             rendered_event_id = current_event_id;
         }

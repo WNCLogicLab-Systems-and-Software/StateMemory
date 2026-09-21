@@ -132,7 +132,10 @@ pub fn render_bear_views(
     for (path, content) in &targets {
         write_generated(generated_root, path, content)?;
     }
-    let mut paths = targets.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+    let mut paths = targets
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect::<Vec<_>>();
     paths.sort();
     Ok(paths)
 }
@@ -303,7 +306,8 @@ fn resource_authority_markdown(p: &BearPresentation, observed_at: &str) -> Strin
         .take(20)
         .collect::<Vec<_>>();
     let mut lines = vec![
-        "[[Generated/Dashboard|← Dashboard]] · [[Generated/Systems/BEAR Runtime|BEAR Runtime]]".to_owned(),
+        "[[Generated/Dashboard|← Dashboard]] · [[Generated/Systems/BEAR Runtime|BEAR Runtime]]"
+            .to_owned(),
         String::new(),
         format!("Latest approved overridden-resource count: **{value}**"),
         String::new(),
@@ -465,9 +469,7 @@ fn write_generated(root: &Path, path: &Path, content: &str) -> Result<(), BearVi
         return Err(BearViewError::PathEscape);
     }
 
-    let file_name = relative
-        .file_name()
-        .ok_or(BearViewError::PathEscape)?;
+    let file_name = relative.file_name().ok_or(BearViewError::PathEscape)?;
     let target = canonical_parent.join(file_name);
     if target.exists() {
         let resolved_target = fs::canonicalize(&target)?;
@@ -476,10 +478,7 @@ fn write_generated(root: &Path, path: &Path, content: &str) -> Result<(), BearVi
         }
     }
 
-    let temporary = canonical_parent.join(format!(
-        "{}.tmp",
-        file_name.to_string_lossy()
-    ));
+    let temporary = canonical_parent.join(format!("{}.tmp", file_name.to_string_lossy()));
     fs::write(&temporary, content)?;
     fs::rename(temporary, target)?;
     Ok(())
@@ -625,7 +624,10 @@ mod tests {
         assert_eq!(presentation.profile_activation.as_deref(), Some("manual"));
         assert_eq!(presentation.overridden_resources, Some(2));
         assert_eq!(
-            presentation.service_health.get("StateManager").map(String::as_str),
+            presentation
+                .service_health
+                .get("StateManager")
+                .map(String::as_str),
             Some("healthy")
         );
         assert_eq!(
@@ -646,11 +648,7 @@ mod tests {
 
         let blocked_root = root.path().join("blocked");
         fs::write(&blocked_root, "not a directory").unwrap();
-        let rendered = render_bear_views_safely(
-            &blocked_root,
-            &database,
-            "2026-08-19T19:05:00Z",
-        );
+        let rendered = render_bear_views_safely(&blocked_root, &database, "2026-08-19T19:05:00Z");
 
         assert!(rendered.is_empty());
         let after = build_bear_presentation(&database, 50).unwrap();
@@ -694,12 +692,7 @@ mod tests {
         let generated = root.path().join("Generated");
         seed(&database);
 
-        let paths = render_bear_views(
-            &generated,
-            &database,
-            "2026-08-19T19:05:00Z",
-        )
-        .unwrap();
+        let paths = render_bear_views(&generated, &database, "2026-08-19T19:05:00Z").unwrap();
 
         assert_eq!(paths.len(), 8);
         assert!(generated.join("Dashboard.md").exists());
@@ -709,7 +702,9 @@ mod tests {
         assert!(generated.join("Provenance/Timeline.md").exists());
         assert!(generated.join("Provenance/Recent Changes.md").exists());
         assert!(generated.join("Provenance/BEAR Events.md").exists());
-        assert!(generated.join("Provenance/Configuration Changes.md").exists());
+        assert!(generated
+            .join("Provenance/Configuration Changes.md")
+            .exists());
 
         let runtime = fs::read_to_string(generated.join("Systems/BEAR Runtime.md")).unwrap();
         assert!(runtime.contains("performance"));

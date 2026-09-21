@@ -16,17 +16,9 @@ pub fn render_daily_views(
 ) -> std::io::Result<Vec<PathBuf>> {
     let day_key = observed_at.get(..10).unwrap_or(observed_at);
     let today_path = generated_root.join("Daily").join("Today.md");
-    let dated_path = generated_root
-        .join("Daily")
-        .join(format!("{day_key}.md"));
+    let dated_path = generated_root.join("Daily").join(format!("{day_key}.md"));
 
-    let markdown = daily_markdown(
-        observed_at,
-        projects,
-        runtimes,
-        events,
-        history_summary,
-    );
+    let markdown = daily_markdown(observed_at, projects, runtimes, events, history_summary);
     atomic_write(&today_path, &markdown)?;
     atomic_write(&dated_path, &markdown)?;
     Ok(vec![today_path, dated_path])
@@ -97,7 +89,9 @@ fn daily_markdown(
 
     let mut today_event_counts = BTreeMap::<String, usize>::new();
     for event in &today_reconstructed {
-        *today_event_counts.entry(event.event_type.clone()).or_insert(0) += 1;
+        *today_event_counts
+            .entry(event.event_type.clone())
+            .or_insert(0) += 1;
     }
 
     let mut lines = vec![
@@ -127,7 +121,8 @@ fn daily_markdown(
 
     lines.extend([String::new(), "## Active work".to_owned(), String::new()]);
     if projects.is_empty() {
-        lines.push("- No projects currently visible under the configured projects root.".to_owned());
+        lines
+            .push("- No projects currently visible under the configured projects root.".to_owned());
     } else {
         for project in projects {
             lines.push(project_summary(project));
@@ -282,11 +277,7 @@ fn event_detail(event: &HistoryEvent) -> String {
     };
     if event.event_type.starts_with("project_") {
         if let Some(git) = state.get("git").and_then(Value::as_object) {
-            if git
-                .get("is_repo")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            if git.get("is_repo").and_then(Value::as_bool).unwrap_or(false) {
                 let branch = git
                     .get("branch")
                     .and_then(Value::as_str)
@@ -297,11 +288,7 @@ fn event_detail(event: &HistoryEvent) -> String {
                 } else {
                     &commit[..commit.len().min(10)]
                 };
-                let worktree = if git
-                    .get("dirty")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
+                let worktree = if git.get("dirty").and_then(Value::as_bool).unwrap_or(false) {
                     "dirty"
                 } else {
                     "clean"
@@ -569,8 +556,20 @@ mod tests {
             "active_on_path": true
         });
         let events = vec![
-            event(1, "project_discovered", "demo", "observed", Some(project.clone())),
-            event(2, "runtime_discovered", "python3 [system] @ /usr/bin/python3.13", "observed", Some(runtime.clone())),
+            event(
+                1,
+                "project_discovered",
+                "demo",
+                "observed",
+                Some(project.clone()),
+            ),
+            event(
+                2,
+                "runtime_discovered",
+                "python3 [system] @ /usr/bin/python3.13",
+                "observed",
+                Some(runtime.clone()),
+            ),
             event(3, "software_installed", "curl", "reconstructed", None),
         ];
         let summary = HistorySummary {

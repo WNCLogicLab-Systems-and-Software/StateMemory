@@ -27,10 +27,7 @@ fn setup_history_markdown(
         .get("reconstructed")
         .copied()
         .unwrap_or(0);
-    let first = history_summary
-        .first_occurred_at
-        .as_deref()
-        .unwrap_or("—");
+    let first = history_summary.first_occurred_at.as_deref().unwrap_or("—");
     let last = history_summary.last_occurred_at.as_deref().unwrap_or("—");
     let count = |event_type: &str| {
         history_summary
@@ -87,10 +84,7 @@ fn setup_history_markdown(
 fn is_setup_event(event_type: &str) -> bool {
     matches!(
         event_type,
-        "software_installed"
-            | "software_upgraded"
-            | "software_removed"
-            | "software_purged"
+        "software_installed" | "software_upgraded" | "software_removed" | "software_purged"
     )
 }
 
@@ -169,13 +163,8 @@ mod tests {
             ]),
         };
 
-        render_setup_history_view(
-            root.path(),
-            "2026-09-20T20:30:00-04:00",
-            &summary,
-            &events,
-        )
-        .unwrap();
+        render_setup_history_view(root.path(), "2026-09-20T20:30:00-04:00", &summary, &events)
+            .unwrap();
 
         let text = fs::read_to_string(root.path().join("Systems/Setup History.md")).unwrap();
         assert!(text.contains("Reconstructed events: **2**"));
