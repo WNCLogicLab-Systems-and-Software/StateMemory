@@ -39,6 +39,7 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--interval-seconds", type=float, default=0.0)
     parser.add_argument("--max-diffs", type=int, default=50)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
     if args.runs < 1:
@@ -66,15 +67,27 @@ def main() -> int:
 
     workspace.mkdir(parents=True, exist_ok=True)
     runs_root = workspace / "runs"
-    runs_root.mkdir(parents=True, exist_ok=True)
     ledger_path = workspace / "campaign.jsonl"
     summary_path = workspace / "summary.json"
 
-    records: list[dict[str, Any]] = []
+    records = load_existing_records(ledger_path)
+    if records and not args.resume:
+        parser.error(
+            "campaign workspace already contains evidence; use --resume or choose a new workspace"
+        )
+    if not records and args.resume:
+        parser.error("--resume requires an existing campaign.jsonl")
+    if not records and any(workspace.iterdir()):
+        parser.error("new campaign workspace must be empty")
+    validate_existing_records(records, parser)
+
+    runs_root.mkdir(parents=True, exist_ok=True)
+    starting_index = len(records) + 1
+    final_index = len(records) + args.runs
     interrupted = False
 
     try:
-        for index in range(1, args.runs + 1):
+        for index in range(starting_index, final_index + 1):
             observed_at = utc_now()
             run_name = f"{index:04d}-{safe_stamp(observed_at)}"
             run_workspace = runs_root / run_name
@@ -155,12 +168,16 @@ def main() -> int:
                 flush=True,
             )
 
-            if index < args.runs and args.interval_seconds:
+            if index < final_index and args.interval_seconds:
                 time.sleep(args.interval_seconds)
     except KeyboardInterrupt:
         interrupted = True
     finally:
-        summary = campaign_summary(records, requested_runs=args.runs, interrupted=interrupted)
+        summary = campaign_summary(
+            records,
+            requested_runs=final_index,
+            interrupted=interrupted,
+        )
         write_json(summary_path, summary)
         print(json.dumps(summary, indent=2, sort_keys=True))
 
@@ -171,6 +188,45 @@ def main() -> int:
     if summary["mismatch_runs"]:
         return 1
     return 0
+
+
+def load_existing_records(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    records: list[dict[str, Any]] = []
+    for line_number, line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(),
+        start=1,
+    ):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise SystemExit(
+                f"invalid campaign ledger JSON at line {line_number}: {error}"
+            ) from error
+        if not isinstance(value, dict):
+            raise SystemExit(
+                f"invalid campaign ledger record at line {line_number}"
+            )
+        records.append(value)
+    return records
+
+
+def validate_existing_records(
+    records: list[dict[str, Any]],
+    parser: argparse.ArgumentParser,
+) -> None:
+    expected = list(range(1, len(records) + 1))
+    actual = [record.get("run") for record in records]
+    if actual != expected:
+        parser.error("existing campaign ledger has an invalid run sequence")
+    for record in records:
+        if record.get("schema_version") != SCHEMA_VERSION:
+            parser.error("existing campaign ledger uses an unsupported schema")
+        if record.get("exit_code") not in (0, 1, 2):
+            parser.error("existing campaign ledger contains an invalid exit code")
 
 
 def parse_report(stdout: str) -> dict[str, Any] | None:
