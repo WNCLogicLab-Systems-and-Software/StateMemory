@@ -11,6 +11,7 @@ use crate::observation::record_observation;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
 use crate::project_views::render_project_metadata_views;
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
+use crate::runtime_views::render_runtime_views;
 use crate::snapshot::{
     persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput, SnapshotError,
 };
@@ -366,11 +367,20 @@ pub fn run_scan_with_specs(
     )?
     .len();
 
-    let generated_files = if project_result.complete {
+    let local_date = observed_at.get(..10).unwrap_or(observed_at);
+    let daily_events = list_events_for_date(database_path, local_date)?;
+    let mut generated_paths = render_runtime_views(
+        &config.generated_root,
+        observed_at,
+        &runtimes,
+        &daily_events,
+    )?
+    .into_iter()
+    .collect::<HashSet<_>>();
+
+    if project_result.complete {
         if let Some(metadata) = project_metadata.as_ref() {
-            let local_date = observed_at.get(..10).unwrap_or(observed_at);
-            let daily_events = list_events_for_date(database_path, local_date)?;
-            render_project_metadata_views(
+            generated_paths.extend(render_project_metadata_views(
                 &config.generated_root,
                 observed_at,
                 &projects,
@@ -378,14 +388,10 @@ pub fn run_scan_with_specs(
                 &daily_events,
                 &runtimes,
                 &descriptor_states,
-            )?
-            .len()
-        } else {
-            0
+            )?);
         }
-    } else {
-        0
-    };
+    }
+    let generated_files = generated_paths.len();
 
     persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
     publish_current_snapshot(
@@ -797,12 +803,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(first.generated_files, 3);
+        assert_eq!(first.generated_files, 4);
+        let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let category = config
             .generated_root
             .join("Projects/Categories/Development - Tools.md");
         let detail = config.generated_root.join("Projects/Details/demo.md");
+        assert!(workstation.exists());
         assert!(dashboard.exists());
         assert!(category.exists());
         assert!(detail.exists());
@@ -819,7 +827,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(degraded.generated_files, 0);
+        assert_eq!(degraded.generated_files, 1);
         assert_eq!(
             degraded.coverage["projects"].status.as_deref(),
             Some("root-unavailable")
@@ -827,6 +835,82 @@ mod tests {
         assert_eq!(fs::read_to_string(&detail).unwrap(), previous_detail);
         assert!(dashboard.exists());
         assert!(category.exists());
+    }
+
+    #[test]
+    fn periodic_scan_renders_runtime_views_and_does_not_prune_stale_details() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+        let bin = root.path().join("bin");
+        write_executable(&bin.join("demo-runtime"), "Demo-1.2.3");
+        let search_path = bin.to_string_lossy();
+        let specs = [RuntimeSpec {
+            name: "demo",
+            executables: &["demo-runtime"],
+            version_args: &["--version"],
+        }];
+
+        let stale_detail = config
+            .generated_root
+            .join("Systems/Runtimes/stale-runtime.md");
+        fs::create_dir_all(stale_detail.parent().unwrap()).unwrap();
+        fs::write(&stale_detail, "preserve until provenance cleanup is authoritative").unwrap();
+
+        let result = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-09-20T20:20:00Z",
+            Some(&search_path),
+            &specs,
+        )
+        .unwrap();
+
+        assert_eq!(result.runtimes, 1);
+        assert_eq!(result.generated_files, 2);
+        let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
+        let detail = config.generated_root.join("Systems/Runtimes/demo.md");
+        assert!(workstation.exists());
+        assert!(detail.exists());
+        assert!(stale_detail.exists());
+
+        let workstation_text = fs::read_to_string(workstation).unwrap();
+        assert!(workstation_text.contains("Demo-1.2.3"));
+        assert!(workstation_text.contains("demo runtime details"));
+    }
+
+    #[test]
+    fn degraded_project_runtime_coverage_preserves_existing_runtime_detail() {
+        let root = tempdir().unwrap();
+        let mut config = config(root.path());
+        config.provenance.project_environments_enabled = true;
+
+        let stale_detail = config
+            .generated_root
+            .join("Systems/Runtimes/project-python.md");
+        fs::create_dir_all(stale_detail.parent().unwrap()).unwrap();
+        fs::write(&stale_detail, "prior runtime detail").unwrap();
+
+        let result = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-09-20T20:20:00Z",
+            None,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(
+            result.coverage["project-python-environments"]
+                .status
+                .as_deref(),
+            Some("root-unavailable")
+        );
+        assert!(stale_detail.exists());
+        assert_eq!(
+            fs::read_to_string(stale_detail).unwrap(),
+            "prior runtime detail"
+        );
     }
 
     #[test]
