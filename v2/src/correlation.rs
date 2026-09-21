@@ -3,7 +3,7 @@ use crate::checkpoints::{
     latest_project_checkpoint, CheckpointError, ProjectCheckpoint, ProjectCheckpointDiff,
 };
 use crate::coverage::CoverageStatus;
-use crate::storage::{list_collector_coverage, StorageError};
+use crate::storage::{list_collector_coverage, open_database_read_only, StorageError};
 use crate::v2_storage::list_v2_coverage;
 use chrono::{DateTime, Duration, FixedOffset};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -371,7 +371,7 @@ fn list_relevant_v1_events(
     after: &str,
     limit: usize,
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT id, occurred_at, event_type, category, subject, source,
@@ -442,7 +442,7 @@ fn list_relevant_v2_events(
     after: &str,
     limit: usize,
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
         [],
@@ -572,7 +572,7 @@ fn list_windowed_v1_events(
     end_at: &str,
     limit: usize,
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT id, occurred_at, event_type, category, subject, source,
@@ -643,7 +643,7 @@ fn list_windowed_v2_events(
     end_at: &str,
     limit: usize,
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
         [],
@@ -770,7 +770,7 @@ fn list_recovery_v1_events(
     end_at: &str,
     limit: usize,
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
         SELECT id, occurred_at, event_type, category, subject, source,
@@ -841,7 +841,7 @@ fn list_recovery_v2_events(
     end_at: &str,
     limit: usize,
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
         [],
@@ -923,7 +923,7 @@ fn find_first_project_failure(
     project_id: &str,
     after: &str,
 ) -> Result<Option<ProjectFailureBoundary>, CorrelationError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
         [],
