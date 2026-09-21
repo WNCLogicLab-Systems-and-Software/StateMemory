@@ -101,6 +101,8 @@ Tools under `v2/tools/` now support that gate without switching services:
 - `shadow_campaign.py` repeats isolated comparisons and records an append-only campaign ledger plus summary;
 - `shadow_readiness.py` evaluates a campaign only against explicit caller-supplied minimum run/span criteria and requires zero mismatches/errors.
 
+Operational usage and promotion/rollback preparation are documented in `docs/v2/SHADOW_PROMOTION_RUNBOOK.md`.
+
 These tools are comparison-only. They do not stop Python V1, enable Rust V2, edit systemd state, or grant StateMemory mutation authority.
 
 ## Phase 3 Core PC preview
