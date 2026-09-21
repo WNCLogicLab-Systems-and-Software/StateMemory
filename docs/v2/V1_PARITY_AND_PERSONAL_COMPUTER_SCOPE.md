@@ -1,8 +1,8 @@
 # StateMemory V2 — V1 Parity and Personal Computer Scope
 
-Status: active scope contract
-Verified Rust baseline: `5d0ada0` — `PASS=39 FAIL=0 SKIP=0`
-Current rule: **finish stable Python V1 parity before broadening collection scope.**
+Status: active scope contract; migration gate complete
+Verified promotion baseline: `0af273a` — `PASS=56 FAIL=0 SKIP=0`
+Current rule: **Rust V2 is live; broaden only through bounded upstream-first observation profiles while preserving the StateMemory/BEAR authority boundary.**
 
 ## 1. Product boundary
 
@@ -76,7 +76,7 @@ The verified Rust surface includes:
 - generated-file ownership/safety rules proving human-owned notes are untouched; and
 - deterministic Python ↔ Rust presentation comparison.
 
-The remaining migration work is operational promotion evidence: repeated real-machine shadow comparison, review of any drift, explicit promotion, and rollback readiness.
+The migration gate is closed. Real-machine shadow comparison completed 13/13 equal runs, drift was reviewed, rollback evidence was captured, and Rust V2 was explicitly promoted and accepted live on September 21, 2026.
 
 ## 3. Promotion gate B — frozen Stage-0 work
 
