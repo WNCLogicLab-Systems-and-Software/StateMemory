@@ -23,6 +23,7 @@ use crate::incidents::{
     incident_index_to_json, list_project_incidents, IncidentError, DEFAULT_INCIDENT_LIMIT,
     MAX_INCIDENT_LIMIT,
 };
+use crate::project_metadata::load_project_metadata;
 use crate::project_outcome::{
     record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
     ProjectOutcomeStatus,
@@ -660,6 +661,10 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         generated.as_deref(),
         project_metadata.as_deref(),
     )?;
+
+    if options.flag("--dry-run") && config.project_metadata_path.exists() {
+        load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
+    }
 
     let result = if options.flag("--dry-run") {
         preview_scan(&config, None)
