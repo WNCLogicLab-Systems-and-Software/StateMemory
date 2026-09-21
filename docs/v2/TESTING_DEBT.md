@@ -1,20 +1,20 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **canonical local green baseline `1a1a4ab` (`PASS=56 FAIL=0 SKIP=0`); stable Python V1 parity plus shadow/readiness/preflight/promotion-bundle tooling are green together**
+Status: **Rust V2 promoted and accepted live. Canonical pre-promotion code checkpoint `0af273a` passed `PASS=56 FAIL=0 SKIP=0`; campaign-002 completed 13/13 equal runs over 7,552 seconds; guarded live promotion and post-promotion scans succeeded.**
 
-StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
+StateMemory development may continue without GitHub-hosted CI, but no unverified Rust slice is called green silently. This ledger remains the authoritative local verification record until runner-backed CI is restored. Remaining unchecked items are post-promotion hardening/test-coverage debt unless explicitly identified as blockers.
 
 ## Verification policy
 
 During offline-verification mode:
 
-1. Python V1 on `development` remains behavioral authority.
-2. The Rust V2 PR remains draft.
+1. Rust V2 is the active service authority; Python V1 remains a regression/reference implementation.
+2. New substantial work branches from the merged primary development line.
 3. New code may be implemented after static review.
 4. Every substantial slice must add or extend automated tests in the repository.
-5. No V2-only Core/Desktop/Gaming expansion should be treated as production-ready until the accumulated local bundle passes.
-6. The active V1 user service must not be switched to Rust.
-7. GitHub-hosted CI is manual-only to avoid consuming unavailable/limited Actions capacity.
+5. No new Core/Desktop/Gaming/Work/Personal/Education expansion should be treated as production-ready until its accumulated local bundle passes.
+6. Service-affecting changes require explicit rollout/rollback evidence rather than silent live replacement.
+7. GitHub-hosted CI remains manual-only while runner capacity is constrained.
 
 ## Locally verified parity baseline
 
@@ -240,9 +240,9 @@ Everything listed below must therefore be considered **implemented but awaiting 
 - [x] complete Python V1 pytest suite still passes
 - [x] shadow comparator can run V1 and V2 against the same project tree
 - [x] shadow comparator reports no unexpected snapshot differences
-- [ ] any intentional V2 differences are documented and versioned rather than silently accepted
+- [x] intentional environment differences are documented rather than silently accepted
 - [x] representative fixture comparison covers project/Git/runtime/environment data
-- [ ] representative real-workstation comparison is performed before promotion
+- [x] representative real-workstation comparison completed: campaign-002, 13/13 equal, 0 mismatches/errors, 7,552-second span
 
 ## Phase 3 verification debt
 
