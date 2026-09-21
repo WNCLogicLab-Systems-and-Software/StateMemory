@@ -239,7 +239,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:20:00Z")
-assert first["generated_files"] == 3, first
+assert first["generated_files"] == first["runtimes"] + 4, first
 dashboard = generated / "Projects" / "Dashboard.md"
 category = generated / "Projects" / "Categories" / "Development - Tools.md"
 detail = generated / "Projects" / "Details" / "demo.md"
@@ -255,7 +255,7 @@ assert "> Status: **active**" in detail_text
 
 projects.rename(root / "Projects.offline")
 degraded = scan("2026-09-20T20:30:00Z")
-assert degraded["generated_files"] == 0, degraded
+assert degraded["generated_files"] == degraded["runtimes"] + 1, degraded
 assert degraded["coverage"]["projects"]["complete"] is False
 assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
 assert detail.read_text(encoding="utf-8") == detail_text
@@ -267,6 +267,68 @@ print(
     first["generated_files"],
     "degraded preservation",
     degraded["coverage"]["projects"]["status"],
+)
+PY
+
+  run_step "Runtime views periodic scan integration" \
+    python3 - "$BIN" "$TMP/runtime-views" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+stale = generated / "Systems" / "Runtimes" / "stale-runtime.md"
+
+projects.mkdir(parents=True)
+stale.parent.mkdir(parents=True)
+stale.write_text(
+    "preserve until System Provenance has authoritative cleanup coverage",
+    encoding="utf-8",
+)
+
+result = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "scan",
+            "--database",
+            str(database),
+            "--projects-root",
+            str(projects),
+            "--generated-root",
+            str(generated),
+            "--observed-at",
+            "2026-09-20T20:25:00Z",
+        ],
+        text=True,
+    )
+)
+
+workstation = generated / "Systems" / "Kubuntu Workstation.md"
+runtime_dir = generated / "Systems" / "Runtimes"
+details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
+
+assert workstation.exists(), workstation
+assert result["generated_files"] == result["runtimes"] + 1, result
+assert len(details) == result["runtimes"], (len(details), result["runtimes"])
+assert stale.exists(), stale
+
+text = workstation.read_text(encoding="utf-8")
+assert "# 🖥 Kubuntu Workstation" in text
+assert "## Development runtimes" in text
+
+print(
+    "runtimes",
+    result["runtimes"],
+    "generated",
+    result["generated_files"],
+    "stale-preserved",
+    stale.exists(),
 )
 PY
 
@@ -1441,6 +1503,7 @@ else
   skip_step "scan dry-run leaves database absent" "debug binary was not built"
   skip_step "one-shot scan smoke" "debug binary was not built"
   skip_step "Project views periodic scan integration" "debug binary was not built"
+  skip_step "Runtime views periodic scan integration" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
   skip_step "Developer scan dry-run isolation" "debug binary was not built"
