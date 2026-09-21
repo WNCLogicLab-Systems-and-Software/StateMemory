@@ -876,7 +876,7 @@ mod tests {
 
         let workstation_text = fs::read_to_string(workstation).unwrap();
         assert!(workstation_text.contains("Demo-1.2.3"));
-        assert!(workstation_text.contains("demo runtime details"));
+        assert!(workstation_text.contains("Generated/Systems/Runtimes/demo"));
     }
 
     #[test]
