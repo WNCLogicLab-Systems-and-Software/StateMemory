@@ -519,7 +519,7 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 Rust V2 must close these stable Python `development` capabilities before broader personal-computer profile expansion is treated as promotion scope:
 
 - [x] human-owned project metadata category/status loading parity — locally verified at `3568478`; generated-view integration remains part of the project-view item below
-- [x] generated project dashboard/detail/category view parity — renderer + periodic scan integration locally verified at `eae0ab6` (`PASS=41 FAIL=0 SKIP=0`)
+- [ ] generated project dashboard/detail/category view parity — metadata-aware renderer + periodic scan integration locally verified at `eae0ab6` (`PASS=41 FAIL=0 SKIP=0`); V1's no-`projects.json` base dashboard/detail fallback remains to port
 - [ ] generated runtime detail view parity — workstation/runtime-detail renderer implemented after `eae0ab6`, awaiting local verification and periodic scan integration
 - [ ] generated Daily/Today and dated daily view parity
 - [ ] generated Setup History parity
