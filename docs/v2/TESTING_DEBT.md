@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **V1 parity, Core, Developer foundation, historical/grouped/failure/window/recovery/incident diagnostics locally verified; read-only query hardening now accumulates debt from `74061c3`**
+Status: **V1 parity, Core, Developer foundation, diagnostics, incident history, and read-only query hardening locally verified; invalid-checkpoint non-mutation now accumulates debt from `15309cd`**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -107,6 +107,16 @@ SUMMARY PASS=36 FAIL=0 SKIP=0
 ```
 
 This verifies the derived project incident index while preserving all earlier guarantees. New read-only query-hardening work creates verification debt from this baseline.
+
+## Locally verified read-only query baseline
+
+Commit `15309cd` completed the expanded local verification bundle on September 21, 2026 with:
+
+```text
+SUMMARY PASS=37 FAIL=0 SKIP=0
+```
+
+This verifies the shared read-only SQLite query boundary while preserving all earlier guarantees. New invalid-checkpoint non-mutation work creates verification debt from this baseline.
 
 ## Last runner-backed green baseline
 
@@ -430,22 +440,22 @@ These checks apply to work added after the locally verified recovery-correlation
 
 These checks apply to work added after the locally verified project-incident-index checkpoint `74061c3`.
 
-- [ ] shared query opener uses SQLite `SQLITE_OPEN_READ_ONLY`
-- [ ] shared query opener enables `PRAGMA query_only=ON`
-- [ ] opening a missing database for read fails without creating the file
-- [ ] mutation through the shared read-only connection is rejected
-- [ ] V1 event/state/coverage/revision read helpers use the shared read-only opener
-- [ ] V2 state/coverage/revision read helpers use the shared read-only opener
-- [ ] V1 history queries have no writable SQLite open
-- [ ] V2 history queries have no writable SQLite open
-- [ ] project checkpoint lookup/recovery lookup use read-only connections
-- [ ] project diagnostic correlation has no writable SQLite open
-- [ ] project incident history uses the shared read-only opener
-- [ ] query-only CLI commands leave a missing database path absent
-- [ ] missing-database read failure does not initialize schema or directories
-- [ ] intended mutation paths remain writable and existing persistence tests stay green
-- [ ] Rust format/check/test/build and Clippy remain green
-- [ ] all V1/Core/Developer/historical/grouped/failure/window/recovery/incident regression gates remain green
+- [x] shared query opener uses SQLite `SQLITE_OPEN_READ_ONLY`
+- [x] shared query opener enables `PRAGMA query_only=ON`
+- [x] opening a missing database for read fails without creating the file
+- [x] mutation through the shared read-only connection is rejected
+- [x] V1 event/state/coverage/revision read helpers use the shared read-only opener
+- [x] V2 state/coverage/revision read helpers use the shared read-only opener
+- [x] V1 history queries have no writable SQLite open
+- [x] V2 history queries have no writable SQLite open
+- [x] project checkpoint lookup/recovery lookup use read-only connections
+- [x] project diagnostic correlation has no writable SQLite open
+- [x] project incident history uses the shared read-only opener
+- [x] query-only CLI commands leave a missing database path absent
+- [x] missing-database read failure does not initialize schema or directories
+- [x] intended mutation paths remain writable and existing persistence tests stay green
+- [x] Rust format/check/test/build and Clippy remain green
+- [x] all V1/Core/Developer/historical/grouped/failure/window/recovery/incident regression gates remain green
 
 ## One-command local verification
 
