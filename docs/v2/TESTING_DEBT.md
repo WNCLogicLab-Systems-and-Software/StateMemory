@@ -525,7 +525,7 @@ Rust V2 must close these stable Python `development` capabilities before broader
 - [ ] generated Setup History parity
 - [ ] generated System Provenance view parity
 - [ ] generated BEAR Runtime/Resource Authority/Performance/Timeline/Recent Changes/BEAR Events/Configuration view parity
-- [ ] generated-view cleanup/lifecycle parity
+- [ ] generated-view cleanup/lifecycle parity — detail-note cleanup port implemented, awaiting local verification and renderer integration
 - [ ] generated-file path/ownership safety proves human-owned notes are untouched
 - [ ] deterministic presentation parity fixture(s) compare Python and Rust output semantics
 - [ ] stable V1 parity remains green together with all Rust V2 safety/history gates
