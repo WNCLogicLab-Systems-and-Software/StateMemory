@@ -146,6 +146,25 @@ Collectors must report both evidence and collector coverage.
 
 Absence of evidence is not evidence of absence.
 
+### Computer Map projection
+
+The Computer Map is a read-only projection over normalized StateMemory facts, not a second persistence layer.
+
+Its stable domain vocabulary begins with:
+
+```text
+core
+desktop
+artifacts
+development
+gaming
+ai
+```
+
+A domain may exist in the map before its adapter is implemented. In that case the domain must report unavailable coverage with an explicit reason rather than disappearing from the schema or pretending to be empty.
+
+Computer Map v0.1 populates Core and Development from existing StateMemory state. Desktop, Artifact, Gaming, and AI adapters are the next upstream-first expansion points defined in `docs/v2/UPSTREAM_SOURCE_MAP.md`.
+
 ## 5. Profiles
 
 V2 introduces profile-aware ingestion. Profiles control which bounded collectors are enabled; they do not weaken privacy rules.
