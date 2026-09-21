@@ -1,8 +1,13 @@
 use crate::bear_views::render_bear_views_safely;
 use crate::config::ObserverConfig;
-use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanResult};
+use crate::collectors::core::CorePaths;
+use crate::core_scan::{
+    run_core_scan_deferred_snapshot, run_core_scan_with_paths_deferred_snapshot, CoreScanError,
+    CoreScanResult,
+};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::scan::{run_scan, ScanResult};
+use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_snapshot::publish_v2_snapshot;
 use crate::v2_storage::v2_current_revision;
 use serde_json::{json, Map, Value};
@@ -72,12 +77,47 @@ impl ReconciliationResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileError {
+    pub code: &'static str,
+}
+
+impl std::fmt::Display for ReconcileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.code)
+    }
+}
+
+impl std::error::Error for ReconcileError {}
+
 pub fn run_reconciliation(
     database_path: &Path,
     config: &ObserverConfig,
     observed_at: &str,
     runtime_search_path: Option<&str>,
-) -> ReconciliationResult {
+) -> Result<ReconciliationResult, ReconcileError> {
+    run_reconciliation_with_core(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        |database_path, observed_at| run_core_scan_deferred_snapshot(database_path, observed_at),
+    )
+}
+
+fn run_reconciliation_with_core<F>(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    core_runner: F,
+) -> Result<ReconciliationResult, ReconcileError>
+where
+    F: FnOnce(&Path, &str) -> Result<CoreScanResult, CoreScanError>,
+{
+    validate_v2_timestamp_text(observed_at)
+        .map_err(|_| ReconcileError { code: "invalid_observed_at" })?;
+
     let compatibility = match run_scan(
         database_path,
         config,
@@ -92,7 +132,7 @@ pub fn run_reconciliation(
         Err(_) => AdapterOutcome::failed("compatibility_v1_scan_failed"),
     };
 
-    let core = match run_core_scan_deferred_snapshot(database_path, observed_at) {
+    let core = match core_runner(database_path, observed_at) {
         Ok(result) => AdapterOutcome::healthy(core_metrics(&result)),
         Err(_) => AdapterOutcome::failed("core_v2_scan_failed"),
     };
@@ -134,14 +174,33 @@ pub fn run_reconciliation(
         "degraded"
     };
 
-    ReconciliationResult {
+    Ok(ReconciliationResult {
         overall_status,
         compatibility,
         core,
         developer,
         v2_snapshot,
         snapshot_path,
-    }
+    })
+}
+
+#[cfg(test)]
+fn run_reconciliation_with_core_paths(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    core_paths: &CorePaths,
+) -> Result<ReconciliationResult, ReconcileError> {
+    run_reconciliation_with_core(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        |database_path, observed_at| {
+            run_core_scan_with_paths_deferred_snapshot(database_path, observed_at, core_paths)
+        },
+    )
 }
 
 fn v1_metrics(result: &ScanResult, bear_generated_files: usize) -> Value {
@@ -198,6 +257,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reconciliation_rejects_invalid_timestamp_before_any_mutation() {
+        use crate::config::ProvenanceConfig;
+        use tempfile::tempdir;
+
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let config = ObserverConfig {
+            database_path: database.clone(),
+            projects_root: root.path().join("Projects"),
+            generated_root: root.path().join("Generated"),
+            project_metadata_path: root.path().join("projects.json"),
+            provenance: ProvenanceConfig::default(),
+        };
+
+        let result = run_reconciliation(&database, &config, "not-a-timestamp", Some(""));
+
+        assert_eq!(result.unwrap_err().code, "invalid_observed_at");
+        assert!(!database.exists());
+    }
+
+    #[test]
     fn adapter_outcome_json_is_bounded_and_reason_coded() {
         let failure = AdapterOutcome::failed("core_v2_scan_failed");
         assert_eq!(failure.to_json()["status"], "failed");
@@ -211,6 +291,111 @@ mod tests {
         assert_eq!(healthy.to_json()["status"], "healthy");
         assert_eq!(healthy.to_json()["metrics"]["changes"], 2);
         assert!(healthy.to_json()["reason_code"].is_null());
+    }
+
+    fn write(path: &Path, value: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value).unwrap();
+    }
+
+    fn core_paths(root: &Path) -> CorePaths {
+        CorePaths {
+            os_release: root.join("etc/os-release"),
+            kernel_release: root.join("proc/sys/kernel/osrelease"),
+            boot_id: root.join("proc/sys/kernel/random/boot_id"),
+            cpuinfo: root.join("proc/cpuinfo"),
+            meminfo: root.join("proc/meminfo"),
+            dmi_root: root.join("sys/class/dmi/id"),
+            block_root: root.join("sys/block"),
+            drm_root: root.join("sys/class/drm"),
+            net_root: root.join("sys/class/net"),
+            power_root: root.join("sys/class/power_supply"),
+            thermal_root: root.join("sys/class/thermal"),
+            sound_root: root.join("sys/class/sound"),
+            input_root: root.join("sys/class/input"),
+            usb_root: root.join("sys/bus/usb/devices"),
+            mountinfo: root.join("proc/self/mountinfo"),
+            pressure_root: root.join("proc/pressure"),
+        }
+    }
+
+    fn seed_minimal_core(paths: &CorePaths) {
+        write(&paths.os_release, "ID=kubuntu\nVERSION_ID=26.04\n");
+        write(&paths.kernel_release, "7.0.0-31-generic\n");
+        write(
+            &paths.boot_id,
+            "11111111-2222-3333-4444-555555555555\n",
+        );
+        write(&paths.dmi_root.join("sys_vendor"), "Example Vendor\n");
+        write(&paths.cpuinfo, "processor : 0\nmodel name : Example CPU\n");
+        write(&paths.meminfo, "MemTotal: 16000000 kB\n");
+        std::fs::create_dir_all(&paths.block_root).unwrap();
+        std::fs::create_dir_all(&paths.drm_root).unwrap();
+        std::fs::create_dir_all(&paths.net_root).unwrap();
+        std::fs::create_dir_all(&paths.power_root).unwrap();
+        std::fs::create_dir_all(&paths.thermal_root).unwrap();
+        std::fs::create_dir_all(&paths.sound_root).unwrap();
+        std::fs::create_dir_all(&paths.input_root).unwrap();
+        std::fs::create_dir_all(&paths.usb_root).unwrap();
+        write(&paths.mountinfo, "");
+        std::fs::create_dir_all(&paths.pressure_root).unwrap();
+    }
+
+    #[test]
+    fn unified_reconciliation_preserves_v1_and_publishes_one_final_v2_surface() {
+        use crate::config::ProvenanceConfig;
+        use serde_json::Value;
+        use tempfile::tempdir;
+
+        let root = tempdir().unwrap();
+        let projects = root.path().join("Projects");
+        let project = projects.join("demo");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("Dockerfile"), "FROM rust:latest\n").unwrap();
+
+        let database = root.path().join("state/statememory.db");
+        let config = ObserverConfig {
+            database_path: database.clone(),
+            projects_root: projects,
+            generated_root: root.path().join("Generated"),
+            project_metadata_path: root.path().join("projects.json"),
+            provenance: ProvenanceConfig {
+                nvm_enabled: false,
+                uv_enabled: false,
+                rustup_enabled: false,
+                project_environments_enabled: false,
+                project_descriptors: false,
+                ..ProvenanceConfig::default()
+            },
+        };
+        let paths = core_paths(root.path());
+        seed_minimal_core(&paths);
+
+        let result = run_reconciliation_with_core_paths(
+            &database,
+            &config,
+            "2026-09-21T20:00:00Z",
+            Some(""),
+            &paths,
+        )
+        .unwrap();
+
+        assert_eq!(result.overall_status, "healthy");
+        assert!(result.compatibility.is_healthy());
+        assert!(result.core.is_healthy());
+        assert!(result.developer.is_healthy());
+        assert!(result.v2_snapshot.is_healthy());
+
+        let v1_path = database.parent().unwrap().join("export/current-v1.json");
+        let v2_path = database.parent().unwrap().join("export/current-v2.json");
+        assert!(v1_path.exists());
+        assert!(v2_path.exists());
+
+        let v2: Value = serde_json::from_slice(&std::fs::read(v2_path).unwrap()).unwrap();
+        assert_eq!(v2["protocol"], "logiclab-statememory-v2");
+        assert!(v2["states"]["core-os"].is_array());
+        assert!(v2["states"]["developer-descriptors"].is_array());
+        assert_eq!(v2["profiles"], json!(["core", "developer"]));
     }
 
     #[test]
