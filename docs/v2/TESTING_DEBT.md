@@ -518,7 +518,7 @@ These checks apply to work added after the locally verified invalid-checkpoint c
 
 Rust V2 must close these stable Python `development` capabilities before broader personal-computer profile expansion is treated as promotion scope:
 
-- [ ] human-owned project metadata category/status loading parity
+- [ ] human-owned project metadata category/status loading parity — implemented in Rust, awaiting local verification/integration into generated views
 - [ ] generated project dashboard/detail/category view parity
 - [ ] generated runtime detail view parity
 - [ ] generated Daily/Today and dated daily view parity
