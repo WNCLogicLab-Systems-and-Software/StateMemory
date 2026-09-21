@@ -447,9 +447,11 @@ Checkpoint persistence is also mutation-gated: argument validation and V1 projec
 Developer removal authority is coverage-gated. The current V1 project-row set is not treated as authoritative unless the V1 `projects` collector reports healthy coverage. Missing/degraded/unavailable project coverage may contribute partial evidence but cannot prove absence or authorize removal of previously persisted Developer state. Healthy zero-project coverage is the explicit authoritative-empty case.
 
 ### Phase 7 — Stable Python V1 parity and promotion
-Before profile expansion becomes a promotion requirement, close stable Python `development` parity, including rebuildable generated views and human-owned project metadata. Then run Python V1 and Rust V2 in shadow/comparison mode, resolve semantic drift, migrate durable state if required, and explicitly switch the user service to `statememoryd`.
+**Parity status: locally verified at `359d80b` with `PASS=49 FAIL=0 SKIP=0`.** Stable Python `development` parity now includes rebuildable generated views, human-owned project metadata, generated-view lifecycle/ownership safety, BEAR presentation, and deterministic Python↔Rust presentation comparison.
 
-V1 remains recoverable until V2 promotion evidence is accepted.
+The remaining promotion gate is operational rather than feature parity: run Python V1 and Rust V2 in repeated isolated shadow/comparison mode on the real workstation, review any drift, migrate durable state only if evidence requires it, and explicitly switch the user service to `statememoryd` only after the shadow evidence is accepted.
+
+V1 remains active and recoverable until V2 promotion evidence is accepted.
 
 ## 12. Non-goals
 
