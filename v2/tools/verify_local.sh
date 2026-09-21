@@ -2031,10 +2031,14 @@ connection.close()
 
 activation = (bundle / "ACTIVATION_PLAN.sh").read_text(encoding="utf-8")
 rollback = (bundle / "ROLLBACK_PLAN.sh").read_text(encoding="utf-8")
+assert "verify_sha256" in activation
 assert "systemctl --user stop" in activation
+assert "systemctl --user stop logiclab-statememory-scan.service" in activation
 assert "systemctl --user daemon-reload" in activation
 assert f"install -m 0755 {staged_binary} {deployment_binary.resolve()}" in activation
+assert "verify_sha256" in rollback
 assert "systemctl --user stop" in rollback
+assert "systemctl --user stop logiclab-statememory-scan.service" in rollback
 assert f"rm -f {deployment_binary.resolve()}" in rollback
 assert "systemctl --user daemon-reload" in rollback
 
