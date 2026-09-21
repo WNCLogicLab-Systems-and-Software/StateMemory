@@ -232,3 +232,19 @@ Campaign `campaign-002` completed with:
 - `interrupted=false`
 
 This campaign is the accepted pre-promotion real-machine shadow evidence for the current Rust V2 candidate. Python V1 remains authoritative until explicit promotion.
+
+
+## Promotion preflight accepted on September 21, 2026
+
+The read-only preflight for accepted campaign `campaign-002` passed all checks:
+
+- shadow readiness: passed
+- current database and snapshot: present
+- rollback unit hashes: available
+- live unit directory: writable
+- user-systemd state: readable
+- Rust V2 binary: executable
+- Rust systemd preview: safe
+- mutation performed: false
+
+Python V1 remained authoritative after this check.
