@@ -110,7 +110,15 @@ def main() -> int:
             unit["exists"] and bool(unit.get("sha256"))
             for unit in units.values()
         ),
+        "live_unit_dir_writable": unit_dir.is_dir()
+        and os.access(unit_dir, os.W_OK | os.X_OK),
         "systemctl_available": bool(systemctl),
+        "systemctl_state_readable": all(
+            state.get("available") is True
+            and state.get("active", {}).get("ok") is True
+            and state.get("enabled", {}).get("ok") is True
+            for state in service_state.values()
+        ),
         "rust_unit_preview_safe": bool(
             systemd_preview
             and systemd_preview.get("ok") is True
