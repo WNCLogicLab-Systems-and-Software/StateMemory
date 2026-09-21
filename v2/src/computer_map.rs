@@ -4,7 +4,7 @@ use crate::storage::{
 };
 use crate::v2_storage::{list_all_v2_states, list_v2_coverage};
 use rusqlite::OptionalExtension;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -188,10 +188,10 @@ fn unavailable_domain(reason: &str) -> Value {
     })
 }
 
-fn aggregate_status<I, J>(v1: I, v2: J) -> &'static str
+fn aggregate_status<'a, I, J>(v1: I, v2: J) -> &'static str
 where
     I: Iterator<Item = CoverageStatus>,
-    J: Iterator<Item = &'static str>,
+    J: Iterator<Item = &'a str>,
 {
     let mut seen = false;
     let mut degraded = false;
