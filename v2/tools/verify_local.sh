@@ -239,7 +239,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:20:00Z")
-assert first["generated_files"] == first["runtimes"] + 4, first
+assert first["generated_files"] == first["runtimes"] + 16, first
 dashboard = generated / "Projects" / "Dashboard.md"
 category = generated / "Projects" / "Categories" / "Development - Tools.md"
 detail = generated / "Projects" / "Details" / "demo.md"
@@ -255,7 +255,7 @@ assert "> Status: **active**" in detail_text
 
 projects.rename(root / "Projects.offline")
 degraded = scan("2026-09-20T20:30:00Z")
-assert degraded["generated_files"] == degraded["runtimes"] + 2, degraded
+assert degraded["generated_files"] == degraded["runtimes"] + 14, degraded
 assert degraded["coverage"]["projects"]["complete"] is False
 assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
 assert detail.read_text(encoding="utf-8") == detail_text
@@ -320,7 +320,7 @@ detail = generated / "Projects" / "Details" / "demo.md"
 assert not metadata.exists(), metadata
 assert dashboard.exists(), dashboard
 assert detail.exists(), detail
-assert result["generated_files"] == result["runtimes"] + 3, result
+assert result["generated_files"] == result["runtimes"] + 15, result
 
 dashboard_text = dashboard.read_text(encoding="utf-8")
 detail_text = detail.read_text(encoding="utf-8")
@@ -388,7 +388,7 @@ details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
 
 assert not metadata.exists(), metadata
 assert workstation.exists(), workstation
-assert result["generated_files"] == result["runtimes"] + 2, result
+assert result["generated_files"] == result["runtimes"] + 14, result
 assert len(details) == result["runtimes"], (len(details), result["runtimes"])
 assert stale.exists(), stale
 
@@ -404,6 +404,268 @@ print(
     "stale-preserved",
     stale.exists(),
 )
+PY
+
+  run_step "Daily Today and dated view integration" \
+    python3 - "$BIN" "$TMP/daily-views" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+metadata = root / "missing-projects.json"
+config = root / "config.json"
+
+projects.mkdir(parents=True)
+config.write_text(
+    json.dumps(
+        {
+            "provenance": {
+                "runtime_managers": {
+                    "nvm": {"enabled": False},
+                    "uv": {"enabled": False},
+                    "rustup": {"enabled": False},
+                },
+                "project_environments": {"enabled": False},
+                "project_descriptors": False,
+            }
+        }
+    ),
+    encoding="utf-8",
+)
+
+subprocess.check_call(
+    [
+        str(binary),
+        "scan",
+        "--config",
+        str(config),
+        "--database",
+        str(database),
+        "--projects-root",
+        str(projects),
+        "--generated-root",
+        str(generated),
+        "--project-metadata",
+        str(metadata),
+        "--observed-at",
+        "2026-09-20T20:40:00-04:00",
+    ]
+)
+
+today = generated / "Daily" / "Today.md"
+dated = generated / "Daily" / "2026-09-20.md"
+assert today.exists(), today
+assert dated.exists(), dated
+today_text = today.read_text(encoding="utf-8")
+dated_text = dated.read_text(encoding="utf-8")
+assert today_text == dated_text
+assert "# 🗓 Sunday, September 20, 2026" in today_text
+assert "## Recent activity" in today_text
+assert "## Active work" in today_text
+assert "Reconstructed setup activity" in today_text
+assert "Last scan: `2026-09-20T20:40:00-04:00`" in today_text
+print("daily views identical", today == today, "bytes", len(today_text.encode("utf-8")))
+PY
+
+  run_step "Setup History generated view integration" \
+    python3 - "$TMP/daily-views/Generated/Systems/Setup History.md" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+assert path.exists(), path
+text = path.read_text(encoding="utf-8")
+assert "# 🧾 Setup History" in text
+assert "Reconstructed events: **0**" in text
+assert "- Installed: **0**" in text
+assert "- Upgraded: **0**" in text
+assert "- Removed: **0**" in text
+assert "- Purged: **0**" in text
+assert "No package-history events are currently available." in text
+print("setup history bytes", len(text.encode("utf-8")))
+PY
+
+  run_step "System Provenance generated view integration" \
+    python3 - "$BIN" "$TMP/system-provenance" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+metadata = root / "missing-projects.json"
+config = root / "config.json"
+
+projects.mkdir(parents=True)
+config.write_text(
+    json.dumps(
+        {
+            "provenance": {
+                "runtime_managers": {
+                    "nvm": {"enabled": False},
+                    "uv": {"enabled": False},
+                    "rustup": {"enabled": False},
+                },
+                "project_environments": {"enabled": False},
+                "project_descriptors": False,
+            }
+        }
+    ),
+    encoding="utf-8",
+)
+
+stale_project = generated / "Projects" / "Details" / "stale.md"
+stale_runtime = generated / "Systems" / "Runtimes" / "stale.md"
+stale_project.parent.mkdir(parents=True)
+stale_runtime.parent.mkdir(parents=True)
+stale_project.write_text("stale project", encoding="utf-8")
+stale_runtime.write_text("stale runtime", encoding="utf-8")
+
+subprocess.check_call(
+    [
+        str(binary),
+        "scan",
+        "--config",
+        str(config),
+        "--database",
+        str(database),
+        "--projects-root",
+        str(projects),
+        "--generated-root",
+        str(generated),
+        "--project-metadata",
+        str(metadata),
+        "--observed-at",
+        "2026-09-20T20:41:00-04:00",
+    ]
+)
+
+provenance = generated / "Systems" / "System Provenance.md"
+assert provenance.exists(), provenance
+text = provenance.read_text(encoding="utf-8")
+assert "# 🧬 System Provenance" in text
+assert "| projects | yes | ok |" in text
+assert "| nvm | yes | disabled |" in text
+assert not stale_project.exists(), stale_project
+assert stale_runtime.exists(), stale_runtime
+print("project cleanup authoritative", not stale_project.exists(), "runtime preserved", stale_runtime.exists())
+PY
+
+  run_step "BEAR generated views integration" \
+    python3 - "$BIN" "$TMP/bear-views" <<'PY'
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+metadata = root / "missing-projects.json"
+config = root / "config.json"
+
+projects.mkdir(parents=True)
+config.write_text(
+    json.dumps(
+        {
+            "provenance": {
+                "runtime_managers": {
+                    "nvm": {"enabled": False},
+                    "uv": {"enabled": False},
+                    "rustup": {"enabled": False},
+                },
+                "project_environments": {"enabled": False},
+                "project_descriptors": False,
+            }
+        }
+    ),
+    encoding="utf-8",
+)
+
+def scan(observed_at):
+    return json.loads(
+        subprocess.check_output(
+            [
+                str(binary),
+                "scan",
+                "--config",
+                str(config),
+                "--database",
+                str(database),
+                "--projects-root",
+                str(projects),
+                "--generated-root",
+                str(generated),
+                "--project-metadata",
+                str(metadata),
+                "--observed-at",
+                observed_at,
+            ],
+            text=True,
+        )
+    )
+
+first = scan("2026-09-20T20:42:00-04:00")
+assert first["generated_files"] == first["runtimes"] + 14, first
+
+connection = sqlite3.connect(database)
+connection.execute(
+    """
+    INSERT INTO events (
+        occurred_at, recorded_at, event_type, category, subject,
+        source, observation_type, confidence, before_state, after_state,
+        details, event_key, source_event_id
+    ) VALUES (?, ?, ?, ?, ?, 'bear', 'reported', 'direct', NULL, NULL, ?, ?, ?)
+    """,
+    (
+        "2026-09-20T20:42:30-04:00",
+        "2026-09-20T20:42:30-04:00",
+        "profile.activated",
+        "operating-profile",
+        "BEAR",
+        json.dumps({"profile": "performance", "activation": "manual"}, separators=(",", ":")),
+        "verify-bear-profile",
+        "verify-bear-profile",
+    ),
+)
+connection.commit()
+connection.close()
+
+second = scan("2026-09-20T20:43:00-04:00")
+assert second["generated_files"] == second["runtimes"] + 14, second
+
+expected = [
+    generated / "Dashboard.md",
+    generated / "Systems" / "BEAR Runtime.md",
+    generated / "Systems" / "Resource Authority.md",
+    generated / "Systems" / "Performance Baselines.md",
+    generated / "Provenance" / "Timeline.md",
+    generated / "Provenance" / "Recent Changes.md",
+    generated / "Provenance" / "BEAR Events.md",
+    generated / "Provenance" / "Configuration Changes.md",
+]
+for path in expected:
+    assert path.exists(), path
+
+runtime_text = (generated / "Systems" / "BEAR Runtime.md").read_text(encoding="utf-8")
+events_text = (generated / "Provenance" / "BEAR Events.md").read_text(encoding="utf-8")
+assert "performance" in runtime_text
+assert "profile.activated" in events_text
+assert "\"details\"" not in events_text
+print("bear pages", len(expected), "generated", second["generated_files"])
 PY
 
   SNAP="$TMP/scan/state/export/current-v1.json"
@@ -1579,6 +1841,10 @@ else
   skip_step "Project views periodic scan integration" "debug binary was not built"
   skip_step "Base project views without metadata" "debug binary was not built"
   skip_step "Runtime views periodic scan integration" "debug binary was not built"
+  skip_step "Daily Today and dated view integration" "debug binary was not built"
+  skip_step "Setup History generated view integration" "debug binary was not built"
+  skip_step "System Provenance generated view integration" "debug binary was not built"
+  skip_step "BEAR generated views integration" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
   skip_step "Developer scan dry-run isolation" "debug binary was not built"
