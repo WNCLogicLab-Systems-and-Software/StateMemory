@@ -265,3 +265,18 @@ The promotion bundle now:
 - preserves/restores or removes the prior deployment binary correctly on rollback.
 
 The earlier `promotion-bundle-002` is superseded. Use a newly generated hardened bundle such as `promotion-bundle-003`.
+
+
+## Live Rust V2 promotion — September 21, 2026
+
+The guarded `promotion-bundle-003/ACTIVATION_PLAN.sh` was executed successfully.
+
+Observed immediately after activation:
+
+- `logiclab-statememory-observer.service` running Rust V2 from `~/.local/libexec/logiclab-statememory/statememoryd`;
+- deployed binary SHA-256 `c1899c2b8b9b2ff1fea4e5ba30a5b3d3d11a1c7513824d3e52d3541dcc70e086`, matching the accepted shadow-tested binary;
+- observer and scan units both reference the stable deployment path rather than the repository build tree;
+- timer remained active and fired its first scheduled Rust scan shortly after activation;
+- Python V1 units remain preserved in `promotion-bundle-003` for rollback.
+
+Post-promotion acceptance remains pending confirmation that the scheduled scan completes successfully and the timer returns to its normal waiting state.
