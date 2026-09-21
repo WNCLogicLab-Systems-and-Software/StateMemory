@@ -29,6 +29,7 @@ pub mod observation;
 pub mod project_metadata;
 pub mod project_outcome;
 pub mod project_views;
+pub mod reconcile;
 pub mod protocol;
 pub mod resident_observer;
 pub mod resident_service;
