@@ -1,4 +1,4 @@
-use crate::storage::StorageError;
+use crate::storage::{open_database_read_only, StorageError};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ pub struct V2HistorySummary {
 }
 
 pub fn summarize_v2_history(database_path: &Path) -> Result<V2HistorySummary, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
         [],
