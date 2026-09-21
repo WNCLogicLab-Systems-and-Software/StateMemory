@@ -579,6 +579,23 @@ That run verified the previous StateMemory V2 surface plus:
 
 Python V1 remains the active service. This checkpoint verifies mutation ordering only; it is not service-promotion evidence.
 
+## Developer authoritative-empty hardening
+
+Developer descriptor reconciliation now depends on the V1 `projects` collector coverage record rather than treating the current project-row set as automatically authoritative.
+
+Rules:
+
+- Developer collection is authoritative only when V1 `projects` coverage is `healthy`;
+- missing, degraded, or unavailable project coverage forces Developer collection to remain non-authoritative;
+- available Developer evidence may still be persisted while coverage is degraded;
+- non-authoritative empty/partial results cannot remove previously persisted Developer descriptor state;
+- a healthy V1 project scan with zero project rows is explicit authoritative emptiness and may remove stale Developer descriptor state;
+- project-root coverage limitations take precedence over later descriptor-level status text so the reason for non-authority is not obscured.
+
+This prevents a temporary or partial V1 project-discovery gap from being misread as proof that every previously known Developer project disappeared.
+
+This slice is **implemented but not yet locally verified**. The last green baseline remains `133246b` with `PASS=38 FAIL=0 SKIP=0`.
+
 ## Offline-verification mode
 
 Automatic GitHub-hosted Actions are intentionally paused while hosted runner capacity is constrained.
