@@ -1650,7 +1650,10 @@ End-Date: 2026-08-18  18:33:04\n",
 
         let output = execute(&args).unwrap();
         assert_eq!(output.value["projects"], 1);
+        assert!(output.value["generated_files"].as_u64().unwrap_or(0) >= 8);
         assert!(database.exists());
+        assert!(generated.join("Dashboard.md").exists());
+        assert!(generated.join("Systems/BEAR Runtime.md").exists());
         assert!(database
             .parent()
             .unwrap()
