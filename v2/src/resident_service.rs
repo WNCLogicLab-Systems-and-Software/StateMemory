@@ -311,5 +311,10 @@ mod tests {
         assert!(runtime.is_dir());
         assert!(!runtime.join("live.sock").exists());
         assert!(!runtime.join("bear-provenance.sock").exists());
+        assert!(root.path().join("Generated/Dashboard.md").exists());
+        assert!(root
+            .path()
+            .join("Generated/Systems/BEAR Runtime.md")
+            .exists());
     }
 }
