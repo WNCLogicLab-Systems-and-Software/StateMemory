@@ -515,7 +515,30 @@ Mutation paths remain separate and retain ordinary writable SQLite handles only 
 
 The local verifier now exercises query-only CLI commands against a missing database path and requires the path to remain absent after every read attempt. Some queries may return an ordinary missing-database error; the safety requirement is that reading never manufactures StateMemory state.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `74061c3` with `PASS=36 FAIL=0 SKIP=0`.
+This slice is **locally verified at `15309cd` with `PASS=37 FAIL=0 SKIP=0`**.
+
+## Verified read-only query hardening checkpoint
+
+Commit `15309cd` is the locally verified read-only-query hardening baseline.
+
+On September 21, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=37 FAIL=0 SKIP=0
+```
+
+That run verified the previous StateMemory V2 surface plus:
+
+- centralized existing-database query access through SQLite `SQLITE_OPEN_READ_ONLY`;
+- connection-local `PRAGMA query_only=ON`;
+- read-only V1 and V2 state/coverage/revision helpers;
+- read-only history, checkpoint lookup, diagnostics, and incident-history queries;
+- missing-database read non-creation;
+- write rejection through the read-only connection;
+- an end-to-end query-only CLI gate proving missing-path reads never manufacture a StateMemory database;
+- full Rust format/check/test/build/Clippy and all previous V1/Core/Developer/diagnostic regressions.
+
+Python V1 remains the active service. This checkpoint verifies query hardening only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
