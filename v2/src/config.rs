@@ -35,6 +35,7 @@ pub struct ObserverConfig {
     pub database_path: PathBuf,
     pub projects_root: PathBuf,
     pub generated_root: PathBuf,
+    pub project_metadata_path: PathBuf,
     pub provenance: ProvenanceConfig,
 }
 
@@ -176,6 +177,7 @@ pub fn load_observer_config(
     database_override: Option<&Path>,
     projects_override: Option<&Path>,
     generated_override: Option<&Path>,
+    project_metadata_override: Option<&Path>,
 ) -> Result<ObserverConfig, ConfigError> {
     let path = config_path
         .map(expand_user_path)
@@ -203,6 +205,10 @@ pub fn load_observer_config(
             .map(expand_user_path)
             .or_else(|| json_path(root.get("generated_root")))
             .unwrap_or_else(default_generated_root),
+        project_metadata_path: project_metadata_override
+            .map(expand_user_path)
+            .or_else(|| json_path(root.get("project_metadata_path")))
+            .unwrap_or_else(|| default_config_path().with_file_name("projects.json")),
         provenance,
     })
 }
@@ -372,6 +378,7 @@ mod tests {
             database_path: root.path().join("state/statememory.db"),
             projects_root: root.path().join("Projects"),
             generated_root: root.path().join("Generated"),
+            project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
         };
         assert_eq!(config.export_root(), root.path().join("state/export"));
@@ -403,6 +410,7 @@ mod tests {
             serde_json::json!({
                 "projects_root": root.path().join("Work").to_string_lossy(),
                 "generated_root": root.path().join("Generated").to_string_lossy(),
+                "project_metadata_path": root.path().join("project-metadata.json").to_string_lossy(),
                 "history_start": "2026-08-01T00:00:00-04:00",
                 "provenance": {
                     "runtime_managers": {
@@ -420,9 +428,13 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load_observer_config(Some(&config_path), None, None, None).unwrap();
+        let loaded = load_observer_config(Some(&config_path), None, None, None, None).unwrap();
         assert_eq!(loaded.projects_root, root.path().join("Work"));
         assert_eq!(loaded.generated_root, root.path().join("Generated"));
+        assert_eq!(
+            loaded.project_metadata_path,
+            root.path().join("project-metadata.json")
+        );
         assert!(!loaded.provenance.nvm_enabled);
         assert_eq!(loaded.provenance.uv_root, Some(root.path().join("uv")));
         assert_eq!(
@@ -446,6 +458,6 @@ mod tests {
         )
         .unwrap();
 
-        assert!(load_observer_config(Some(&config_path), None, None, None).is_err());
+        assert!(load_observer_config(Some(&config_path), None, None, None, None).is_err());
     }
 }
