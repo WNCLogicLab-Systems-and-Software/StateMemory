@@ -1,4 +1,7 @@
-use crate::storage::{current_revision, get_observed_state, list_observed_states, StorageError};
+use crate::storage::{
+    current_revision, get_observed_state, list_observed_states, open_database_read_only,
+    StorageError,
+};
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
     validate_v2_timestamp_text,
@@ -235,7 +238,7 @@ pub fn latest_project_checkpoint(
 ) -> Result<Option<ProjectCheckpoint>, CheckpointError> {
     validate_v2_subject_text(project_id)
         .map_err(|_| CheckpointError::Invalid("invalid project checkpoint subject"))?;
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_table: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_checkpoints')",
         [],
@@ -362,7 +365,7 @@ pub fn first_project_checkpoint_after(
     validate_v2_timestamp_text(after)
         .map_err(|_| CheckpointError::Invalid("invalid project checkpoint timestamp"))?;
 
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     let has_table: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_checkpoints')",
         [],
@@ -397,7 +400,7 @@ pub fn get_project_checkpoint(
 ) -> Result<Option<ProjectCheckpoint>, CheckpointError> {
     validate_v2_label_text(checkpoint_id)
         .map_err(|_| CheckpointError::Invalid("invalid checkpoint id"))?;
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_only(database_path)?;
     connection
         .query_row(
             "
