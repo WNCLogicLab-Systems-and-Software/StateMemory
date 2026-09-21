@@ -663,7 +663,21 @@ In v0.1:
 - the internal database path is intentionally omitted from output;
 - the map reuses existing state/history rather than creating a second inventory database.
 
-This slice is **implemented but not yet locally verified**. The pinned green code baseline remains `5d0ada0` with `PASS=39 FAIL=0 SKIP=0`.
+Computer Map v0.1, project metadata loading, and generated-detail cleanup are locally verified at canonical checkpoint `3568478` with `PASS=40 FAIL=0 SKIP=0`.
+
+## Generated project-view parity
+
+After canonical checkpoint `3568478`, Rust now has a direct port of the stable Python V1 metadata-aware project presentation contract in `project_views.rs`:
+
+- generated Project Dashboard;
+- category pages with V1-compatible category filename sanitization;
+- project detail pages with category/status metadata;
+- project activity summaries from existing V1 history;
+- bounded descriptor and project-owned runtime provenance;
+- atomic writes;
+- stale generated category/detail cleanup without touching non-Markdown files.
+
+This renderer is **implemented but not yet locally verified or wired into the periodic scan loop**. It creates no new observation source and does not change StateMemory storage. The pinned green baseline remains `3568478` until the local verifier passes on the new renderer slice.
 
 ## Offline-verification mode
 
