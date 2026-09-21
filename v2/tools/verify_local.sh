@@ -255,18 +255,88 @@ assert "> Status: **active**" in detail_text
 
 projects.rename(root / "Projects.offline")
 degraded = scan("2026-09-20T20:30:00Z")
-assert degraded["generated_files"] == degraded["runtimes"] + 1, degraded
+assert degraded["generated_files"] == degraded["runtimes"] + 2, degraded
 assert degraded["coverage"]["projects"]["complete"] is False
 assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
 assert detail.read_text(encoding="utf-8") == detail_text
 assert dashboard.exists()
 assert category.exists()
+degraded_dashboard = dashboard.read_text(encoding="utf-8")
+assert "| — | — | — | — | — | — |" in degraded_dashboard
+assert "Development / Tools" not in degraded_dashboard
 
 print(
     "generated",
     first["generated_files"],
     "degraded preservation",
     degraded["coverage"]["projects"]["status"],
+)
+PY
+
+  run_step "Base project views without metadata" \
+    python3 - "$BIN" "$TMP/base-project-views" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+project = projects / "demo"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+metadata = root / "missing-projects.json"
+
+project.mkdir(parents=True)
+(project / "Cargo.toml").write_text(
+    "[package]\nname='demo'\nversion='0.1.0'\n",
+    encoding="utf-8",
+)
+
+result = json.loads(
+    subprocess.check_output(
+        [
+            str(binary),
+            "scan",
+            "--database",
+            str(database),
+            "--projects-root",
+            str(projects),
+            "--generated-root",
+            str(generated),
+            "--project-metadata",
+            str(metadata),
+            "--observed-at",
+            "2026-09-20T20:22:00Z",
+        ],
+        text=True,
+    )
+)
+
+dashboard = generated / "Projects" / "Dashboard.md"
+detail = generated / "Projects" / "Details" / "demo.md"
+
+assert not metadata.exists(), metadata
+assert dashboard.exists(), dashboard
+assert detail.exists(), detail
+assert result["generated_files"] == result["runtimes"] + 3, result
+
+dashboard_text = dashboard.read_text(encoding="utf-8")
+detail_text = detail.read_text(encoding="utf-8")
+assert "| Project | Type | Git | Branch | Commit | Worktree |" in dashboard_text
+assert "Categories and statuses" not in dashboard_text
+assert "> [!summary] Current state" in detail_text
+assert "> Category:" not in detail_text
+assert "> Status:" not in detail_text
+
+print(
+    "projects",
+    result["projects"],
+    "runtimes",
+    result["runtimes"],
+    "generated",
+    result["generated_files"],
 )
 PY
 
@@ -318,7 +388,7 @@ details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
 
 assert not metadata.exists(), metadata
 assert workstation.exists(), workstation
-assert result["generated_files"] == result["runtimes"] + 1, result
+assert result["generated_files"] == result["runtimes"] + 2, result
 assert len(details) == result["runtimes"], (len(details), result["runtimes"])
 assert stale.exists(), stale
 
@@ -1507,6 +1577,7 @@ else
   skip_step "scan dry-run leaves database absent" "debug binary was not built"
   skip_step "one-shot scan smoke" "debug binary was not built"
   skip_step "Project views periodic scan integration" "debug binary was not built"
+  skip_step "Base project views without metadata" "debug binary was not built"
   skip_step "Runtime views periodic scan integration" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
