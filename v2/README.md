@@ -461,7 +461,34 @@ Incident rules:
 
 Detailed incident evidence remains available through the verified historical command `project-diagnose --checkpoint-id ID`.
 
-This slice is **implemented but not yet locally verified**. The last green baseline remains `2e02448` with `PASS=36 FAIL=0 SKIP=0`.
+This slice is **locally verified at `74061c3` with `PASS=36 FAIL=0 SKIP=0`**.
+
+## Verified project incident index checkpoint
+
+Commit `74061c3` is the locally verified project-incident-index baseline.
+
+On September 21, 2026, the expanded local verification bundle completed on Kubuntu with:
+
+```text
+SUMMARY PASS=36 FAIL=0 SKIP=0
+```
+
+That run verified the previous diagnostic surfaces plus:
+
+- read-only `project-incidents --project NAME [--limit N]`;
+- derived incident history with no incident persistence/table;
+- recovered/open incident derivation from known-good checkpoints and bounded outcome events;
+- newest-failure-first ordering;
+- RFC3339 absolute-time pairing across UTC offsets;
+- missing-database non-mutation and SQLite read-only mode;
+- bounded 1–128 incident limits with explicit truncation;
+- explicit `interpretation: derived-project-incident-index`;
+- explicit `interpretation: derived-project-incident`;
+- explicit `causation: not-inferred`;
+- integration proof of one recovered incident followed by one open incident;
+- full Rust format/check/test/build/Clippy and all earlier regression gates.
+
+Python V1 remains the active service. This checkpoint verifies project incident indexing only; it is not service-promotion evidence.
 
 ## Offline-verification mode
 
