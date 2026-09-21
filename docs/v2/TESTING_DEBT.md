@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **canonical local green baseline `eae0ab6` (`PASS=41 FAIL=0 SKIP=0`); generated runtime-view renderer work now accumulates verification debt from that baseline**
+Status: **canonical local green baseline `4534ad4` (`PASS=41 FAIL=0 SKIP=0`); periodic runtime-view scan integration now accumulates verification debt from that baseline**
 
 StateMemory V2 development may continue without GitHub-hosted CI, but no unverified Rust slice is promoted silently. This ledger is the authoritative testing debt record until runner-backed CI is restored.
 
@@ -520,7 +520,7 @@ Rust V2 must close these stable Python `development` capabilities before broader
 
 - [x] human-owned project metadata category/status loading parity — locally verified at `3568478`; generated-view integration remains part of the project-view item below
 - [ ] generated project dashboard/detail/category view parity — metadata-aware renderer + periodic scan integration locally verified at `eae0ab6` (`PASS=41 FAIL=0 SKIP=0`); V1's no-`projects.json` base dashboard/detail fallback remains to port
-- [ ] generated runtime detail view parity — workstation/runtime-detail renderer implemented after `eae0ab6`, awaiting local verification and periodic scan integration
+- [ ] generated runtime detail view parity — workstation/runtime-detail renderer locally verified at `4534ad4` (`201` Rust tests; `PASS=41 FAIL=0 SKIP=0`); periodic scan integration, generated-file aggregation, and deferred stale-detail cleanup are implemented after that checkpoint and awaiting local verification
 - [ ] generated Daily/Today and dated daily view parity
 - [ ] generated Setup History parity
 - [ ] generated System Provenance view parity
