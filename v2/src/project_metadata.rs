@@ -92,9 +92,7 @@ pub fn load_project_metadata(
             ));
         }
         let metadata = raw_metadata.as_object().ok_or_else(|| {
-            ProjectMetadataError::Invalid(format!(
-                "metadata for {raw_name:?} must be an object"
-            ))
+            ProjectMetadataError::Invalid(format!("metadata for {raw_name:?} must be an object"))
         })?;
 
         let category = metadata

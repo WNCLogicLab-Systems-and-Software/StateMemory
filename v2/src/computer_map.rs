@@ -251,12 +251,8 @@ fn table_exists(database_path: &Path, table: &str) -> Result<bool, StorageError>
 mod tests {
     use super::*;
     use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
-    use crate::storage::{
-        initialize_database, put_collector_coverage, put_observed_state,
-    };
-    use crate::v2_storage::{
-        initialize_v2_extension, put_v2_coverage, put_v2_state,
-    };
+    use crate::storage::{initialize_database, put_collector_coverage, put_observed_state};
+    use crate::v2_storage::{initialize_v2_extension, put_v2_coverage, put_v2_state};
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -366,10 +362,7 @@ mod tests {
         let map = build_computer_map(&database).unwrap();
 
         assert_eq!(map["domains"]["core"]["coverage_status"], "unavailable");
-        assert_eq!(
-            map["domains"]["development"]["coverage_status"],
-            "healthy"
-        );
+        assert_eq!(map["domains"]["development"]["coverage_status"], "healthy");
         assert!(!table_exists(&database, "v2_states").unwrap());
     }
 }

@@ -27,7 +27,11 @@ pub fn prune_generated_detail_views(
     let expected_projects = projects
         .iter()
         .filter_map(|project| project.get("name").and_then(Value::as_str))
-        .map(|name| root.join("Projects").join("Details").join(format!("{name}.md")))
+        .map(|name| {
+            root.join("Projects")
+                .join("Details")
+                .join(format!("{name}.md"))
+        })
         .collect::<BTreeSet<_>>();
 
     let expected_runtimes = runtimes
@@ -39,9 +43,10 @@ pub fn prune_generated_detail_views(
                 .or_else(|| runtime.get("kind").and_then(Value::as_str))
                 .unwrap_or("runtime");
             let duplicate_count = duplicate_names.get(name).copied().unwrap_or(1);
-            root.join("Systems")
-                .join("Runtimes")
-                .join(format!("{}.md", runtime_detail_filename(runtime, duplicate_count)))
+            root.join("Systems").join("Runtimes").join(format!(
+                "{}.md",
+                runtime_detail_filename(runtime, duplicate_count)
+            ))
         })
         .collect::<BTreeSet<_>>();
 
@@ -61,7 +66,10 @@ pub fn prune_generated_detail_views(
     Ok(removed)
 }
 
-fn prune_markdown(directory: &Path, expected_paths: &BTreeSet<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
+fn prune_markdown(
+    directory: &Path,
+    expected_paths: &BTreeSet<PathBuf>,
+) -> std::io::Result<Vec<PathBuf>> {
     if !directory.exists() {
         return Ok(Vec::new());
     }
@@ -164,14 +172,8 @@ mod tests {
         let projects = vec![project("new-project")];
         let runtimes = vec![runtime(None), runtime(Some("new-project"))];
 
-        let removed = prune_generated_detail_views(
-            &generated,
-            &projects,
-            &runtimes,
-            true,
-            true,
-        )
-        .unwrap();
+        let removed =
+            prune_generated_detail_views(&generated, &projects, &runtimes, true, true).unwrap();
 
         assert_eq!(
             removed
