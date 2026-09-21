@@ -127,7 +127,7 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
             .to_owned()
     });
 
-    let core_status = aggregate_v2_status(
+    let core_status = aggregate_status(
         v2_coverage
             .iter()
             .filter(|record| record.collector_id.starts_with("core-"))
@@ -137,11 +137,13 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
         v1_coverage
             .iter()
             .filter(|record| DEVELOPMENT_V1_COVERAGE.contains(&record.collector_id.as_str()))
-            .map(|record| record.coverage_status),
-        v2_coverage
-            .iter()
-            .filter(|record| record.collector_id.starts_with("developer-"))
-            .map(|record| record.coverage_status.as_str()),
+            .map(|record| record.coverage_status.as_str())
+            .chain(
+                v2_coverage
+                    .iter()
+                    .filter(|record| record.collector_id.starts_with("developer-"))
+                    .map(|record| record.coverage_status.as_str()),
+            ),
     );
 
     Ok(json!({
@@ -187,52 +189,33 @@ fn unavailable_domain(reason: &str) -> Value {
     })
 }
 
-fn aggregate_status<'a, I, J>(v1: I, v2: J) -> &'static str
-where
-    I: Iterator<Item = CoverageStatus>,
-    J: Iterator<Item = &'a str>,
-{
-    let mut seen = false;
-    let mut degraded = false;
-    for status in v1.map(CoverageStatus::as_str).chain(v2) {
-        seen = true;
-        if status == "unavailable" {
-            return "unavailable";
-        }
-        if status == "degraded" {
-            degraded = true;
-        }
-    }
-    if !seen {
-        "unavailable"
-    } else if degraded {
-        "degraded"
-    } else {
-        "healthy"
-    }
-}
-
-fn aggregate_v2_status<'a, I>(statuses: I) -> &'static str
+fn aggregate_status<'a, I>(statuses: I) -> &'static str
 where
     I: Iterator<Item = &'a str>,
 {
     let mut seen = false;
+    let mut healthy = false;
     let mut degraded = false;
+    let mut unavailable = false;
+
     for status in statuses {
         seen = true;
-        if status == "unavailable" {
-            return "unavailable";
-        }
-        if status == "degraded" {
-            degraded = true;
+        match status {
+            "healthy" => healthy = true,
+            "degraded" => degraded = true,
+            "unavailable" => unavailable = true,
+            _ => degraded = true,
         }
     }
+
     if !seen {
         "unavailable"
-    } else if degraded {
+    } else if degraded || (healthy && unavailable) {
         "degraded"
-    } else {
+    } else if healthy {
         "healthy"
+    } else {
+        "unavailable"
     }
 }
 
