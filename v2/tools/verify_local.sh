@@ -1873,6 +1873,8 @@ assert payload["preflight_passed"] is True, payload
 assert payload["mutation_performed"] is False, payload
 assert payload["checks"]["shadow_ready"] is True, payload
 assert payload["checks"]["rollback_unit_hashes_available"] is True, payload
+assert payload["checks"]["live_unit_dir_writable"] is True, payload
+assert payload["checks"]["systemctl_state_readable"] is True, payload
 assert payload["checks"]["rust_unit_preview_safe"] is True, payload
 assert payload["current_units"]["logiclab-statememory-observer.service"]["implementation"] == "python-v1"
 assert evidence.is_file(), evidence
