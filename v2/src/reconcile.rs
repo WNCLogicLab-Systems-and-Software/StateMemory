@@ -1,10 +1,10 @@
 use crate::bear_views::render_bear_views_safely;
-use crate::config::ObserverConfig;
-use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 #[cfg(test)]
 use crate::collectors::core::CorePaths;
+use crate::config::ObserverConfig;
 #[cfg(test)]
 use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
+use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::scan::{run_scan, ScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
@@ -101,7 +101,7 @@ pub fn run_reconciliation(
         config,
         observed_at,
         runtime_search_path,
-        |database_path, observed_at| run_core_scan_deferred_snapshot(database_path, observed_at),
+        run_core_scan_deferred_snapshot,
     )
 }
 
@@ -115,20 +115,16 @@ fn run_reconciliation_with_core<F>(
 where
     F: FnOnce(&Path, &str) -> Result<CoreScanResult, CoreScanError>,
 {
-    validate_v2_timestamp_text(observed_at)
-        .map_err(|_| ReconcileError { code: "invalid_observed_at" })?;
+    validate_v2_timestamp_text(observed_at).map_err(|_| ReconcileError {
+        code: "invalid_observed_at",
+    })?;
 
-    let compatibility = match run_scan(
-        database_path,
-        config,
-        observed_at,
-        runtime_search_path,
-    ) {
+    let compatibility = match run_scan(database_path, config, observed_at, runtime_search_path) {
         Ok(result) => {
             let bear_generated_files =
                 render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
             AdapterOutcome::healthy(v1_metrics(&result, bear_generated_files))
-        },
+        }
         Err(_) => AdapterOutcome::failed("compatibility_v1_scan_failed"),
     };
 
@@ -281,10 +277,7 @@ mod tests {
     fn adapter_outcome_json_is_bounded_and_reason_coded() {
         let failure = AdapterOutcome::failed("core_v2_scan_failed");
         assert_eq!(failure.to_json()["status"], "failed");
-        assert_eq!(
-            failure.to_json()["reason_code"],
-            "core_v2_scan_failed"
-        );
+        assert_eq!(failure.to_json()["reason_code"], "core_v2_scan_failed");
         assert!(failure.to_json()["metrics"].is_null());
 
         let healthy = AdapterOutcome::healthy(json!({"changes": 2}));
