@@ -176,8 +176,10 @@ mod tests {
     use tempfile::tempdir;
 
     fn valid_snapshot() -> Value {
-        serde_json::from_str(include_str!("../fixtures/bjarki-context-v1/valid-snapshot.json"))
-            .unwrap()
+        serde_json::from_str(include_str!(
+            "../fixtures/bjarki-context-v1/valid-snapshot.json"
+        ))
+        .unwrap()
     }
 
     fn write_snapshot(path: &Path, value: &Value) {
@@ -194,8 +196,7 @@ mod tests {
         let source_bytes = fs::read(&context).unwrap();
 
         let v1_before = current_revision(&database).unwrap();
-        let result =
-            run_context_scan(&database, &context, "2026-09-22T05:30:00Z").unwrap();
+        let result = run_context_scan(&database, &context, "2026-09-22T05:30:00Z").unwrap();
 
         assert_eq!(result.evidence, 1);
         assert_eq!(result.baselines, 1);
@@ -227,12 +228,10 @@ mod tests {
         restarted["context_id"] = json!("ctx-after-restart");
         restarted["generated_at"] = json!("2026-08-20T06:02:00Z");
         restarted["activity"]["observed_at"] = json!("2026-08-20T06:02:00Z");
-        restarted["evidence"]["project_detection"]["last_updated"] =
-            json!("2026-08-20T06:02:00Z");
+        restarted["evidence"]["project_detection"]["last_updated"] = json!("2026-08-20T06:02:00Z");
         write_snapshot(&context, &restarted);
 
-        let second =
-            run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
+        let second = run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
 
         assert_eq!(second.baselines, 0);
         assert_eq!(second.transitions, 0);
@@ -257,8 +256,7 @@ mod tests {
         second["workspace"]["profile_id"] = json!("personal");
         write_snapshot(&context, &second);
 
-        let result =
-            run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
+        let result = run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
 
         assert_eq!(result.baselines, 0);
         assert_eq!(result.transitions, 1);
@@ -284,8 +282,7 @@ mod tests {
             .unwrap();
 
         fs::write(&context, b"{").unwrap();
-        let invalid =
-            run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
+        let invalid = run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
         assert_eq!(invalid.coverage_status, "degraded");
         assert_eq!(invalid.transitions, 0);
         assert_eq!(
@@ -296,8 +293,7 @@ mod tests {
         );
 
         fs::remove_file(&context).unwrap();
-        let unavailable =
-            run_context_scan(&database, &context, "2026-09-22T05:32:00Z").unwrap();
+        let unavailable = run_context_scan(&database, &context, "2026-09-22T05:32:00Z").unwrap();
         assert_eq!(unavailable.coverage_status, "unavailable");
         assert_eq!(unavailable.transitions, 0);
         assert_eq!(
@@ -324,8 +320,7 @@ mod tests {
         recovered_snapshot["workspace"]["profile_id"] = json!("personal");
         write_snapshot(&context, &recovered_snapshot);
 
-        let recovered =
-            run_context_scan(&database, &context, "2026-09-22T05:33:00Z").unwrap();
+        let recovered = run_context_scan(&database, &context, "2026-09-22T05:33:00Z").unwrap();
         assert_eq!(recovered.coverage_status, "healthy");
         assert_eq!(recovered.transitions, 1);
         let state = get_v2_state(&database, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)
