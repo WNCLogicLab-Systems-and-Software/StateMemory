@@ -1897,6 +1897,7 @@ mod tests {
         let database = root.path().join("state/statememory.db");
         let generated = root.path().join("Generated");
 
+        let missing_context = root.path().join("missing-context.json");
         let output = execute(&[
             "reconcile".to_owned(),
             "--database".to_owned(),
@@ -1905,6 +1906,8 @@ mod tests {
             projects.to_string_lossy().into_owned(),
             "--generated-root".to_owned(),
             generated.to_string_lossy().into_owned(),
+            "--context-snapshot".to_owned(),
+            missing_context.to_string_lossy().into_owned(),
             "--observed-at".to_owned(),
             "2026-09-21T20:00:00Z".to_owned(),
             "--dry-run".to_owned(),
