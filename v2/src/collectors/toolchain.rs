@@ -1,0 +1,564 @@
+use crate::coverage::CoverageStatus;
+use crate::storage::{list_collector_coverage, list_observed_states, StorageError};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const TOOLCHAIN_COLLECTOR_ID: &str = "developer-toolchains";
+pub const TOOLCHAIN_STATE_TYPES: &[&str] = &[
+    "developer-toolchain-mise",
+    "developer-toolchain-mise-project",
+    "developer-toolchain-path-active",
+];
+
+const MAX_PROJECT_MISE_QUERIES: usize = 256;
+const MISE_TIMEOUT: &str = "4s";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolchainEvidence {
+    pub state_type: String,
+    pub subject: String,
+    pub state: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolchainCollectorResult {
+    pub collector_id: String,
+    pub complete: bool,
+    pub status: Option<String>,
+    pub evidence: Vec<ToolchainEvidence>,
+}
+
+pub fn collect_toolchain_context(
+    database_path: &Path,
+    mise_override: Option<&Path>,
+) -> Result<ToolchainCollectorResult, StorageError> {
+    let coverage = list_collector_coverage(database_path)?;
+    let projects_coverage = coverage
+        .iter()
+        .find(|record| record.collector_id == "projects");
+    let path_coverage = coverage.iter().find(|record| record.collector_id == "path");
+
+    let mut complete = true;
+    let mut status = None;
+
+    if !projects_coverage
+        .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
+    {
+        complete = false;
+        set_status(
+            &mut status,
+            coverage_reason(projects_coverage, "project-coverage-missing"),
+        );
+    }
+
+    if !path_coverage
+        .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
+    {
+        complete = false;
+        set_status(
+            &mut status,
+            coverage_reason(path_coverage, "path-coverage-missing"),
+        );
+    }
+
+    let projects = list_observed_states(database_path, "project")?;
+    let runtimes = list_observed_states(database_path, "runtime")?;
+    let mut evidence = path_active_evidence(runtimes);
+
+    let mise = match resolve_mise_executable(mise_override) {
+        Ok(value) => value,
+        Err(reason) => {
+            complete = false;
+            set_status(&mut status, reason);
+            None
+        }
+    };
+
+    let Some(mise) = mise else {
+        if status.is_none() {
+            status = Some("mise-not-installed".to_owned());
+        }
+        sort_and_deduplicate(&mut evidence);
+        return Ok(ToolchainCollectorResult {
+            collector_id: TOOLCHAIN_COLLECTOR_ID.to_owned(),
+            complete,
+            status,
+            evidence,
+        });
+    };
+
+    match run_mise_ls(&mise, &home_dir(), false) {
+        Ok(value) => match mise_evidence(&value, None) {
+            Ok(mut items) => evidence.append(&mut items),
+            Err(reason) => {
+                complete = false;
+                set_status(&mut status, reason.to_owned());
+            }
+        },
+        Err(reason) => {
+            complete = false;
+            set_status(&mut status, reason);
+        }
+    }
+
+    let mut queried_projects = 0_usize;
+    for (project_id, project_state) in projects {
+        let Some(project_path) = project_state.get("path").and_then(Value::as_str) else {
+            complete = false;
+            set_status(&mut status, "project-path-missing".to_owned());
+            continue;
+        };
+        let project_path = PathBuf::from(project_path);
+        if !project_path.is_dir() {
+            complete = false;
+            set_status(&mut status, "project-path-unavailable".to_owned());
+            continue;
+        }
+        if !has_mise_project_marker(&project_path) {
+            continue;
+        }
+
+        queried_projects += 1;
+        if queried_projects > MAX_PROJECT_MISE_QUERIES {
+            complete = false;
+            set_status(&mut status, "mise-project-query-limit".to_owned());
+            break;
+        }
+
+        match run_mise_ls(&mise, &project_path, true) {
+            Ok(value) => match mise_evidence(&value, Some(&project_id)) {
+                Ok(mut items) => evidence.append(&mut items),
+                Err(reason) => {
+                    complete = false;
+                    set_status(&mut status, reason.to_owned());
+                }
+            },
+            Err(reason) => {
+                complete = false;
+                set_status(&mut status, reason);
+            }
+        }
+    }
+
+    sort_and_deduplicate(&mut evidence);
+    Ok(ToolchainCollectorResult {
+        collector_id: TOOLCHAIN_COLLECTOR_ID.to_owned(),
+        complete,
+        status,
+        evidence,
+    })
+}
+
+fn coverage_reason(
+    record: Option<&crate::coverage::CoverageRecord>,
+    missing: &str,
+) -> String {
+    let Some(record) = record else {
+        return missing.to_owned();
+    };
+    record
+        .reason_code
+        .clone()
+        .unwrap_or_else(|| match record.coverage_status {
+            CoverageStatus::Healthy => "healthy".to_owned(),
+            CoverageStatus::Degraded => "coverage-degraded".to_owned(),
+            CoverageStatus::Unavailable => "coverage-unavailable".to_owned(),
+        })
+}
+
+fn set_status(status: &mut Option<String>, reason: String) {
+    if status.is_none() {
+        *status = Some(reason);
+    }
+}
+
+fn resolve_mise_executable(override_path: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = override_path {
+        return if is_executable_file(path) {
+            Ok(Some(path.to_path_buf()))
+        } else {
+            Err("mise-executable-unavailable".to_owned())
+        };
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(path) = env::var_os("PATH") {
+        candidates.extend(env::split_paths(&path).map(|root| root.join("mise")));
+    }
+    candidates.extend([
+        home_dir().join(".local/bin/mise"),
+        PathBuf::from("/usr/local/bin/mise"),
+        PathBuf::from("/usr/bin/mise"),
+    ]);
+
+    let mut seen = HashSet::new();
+    Ok(candidates
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()))
+        .find(|path| is_executable_file(path)))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn run_mise_ls(mise: &Path, cwd: &Path, local: bool) -> Result<Value, String> {
+    let mut command = Command::new("timeout");
+    command
+        .arg(MISE_TIMEOUT)
+        .arg(mise)
+        .arg("ls");
+    if local {
+        command.arg("--local");
+    }
+    command
+        .arg("--json")
+        .current_dir(cwd)
+        .env("MISE_SAFE", "1");
+
+    let output = command
+        .output()
+        .map_err(|_| "mise-query-spawn-failed".to_owned())?;
+    if output.status.code() == Some(124) {
+        return Err("mise-query-timeout".to_owned());
+    }
+    if !output.status.success() {
+        return Err("mise-query-failed".to_owned());
+    }
+
+    serde_json::from_slice(&output.stdout).map_err(|_| "mise-json-invalid".to_owned())
+}
+
+fn mise_evidence(value: &Value, project_id: Option<&str>) -> Result<Vec<ToolchainEvidence>, &'static str> {
+    let tools = value.as_object().ok_or("mise-json-invalid")?;
+    let mut evidence = Vec::new();
+
+    for (tool, rows) in tools {
+        let rows = rows.as_array().ok_or("mise-json-invalid")?;
+        for row in rows {
+            let row = row.as_object().ok_or("mise-json-invalid")?;
+            let version = row
+                .get("version")
+                .and_then(Value::as_str)
+                .ok_or("mise-json-invalid")?;
+            let installed = row
+                .get("installed")
+                .and_then(Value::as_bool)
+                .ok_or("mise-json-invalid")?;
+            let manager_active = row
+                .get("active")
+                .and_then(Value::as_bool)
+                .ok_or("mise-json-invalid")?;
+            let requested_version = row.get("requested_version").and_then(Value::as_str);
+            let source_kind = row.get("source").and_then(source_kind);
+
+            let scope = if project_id.is_some() { "project" } else { "user" };
+            let state_type = if project_id.is_some() {
+                "developer-toolchain-mise-project"
+            } else {
+                "developer-toolchain-mise"
+            };
+
+            let mut state = json!({
+                "manager": "mise",
+                "scope": scope,
+                "tool": tool,
+                "version": version,
+                "installed": installed,
+                "configured": requested_version.is_some(),
+                "manager_active": manager_active,
+                "project_selected": project_id.is_some() && requested_version.is_some(),
+                "source": "mise-cli-json",
+            });
+
+            if let Some(requested_version) = requested_version {
+                state["requested_version"] = Value::String(requested_version.to_owned());
+            }
+            if let Some(source_kind) = source_kind {
+                state["source_kind"] = Value::String(source_kind);
+            }
+            if let Some(project_id) = project_id {
+                state["project_id"] = Value::String(project_id.to_owned());
+            }
+
+            evidence.push(ToolchainEvidence {
+                state_type: state_type.to_owned(),
+                subject: hashed_subject(
+                    if project_id.is_some() { "mise-project" } else { "mise" },
+                    &[project_id.unwrap_or_default(), tool, version],
+                ),
+                state,
+            });
+        }
+    }
+
+    Ok(evidence)
+}
+
+fn source_kind(value: &Value) -> Option<String> {
+    let object = value.as_object()?;
+    let key = object.keys().next()?;
+    let normalized = key
+        .chars()
+        .filter_map(|character| {
+            if character.is_ascii_alphanumeric() {
+                Some(character.to_ascii_lowercase())
+            } else if matches!(character, '-' | '_') {
+                Some('-')
+            } else {
+                None
+            }
+        })
+        .take(64)
+        .collect::<String>();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn path_active_evidence(runtimes: Vec<(String, Value)>) -> Vec<ToolchainEvidence> {
+    let mut evidence = Vec::new();
+    for (_subject, runtime) in runtimes {
+        if runtime.get("active_on_path").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(name) = runtime.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let version = runtime.get("version").and_then(Value::as_str);
+        let manager = runtime.get("manager").and_then(Value::as_str);
+        let source = runtime.get("source").and_then(Value::as_str);
+
+        let mut state = json!({
+            "name": name,
+            "active_on_observed_path": true,
+            "source": "v1-path-observation",
+        });
+        if let Some(version) = version {
+            state["version"] = Value::String(version.to_owned());
+        }
+        if let Some(manager) = manager {
+            state["manager"] = Value::String(manager.to_owned());
+        }
+        if let Some(source) = source {
+            state["runtime_source"] = Value::String(source.to_owned());
+        }
+
+        evidence.push(ToolchainEvidence {
+            state_type: "developer-toolchain-path-active".to_owned(),
+            subject: hashed_subject(
+                "path-active",
+                &[
+                    name,
+                    version.unwrap_or_default(),
+                    manager.unwrap_or_default(),
+                    source.unwrap_or_default(),
+                ],
+            ),
+            state,
+        });
+    }
+    evidence
+}
+
+fn has_mise_project_marker(project: &Path) -> bool {
+    [
+        project.join("mise.toml"),
+        project.join(".mise.toml"),
+        project.join("mise.local.toml"),
+        project.join(".mise.local.toml"),
+        project.join(".tool-versions"),
+        project.join("mise/config.toml"),
+        project.join(".mise/config.toml"),
+    ]
+    .iter()
+    .any(|path| path.is_file())
+}
+
+fn hashed_subject(prefix: &str, parts: &[&str]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(prefix.as_bytes());
+    for part in parts {
+        digest.update([0]);
+        digest.update(part.as_bytes());
+    }
+    let hash = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("{prefix}:{hash}")
+}
+
+fn sort_and_deduplicate(evidence: &mut Vec<ToolchainEvidence>) {
+    let mut deduplicated = BTreeMap::new();
+    for item in evidence.drain(..) {
+        deduplicated.insert((item.state_type.clone(), item.subject.clone()), item);
+    }
+    evidence.extend(deduplicated.into_values());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coverage::{CoverageRecord, DeliveryMode};
+    use crate::storage::{
+        initialize_database, put_collector_coverage, put_observed_state,
+    };
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    fn healthy_coverage(database: &Path, collector: &str) {
+        put_collector_coverage(
+            database,
+            &CoverageRecord::new(
+                collector,
+                DeliveryMode::Periodic,
+                CoverageStatus::Healthy,
+                Some("2026-09-22T00:00:00Z".to_owned()),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn fake_mise(path: &Path) {
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(
+            br#"#!/bin/sh
+case " $* " in
+  *" --local "*)
+    printf '%s\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/project/node","source":{"MiseToml":"/private/project/mise.toml"},"installed":true,"active":true}]}'
+    ;;
+  *)
+    printf '%s\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/global/node","source":{"MiseToml":"/private/global/config.toml"},"installed":true,"active":true}],"python":[{"version":"3.13.7","install_path":"/private/global/python","installed":true,"active":false}]}'
+    ;;
+esac
+"#,
+        )
+        .unwrap();
+        let mut permissions = file.metadata().unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn mise_json_is_reduced_without_paths_or_environment_material() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("Projects/demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("mise.toml"), "[tools]\nnode='22'\n").unwrap();
+
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        put_observed_state(
+            &database,
+            "project",
+            "demo",
+            "2026-09-22T00:00:00Z",
+            &json!({"name":"demo","path":project.to_string_lossy(),"types":["node"]}),
+        )
+        .unwrap();
+        put_observed_state(
+            &database,
+            "runtime",
+            "node-path",
+            "2026-09-22T00:00:00Z",
+            &json!({
+                "name":"node",
+                "version":"v20.19.5",
+                "manager":"system",
+                "source":"path",
+                "active_on_path":true,
+                "executable_path":"/private/system/node"
+            }),
+        )
+        .unwrap();
+        healthy_coverage(&database, "projects");
+        healthy_coverage(&database, "path");
+
+        let mise = root.path().join("mise");
+        fake_mise(&mise);
+
+        let result = collect_toolchain_context(&database, Some(&mise)).unwrap();
+
+        assert!(result.complete);
+        assert_eq!(result.collector_id, TOOLCHAIN_COLLECTOR_ID);
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.state_type == "developer-toolchain-mise")
+                .count(),
+            2
+        );
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.state_type == "developer-toolchain-mise-project")
+                .count(),
+            1
+        );
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.state_type == "developer-toolchain-path-active")
+                .count(),
+            1
+        );
+
+        let serialized = serde_json::to_string(&result.evidence.iter().map(|item| &item.state).collect::<Vec<_>>()).unwrap();
+        assert!(!serialized.contains("/private/"));
+        assert!(!serialized.contains("install_path"));
+        assert!(!serialized.contains("executable_path"));
+        assert!(serialized.contains("requested_version"));
+        assert!(serialized.contains("active_on_observed_path"));
+        assert!(serialized.contains("misetoml"));
+    }
+
+    #[test]
+    fn missing_v1_coverage_degrades_instead_of_authorizing_absence() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+
+        let result = collect_toolchain_context(&database, None).unwrap();
+
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("project-coverage-missing"));
+    }
+
+    #[test]
+    fn invalid_override_is_degraded_not_silently_ignored() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        healthy_coverage(&database, "projects");
+        healthy_coverage(&database, "path");
+
+        let result =
+            collect_toolchain_context(&database, Some(&root.path().join("missing-mise"))).unwrap();
+
+        assert!(!result.complete);
+        assert_eq!(
+            result.status.as_deref(),
+            Some("mise-executable-unavailable")
+        );
+    }
+}
