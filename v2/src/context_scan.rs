@@ -175,53 +175,9 @@ mod tests {
     use tempfile::tempdir;
 
     fn valid_snapshot() -> Value {
-        json!({
-            "protocol": "bjarki-context",
-            "schema_version": 1,
-            "context_id": "ctx-fixture",
-            "generated_at": "2026-08-20T06:00:00Z",
-            "activity": {
-                "id": "activity-dev",
-                "name": "Development",
-                "profile_id": "development",
-                "source": "kde",
-                "observed_at": "2026-08-20T06:00:00Z"
-            },
-            "machine": {
-                "id": "gaming-pc",
-                "display_name": "Gaming PC",
-                "recognition": "automatic",
-                "enrollment_status": "enrolled",
-                "hardware_profile": {}
-            },
-            "project": {
-                "active": null,
-                "detected": null,
-                "mismatch": false,
-                "ambiguous": false
-            },
-            "workspace": {
-                "profile_id": "development",
-                "mode": "development",
-                "preferred_tools": [],
-                "restore_profile": "development-default"
-            },
-            "evidence": {
-                "project_detection": {
-                    "confidence": "unknown",
-                    "signals": [],
-                    "last_updated": "2026-08-20T06:00:00Z"
-                }
-            },
-            "health": {
-                "status": "current",
-                "activity": "current",
-                "machine": "current",
-                "project": "unknown",
-                "detectors": "current"
-            }
-        })
-    }
+        serde_json::from_str(include_str!("../../fixtures/bjarki-context-v1/valid-snapshot.json"))
+            .unwrap()
+    }}
 
     fn write_snapshot(path: &Path, value: &Value) {
         fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
