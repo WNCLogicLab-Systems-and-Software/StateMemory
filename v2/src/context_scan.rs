@@ -131,7 +131,7 @@ fn persist_context_result(
                     "bjarki-context-snapshot",
                     &[],
                 )?;
-                transitions = usize::from(outcome.changed);
+                transitions = if outcome.changed { 1 } else { 0 };
             }
         }
     }
@@ -234,6 +234,7 @@ mod tests {
         initialize_database(&database).unwrap();
         let context = root.path().join("context.json");
         write_snapshot(&context, &valid_snapshot());
+        let source_bytes = fs::read(&context).unwrap();
 
         let v1_before = current_revision(&database).unwrap();
         let result =
@@ -246,6 +247,7 @@ mod tests {
         assert_eq!(result.v1_revision_before, v1_before);
         assert_eq!(result.v1_revision_after, v1_before);
         assert!(result.snapshot_path.exists());
+        assert_eq!(fs::read(&context).unwrap(), source_bytes);
         assert!(
             get_v2_state(&database, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)
                 .unwrap()
@@ -263,6 +265,15 @@ mod tests {
 
         run_context_scan(&database, &context, "2026-09-22T05:30:00Z").unwrap();
         let before_revision = v2_current_revision(&database).unwrap();
+
+        let mut restarted = valid_snapshot();
+        restarted["context_id"] = json!("ctx-after-restart");
+        restarted["generated_at"] = json!("2026-08-20T06:02:00Z");
+        restarted["activity"]["observed_at"] = json!("2026-08-20T06:02:00Z");
+        restarted["evidence"]["project_detection"]["last_updated"] =
+            json!("2026-08-20T06:02:00Z");
+        write_snapshot(&context, &restarted);
+
         let second =
             run_context_scan(&database, &context, "2026-09-22T05:31:00Z").unwrap();
 
@@ -349,5 +360,20 @@ mod tests {
             record.reason_code.as_deref(),
             Some("context-snapshot-unavailable")
         );
+
+        let mut recovered_snapshot = valid_snapshot();
+        recovered_snapshot["context_id"] = json!("ctx-reconnected");
+        recovered_snapshot["activity"]["profile_id"] = json!("personal");
+        recovered_snapshot["workspace"]["profile_id"] = json!("personal");
+        write_snapshot(&context, &recovered_snapshot);
+
+        let recovered =
+            run_context_scan(&database, &context, "2026-09-22T05:33:00Z").unwrap();
+        assert_eq!(recovered.coverage_status, "healthy");
+        assert_eq!(recovered.transitions, 1);
+        let state = get_v2_state(&database, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state["profile"]["profile_id"], "personal");
     }
 }
