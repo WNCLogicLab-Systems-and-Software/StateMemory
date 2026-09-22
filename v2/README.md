@@ -766,3 +766,25 @@ Do not switch the active StateMemory user service to Rust merely because the new
 ### Generated runtime view parity
 
 The standalone Rust Workstation/runtime-detail renderer is locally verified at `4534ad4` with 201 Rust tests and `PASS=41 FAIL=0 SKIP=0`. Periodic scan integration is implemented after that checkpoint: runtime views are generated on each successful scan, their paths are included in the aggregate `generated_files` count, and stale runtime detail pruning remains deferred to the later System Provenance coverage gate just as in Python V1. The integration awaits a current-head local verifier run.
+
+
+## Unified reconciliation preview
+
+The post-promotion V2 integration line adds a non-live `reconcile` command that composes the existing V1 compatibility scan, Core V2 evidence, and Developer V2 evidence without changing the installed systemd timer.
+
+Preview only:
+
+```bash
+cargo run --manifest-path v2/Cargo.toml -- reconcile --dry-run
+```
+
+Persist one manual reconciliation cycle:
+
+```bash
+cargo run --manifest-path v2/Cargo.toml -- reconcile
+```
+
+The command preserves `current-v1.json`, defers per-adapter V2 snapshot publication, and writes one final `current-v2.json` after Core/Developer collection. Adapter results are independently reason-coded so a hard failure in one integration does not manufacture removals in another.
+
+**This command is not the live timer target yet.** The installed timer remains on the promoted `scan` path until real-machine comparison and an explicit rollback-capable cutover gate pass.
+

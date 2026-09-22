@@ -182,6 +182,128 @@ if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
     --generated-root "$TMP/scan/Generated" \
     --observed-at "2026-09-20T18:00:00Z" || true
 
+  run_step "Unified reconcile remains non-live and publishes V1 plus V2" \
+    python3 - "$BIN" "$TMP/reconcile" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+root = Path(sys.argv[2])
+projects = root / "Projects"
+project = projects / "demo"
+generated = root / "Generated"
+database = root / "state" / "statememory.db"
+config = root / "config.json"
+unit_dir = root / "systemd" / "user"
+
+project.mkdir(parents=True)
+(project / "Cargo.toml").write_text(
+    "[package]\nname='demo'\nversion='0.1.0'\n",
+    encoding="utf-8",
+)
+(project / "Dockerfile").write_text("FROM rust:latest\n", encoding="utf-8")
+config.write_text(
+    json.dumps(
+        {
+            "provenance": {
+                "runtime_managers": {
+                    "nvm": {"enabled": False},
+                    "uv": {"enabled": False},
+                    "rustup": {"enabled": False},
+                },
+                "project_environments": {"enabled": False},
+                "project_descriptors": False,
+            }
+        }
+    ),
+    encoding="utf-8",
+)
+
+base = [
+    str(binary),
+    "reconcile",
+    "--config",
+    str(config),
+    "--database",
+    str(database),
+    "--projects-root",
+    str(projects),
+    "--generated-root",
+    str(generated),
+    "--observed-at",
+    "2026-09-21T20:00:00Z",
+]
+
+preview = json.loads(subprocess.check_output([*base, "--dry-run"], text=True))
+assert preview["authority"] == "observation-only", preview
+assert preview["persisted"] is False, preview
+assert preview["overall_status"] == "preview", preview
+assert preview["adapters"]["compatibility-v1"]["status"] == "preview", preview
+assert preview["adapters"]["core-v2"]["status"] == "preview", preview
+assert preview["adapters"]["snapshot-v2"]["reason_code"] == "dry_run", preview
+assert not database.exists(), database
+assert not generated.exists(), generated
+
+result = json.loads(subprocess.check_output(base, text=True))
+assert result["authority"] == "observation-only", result
+assert result["persisted"] is True, result
+assert result["overall_status"] == "healthy", result
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "snapshot-v2"):
+    assert result["adapters"][adapter]["status"] == "healthy", (adapter, result)
+
+v1 = database.parent / "export" / "current-v1.json"
+v2 = database.parent / "export" / "current-v2.json"
+assert v1.exists(), v1
+assert v2.exists(), v2
+v2_payload = json.loads(v2.read_text(encoding="utf-8"))
+assert v2_payload["protocol"] == "logiclab-statememory-v2", v2_payload
+assert "core-os" in v2_payload["states"], v2_payload["states"].keys()
+assert "developer-descriptors" in v2_payload["states"], v2_payload["states"].keys()
+assert "developer" in v2_payload["profiles"], v2_payload["profiles"]
+assert (generated / "Systems" / "BEAR Runtime.md").exists()
+
+(project / "Dockerfile").unlink()
+empty_base = [*base[:-1], "2026-09-21T20:01:00Z"]
+empty_result = json.loads(subprocess.check_output(empty_base, text=True))
+assert empty_result["overall_status"] == "healthy", empty_result
+assert empty_result["adapters"]["developer-v2"]["status"] == "healthy", empty_result
+assert empty_result["adapters"]["developer-v2"]["metrics"]["evidence"] == 0, empty_result
+assert empty_result["adapters"]["developer-v2"]["metrics"]["removals"] == 1, empty_result
+
+empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
+assert empty_v2["profiles"] == ["core", "developer"], empty_v2["profiles"]
+assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
+assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
+
+subprocess.check_call(
+    [
+        str(binary),
+        "systemd-install",
+        "--executable",
+        str(binary),
+        "--unit-dir",
+        str(unit_dir),
+        "--interval-minutes",
+        "15",
+    ]
+)
+scan_unit = (unit_dir / "logiclab-statememory-scan.service").read_text(encoding="utf-8")
+assert " reconcile" not in scan_unit
+assert " scan" in scan_unit
+print(
+    "reconcile",
+    result["overall_status"],
+    "v1",
+    v1.name,
+    "v2",
+    v2.name,
+    "live-unit-command",
+    "scan",
+)
+PY
+
   run_step "Project views periodic scan integration" \
     python3 - "$BIN" "$TMP/project-views" <<'PY'
 import json

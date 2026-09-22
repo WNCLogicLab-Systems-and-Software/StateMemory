@@ -30,6 +30,7 @@ pub mod project_metadata;
 pub mod project_outcome;
 pub mod project_views;
 pub mod protocol;
+pub mod reconcile;
 pub mod resident_observer;
 pub mod resident_service;
 pub mod runtime_identity;

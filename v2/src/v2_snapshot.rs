@@ -93,7 +93,7 @@ pub fn build_v2_snapshot(
         });
     }
 
-    let profiles = snapshot_profiles(&grouped);
+    let profiles = snapshot_profiles(&grouped, &coverage);
     let v1_revision = current_revision(database_path)?;
     let v2_revision = v2_current_revision(database_path)?;
     let snapshot = json!({
@@ -166,21 +166,28 @@ pub fn publish_v2_snapshot(
     Ok(export_path.to_path_buf())
 }
 
-fn snapshot_profiles(grouped: &BTreeMap<String, Vec<Value>>) -> Vec<&'static str> {
+fn snapshot_profiles(
+    grouped: &BTreeMap<String, Vec<Value>>,
+    coverage: &Map<String, Value>,
+) -> Vec<&'static str> {
     let mut profiles = BTreeSet::new();
     profiles.insert("core");
-    if grouped.keys().any(|key| key.starts_with("developer-")) {
+
+    let has_domain = |prefix: &str| {
+        grouped.keys().any(|key| key.starts_with(prefix))
+            || coverage.keys().any(|key| key.starts_with(prefix))
+    };
+
+    if has_domain("developer-") {
         profiles.insert("developer");
     }
-    if grouped.keys().any(|key| key.starts_with("gaming-")) {
+    if has_domain("gaming-") {
         profiles.insert("gaming");
     }
-    if grouped
-        .keys()
-        .any(|key| key.starts_with("personal-desktop-"))
-    {
+    if has_domain("personal-desktop-") {
         profiles.insert("personal-desktop");
     }
+
     profiles.into_iter().collect()
 }
 
@@ -265,6 +272,36 @@ mod tests {
 
         let snapshot = build_v2_snapshot(&database, "2026-09-20T20:00:01Z").unwrap();
         assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
+    }
+
+    #[test]
+    fn healthy_empty_developer_coverage_still_advertises_developer_profile() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_coverage(
+            &database,
+            "developer-descriptors",
+            "healthy",
+            "2026-09-20T20:00:00Z",
+            None,
+        )
+        .unwrap();
+
+        let snapshot = build_v2_snapshot(&database, "2026-09-20T20:00:01Z").unwrap();
+
+        assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
+        assert!(snapshot["states"]
+            .as_object()
+            .unwrap()
+            .get("developer-descriptors")
+            .is_none());
+        assert_eq!(
+            snapshot["coverage"]["developer-descriptors"]["coverage_status"],
+            "healthy"
+        );
     }
 
     #[test]

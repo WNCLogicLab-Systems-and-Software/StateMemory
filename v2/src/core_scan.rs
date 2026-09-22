@@ -58,7 +58,25 @@ pub fn run_core_scan(
     observed_at: &str,
 ) -> Result<CoreScanResult, CoreScanError> {
     let paths = CorePaths::default();
-    persist_core_results(database_path, observed_at, collect_core_preview(&paths))
+    persist_core_results(
+        database_path,
+        observed_at,
+        collect_core_preview(&paths),
+        true,
+    )
+}
+
+pub fn run_core_scan_deferred_snapshot(
+    database_path: &Path,
+    observed_at: &str,
+) -> Result<CoreScanResult, CoreScanError> {
+    let paths = CorePaths::default();
+    persist_core_results(
+        database_path,
+        observed_at,
+        collect_core_preview(&paths),
+        false,
+    )
 }
 
 pub fn run_core_scan_with_paths(
@@ -66,13 +84,33 @@ pub fn run_core_scan_with_paths(
     observed_at: &str,
     paths: &CorePaths,
 ) -> Result<CoreScanResult, CoreScanError> {
-    persist_core_results(database_path, observed_at, collect_core_path_preview(paths))
+    persist_core_results(
+        database_path,
+        observed_at,
+        collect_core_path_preview(paths),
+        true,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn run_core_scan_with_paths_deferred_snapshot(
+    database_path: &Path,
+    observed_at: &str,
+    paths: &CorePaths,
+) -> Result<CoreScanResult, CoreScanError> {
+    persist_core_results(
+        database_path,
+        observed_at,
+        collect_core_path_preview(paths),
+        false,
+    )
 }
 
 fn persist_core_results(
     database_path: &Path,
     observed_at: &str,
     results: Vec<CoreCollectorResult>,
+    publish_snapshot: bool,
 ) -> Result<CoreScanResult, CoreScanError> {
     validate_v2_timestamp_text(observed_at).map_err(|_| {
         CoreScanError::Storage(StorageError::Invalid("invalid Core scan observed_at"))
@@ -145,7 +183,9 @@ fn persist_core_results(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
-    publish_v2_snapshot(database_path, &snapshot_path, observed_at)?;
+    if publish_snapshot {
+        publish_v2_snapshot(database_path, &snapshot_path, observed_at)?;
+    }
 
     Ok(CoreScanResult {
         collectors: results.len(),
@@ -324,6 +364,24 @@ mod tests {
             .unwrap()
             .join("export/current-v2.json")
             .exists());
+    }
+
+    #[test]
+    fn deferred_core_scan_persists_v2_state_without_publishing_snapshot() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let paths = paths(root.path());
+        seed_minimal_core(&paths);
+
+        let result =
+            run_core_scan_with_paths_deferred_snapshot(&database, "2026-09-20T20:00:00Z", &paths)
+                .unwrap();
+
+        assert!(result.v2_revision > 0);
+        assert!(get_v2_state(&database, "core-os", "system:os")
+            .unwrap()
+            .is_some());
+        assert!(!result.snapshot_path.exists());
     }
 
     #[test]
