@@ -175,9 +175,9 @@ mod tests {
     use tempfile::tempdir;
 
     fn valid_snapshot() -> Value {
-        serde_json::from_str(include_str!("../../fixtures/bjarki-context-v1/valid-snapshot.json"))
+        serde_json::from_str(include_str!("../fixtures/bjarki-context-v1/valid-snapshot.json"))
             .unwrap()
-    }}
+    }
 
     fn write_snapshot(path: &Path, value: &Value) {
         fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
