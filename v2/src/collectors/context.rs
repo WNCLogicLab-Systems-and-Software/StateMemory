@@ -163,18 +163,9 @@ pub fn context_preview_to_json(result: &ContextCollectorResult) -> Value {
 
 fn validate_snapshot_contract(value: &Value) -> Result<(), ()> {
     let object = value.as_object().ok_or(())?;
-    let mut expected = vec![
-        "protocol",
-        "schema_version",
-        "context_id",
-        "generated_at",
-    ];
+    let mut expected = vec!["protocol", "schema_version", "context_id", "generated_at"];
     expected.extend(SNAPSHOT_SECTIONS);
-    if object.len() != expected.len()
-        || expected
-            .iter()
-            .any(|field| !object.contains_key(*field))
-    {
+    if object.len() != expected.len() || expected.iter().any(|field| !object.contains_key(*field)) {
         return Err(());
     }
 
@@ -363,10 +354,7 @@ fn detected_project_projection(value: Option<&Value>, ambiguous: bool) -> Result
 fn health_projection(health: &Map<String, Value>) -> Result<Value, ()> {
     let mut projected = Map::new();
     for key in ["status", "activity", "machine", "project", "detectors"] {
-        let status = health
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
+        let status = health.get(key).and_then(Value::as_str).unwrap_or("unknown");
         if !HEALTH_STATUSES.contains(&status) {
             return Err(());
         }
@@ -388,10 +376,7 @@ fn optional_bounded_text(value: Option<&Value>) -> Result<Option<String>, ()> {
 }
 
 fn bounded_text(value: &str) -> Option<String> {
-    if value.is_empty()
-        || value.len() > MAX_TEXT_BYTES
-        || value.chars().any(char::is_control)
-    {
+    if value.is_empty() || value.len() > MAX_TEXT_BYTES || value.chars().any(char::is_control) {
         return None;
     }
     Some(value.to_owned())
@@ -418,8 +403,10 @@ mod tests {
     use tempfile::tempdir;
 
     fn valid_snapshot() -> Value {
-        serde_json::from_str(include_str!("../../fixtures/bjarki-context-v1/valid-snapshot.json"))
-            .unwrap()
+        serde_json::from_str(include_str!(
+            "../../fixtures/bjarki-context-v1/valid-snapshot.json"
+        ))
+        .unwrap()
     }
 
     fn write_snapshot(root: &Path, value: &Value) -> PathBuf {
