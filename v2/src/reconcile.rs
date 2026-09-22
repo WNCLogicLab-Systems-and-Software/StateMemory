@@ -1,7 +1,7 @@
 use crate::bear_views::render_bear_views_safely;
+use crate::collectors::context::default_context_snapshot_path;
 #[cfg(test)]
 use crate::collectors::core::CorePaths;
-use crate::collectors::context::default_context_snapshot_path;
 use crate::config::ObserverConfig;
 use crate::context_scan::{run_context_scan_deferred_snapshot, ContextScanResult};
 #[cfg(test)]
