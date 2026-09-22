@@ -463,7 +463,10 @@ mod tests {
         assert_eq!(projection["profile"]["profile_id"], "development");
         assert_eq!(projection["active_project"]["project_id"], "workbenchos");
         assert_eq!(projection["active_project"]["source"], "explicit");
-        assert_eq!(projection["detected_project"]["project_id"], "logiclab-statememory");
+        assert_eq!(
+            projection["detected_project"]["project_id"],
+            "logiclab-statememory"
+        );
         assert_eq!(projection["detected_project"]["confidence"], "medium");
         assert_eq!(projection["detected_project"]["ambiguous"], true);
 
@@ -504,8 +507,7 @@ mod tests {
         after["project"]["active"]["root"] = json!("/different/private/root");
         after["project"]["detected"]["score"] = json!(99);
         after["project"]["detected"]["signals"] = json!(["other"]);
-        after["evidence"]["project_detection"]["last_updated"] =
-            json!("2026-08-20T06:01:00Z");
+        after["evidence"]["project_detection"]["last_updated"] = json!("2026-08-20T06:01:00Z");
 
         let before_path = write_snapshot(root.path(), &before);
         let first = collect_context_snapshot(&before_path);
@@ -546,7 +548,9 @@ mod tests {
         private["machine"]["hardware_profile"] = json!({"device_fingerprint":"secret"});
         let private_path = write_snapshot(root.path(), &private);
         assert_eq!(
-            collect_context_snapshot(&private_path).reason_code.as_deref(),
+            collect_context_snapshot(&private_path)
+                .reason_code
+                .as_deref(),
             Some("context-snapshot-private-field")
         );
 
