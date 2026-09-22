@@ -1,7 +1,7 @@
 use crate::collectors::context::{
     collect_context_snapshot, ContextCollectorResult, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE,
 };
-use crate::storage::{current_revision, StorageError};
+use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_observation::record_v2_observation;
 use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
@@ -89,6 +89,7 @@ fn persist_context_result(
     result: ContextCollectorResult,
     publish_snapshot: bool,
 ) -> Result<ContextScanResult, ContextScanError> {
+    initialize_database(database_path)?;
     initialize_v2_extension(database_path)?;
     let v1_revision_before = current_revision(database_path)?;
 
