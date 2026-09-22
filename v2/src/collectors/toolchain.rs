@@ -57,9 +57,7 @@ pub fn collect_toolchain_context(
     let mut complete = true;
     let mut status = None;
 
-    if !projects_coverage
-        .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
-    {
+    if !projects_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
         complete = false;
         set_status(
             &mut status,
@@ -67,9 +65,7 @@ pub fn collect_toolchain_context(
         );
     }
 
-    if !path_coverage
-        .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
-    {
+    if !path_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
         complete = false;
         set_status(
             &mut status,
@@ -260,17 +256,11 @@ fn home_dir() -> PathBuf {
 
 fn run_mise_ls(mise: &Path, cwd: &Path, local: bool) -> Result<Value, String> {
     let mut command = Command::new("timeout");
-    command
-        .arg(MISE_TIMEOUT)
-        .arg(mise)
-        .arg("ls");
+    command.arg(MISE_TIMEOUT).arg(mise).arg("ls");
     if local {
         command.arg("--local");
     }
-    command
-        .arg("--json")
-        .current_dir(cwd)
-        .env("MISE_SAFE", "1");
+    command.arg("--json").current_dir(cwd).env("MISE_SAFE", "1");
 
     let output = command
         .output()
@@ -311,7 +301,11 @@ fn mise_evidence(
             let requested_version = row.get("requested_version").and_then(Value::as_str);
             let source_kind = row.get("source").and_then(source_kind);
 
-            let scope = if project_id.is_some() { "project" } else { "user" };
+            let scope = if project_id.is_some() {
+                "project"
+            } else {
+                "user"
+            };
             let state_type = if project_id.is_some() {
                 "developer-toolchain-mise-project"
             } else {
@@ -353,7 +347,11 @@ fn mise_evidence(
             evidence.push(ToolchainEvidence {
                 state_type: state_type.to_owned(),
                 subject: hashed_subject(
-                    if project_id.is_some() { "mise-project" } else { "mise" },
+                    if project_id.is_some() {
+                        "mise-project"
+                    } else {
+                        "mise"
+                    },
                     &[project_id.unwrap_or_default(), tool, version],
                 ),
                 state,
@@ -648,9 +646,7 @@ fn sort_and_deduplicate(evidence: &mut Vec<ToolchainEvidence>) {
 mod tests {
     use super::*;
     use crate::coverage::{CoverageRecord, DeliveryMode};
-    use crate::storage::{
-        initialize_database, put_collector_coverage, put_observed_state,
-    };
+    use crate::storage::{initialize_database, put_collector_coverage, put_observed_state};
     use std::io::Write;
     use tempfile::tempdir;
 
