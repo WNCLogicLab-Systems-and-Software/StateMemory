@@ -315,10 +315,7 @@ mod tests {
     fn seed_minimal_core(paths: &CorePaths) {
         write(&paths.os_release, "ID=kubuntu\nVERSION_ID=26.04\n");
         write(&paths.kernel_release, "7.0.0-31-generic\n");
-        write(
-            &paths.boot_id,
-            "11111111-2222-3333-4444-555555555555\n",
-        );
+        write(&paths.boot_id, "11111111-2222-3333-4444-555555555555\n");
         write(&paths.dmi_root.join("sys_vendor"), "Example Vendor\n");
         write(&paths.cpuinfo, "processor : 0\nmodel name : Example CPU\n");
         write(&paths.meminfo, "MemTotal: 16000000 kB\n");
