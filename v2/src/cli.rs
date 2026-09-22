@@ -735,9 +735,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         .unwrap_or_else(now_utc);
 
     if validate_v2_timestamp_text(&observed_at).is_err() {
-        return Err(CliError::Usage(
-            "--observed-at must be RFC3339".to_owned(),
-        ));
+        return Err(CliError::Usage("--observed-at must be RFC3339".to_owned()));
     }
 
     let config = load_observer_config(
@@ -827,13 +825,8 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
-    let result = run_reconciliation(
-        &config.database_path,
-        &config,
-        &observed_at,
-        None,
-    )
-    .map_err(|error| CliError::Usage(error.to_string()))?;
+    let result = run_reconciliation(&config.database_path, &config, &observed_at, None)
+        .map_err(|error| CliError::Usage(error.to_string()))?;
     Ok(CommandOutput {
         value: result.to_json(),
     })
