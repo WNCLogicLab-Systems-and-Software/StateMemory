@@ -237,8 +237,17 @@ mod tests {
             }),
         )
         .unwrap();
-        healthy_coverage(database, "projects");
-        healthy_coverage(database, "path");
+        for collector in [
+            "projects",
+            "path",
+            "nvm",
+            "uv",
+            "rustup",
+            "project-python-environments",
+            "project-descriptors",
+        ] {
+            healthy_coverage(database, collector);
+        }
     }
 
     fn fake_mise(path: &Path) {
