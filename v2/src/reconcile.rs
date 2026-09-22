@@ -204,8 +204,11 @@ where
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
 
-    let v2_snapshot =
-        if core.is_healthy() || developer.is_healthy() || toolchain.is_healthy() || context.is_healthy() {
+    let v2_snapshot = if core.is_healthy()
+        || developer.is_healthy()
+        || toolchain.is_healthy()
+        || context.is_healthy()
+    {
         match publish_v2_snapshot(database_path, &snapshot_path, observed_at) {
             Ok(path) => AdapterOutcome::healthy(json!({
                 "path": path.to_string_lossy(),
