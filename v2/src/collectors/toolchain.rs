@@ -77,31 +77,34 @@ pub fn collect_toolchain_context(
         );
     }
 
+    let mut manager_sources_authoritative = true;
     for collector_id in dependent_collectors {
         let record = coverage
             .iter()
             .find(|record| record.collector_id == collector_id);
 
-        if record.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
-            match collector_id {
-                "nvm" | "uv" | "rustup" => {
-                    authoritative_state_types
-                        .insert("developer-toolchain-manager-installed".to_owned());
+        let healthy =
+            record.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy);
+        let disabled = coverage_is_intentionally_disabled(record);
+
+        match collector_id {
+            "nvm" | "uv" | "rustup" => {
+                if !healthy {
+                    manager_sources_authoritative = false;
                 }
-                "project-python-environments" => {
-                    authoritative_state_types
-                        .insert("developer-toolchain-project-environment".to_owned());
-                }
-                "project-descriptors" => {
-                    authoritative_state_types
-                        .insert("developer-toolchain-project-request".to_owned());
-                }
-                _ => {}
             }
-            continue;
+            "project-python-environments" if healthy => {
+                authoritative_state_types
+                    .insert("developer-toolchain-project-environment".to_owned());
+            }
+            "project-descriptors" if healthy => {
+                authoritative_state_types
+                    .insert("developer-toolchain-project-request".to_owned());
+            }
+            _ => {}
         }
 
-        if coverage_is_intentionally_disabled(record) {
+        if healthy || disabled {
             continue;
         }
 
@@ -110,6 +113,10 @@ pub fn collect_toolchain_context(
             &mut status,
             coverage_reason(record, &format!("{collector_id}-coverage-missing")),
         );
+    }
+
+    if manager_sources_authoritative {
+        authoritative_state_types.insert("developer-toolchain-manager-installed".to_owned());
     }
 
     let projects = list_observed_states(database_path, "project")?;
