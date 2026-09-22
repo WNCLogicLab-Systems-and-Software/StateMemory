@@ -13,8 +13,8 @@ use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
 };
-use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::context_scan::{preview_context_scan, run_context_scan, ContextScanError};
+use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::correlation::{
     diagnose_project_since_checkpoint_with_window, diagnose_project_since_known_good_with_window,
     diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
