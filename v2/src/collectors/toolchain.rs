@@ -155,6 +155,23 @@ pub fn collect_toolchain_context(
     })
 }
 
+pub fn toolchain_preview_to_json(result: &ToolchainCollectorResult) -> Value {
+    json!({
+        "collector_id": result.collector_id,
+        "complete": result.complete,
+        "status": result.status,
+        "evidence": result
+            .evidence
+            .iter()
+            .map(|item| json!({
+                "state_type": item.state_type,
+                "subject": item.subject,
+                "state": item.state,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn coverage_reason(
     record: Option<&crate::coverage::CoverageRecord>,
     missing: &str,
