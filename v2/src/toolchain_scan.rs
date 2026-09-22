@@ -109,27 +109,29 @@ fn persist_toolchain_result(
         };
     }
 
-    if result.complete {
-        for state_type in TOOLCHAIN_STATE_TYPES {
-            let subjects = current_subjects.get(*state_type);
-            for existing in list_v2_states(database_path, state_type)? {
-                if subjects.is_some_and(|subjects| subjects.contains(&existing.subject)) {
-                    continue;
-                }
-                remove_v2_observation(
-                    database_path,
-                    RemoveV2Observation {
-                        state_type,
-                        subject: &existing.subject,
-                        previous_state: &existing.state,
-                        observed_at,
-                        category: "toolchain",
-                        event_type: "toolchain_state_removed",
-                        source: "statememory-v2-toolchain",
-                    },
-                )?;
-                removals += 1;
+    for state_type in TOOLCHAIN_STATE_TYPES {
+        if !result.authoritative_state_types.contains(*state_type) {
+            continue;
+        }
+
+        let subjects = current_subjects.get(*state_type);
+        for existing in list_v2_states(database_path, state_type)? {
+            if subjects.is_some_and(|subjects| subjects.contains(&existing.subject)) {
+                continue;
             }
+            remove_v2_observation(
+                database_path,
+                RemoveV2Observation {
+                    state_type,
+                    subject: &existing.subject,
+                    previous_state: &existing.state,
+                    observed_at,
+                    category: "toolchain",
+                    event_type: "toolchain_state_removed",
+                    source: "statememory-v2-toolchain",
+                },
+            )?;
+            removals += 1;
         }
     }
 
