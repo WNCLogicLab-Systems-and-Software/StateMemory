@@ -559,7 +559,7 @@ fn project_requirement_evidence(
                     "configured": true,
                     "project_selected": true,
                     "scope": "project",
-                    "project_id": project_id,
+                    "project_id": project_id.as_str(),
                     "source": "v1-project-descriptor",
                 });
                 add_safe_text(&mut state, "tool", tool);
@@ -584,7 +584,8 @@ fn add_safe_text(state: &mut Value, key: &str, value: &str) {
     if let Some(value) = safe_mise_text(value) {
         state[key] = Value::String(value);
     } else {
-        state[format!("{key}_opaque")] = Value::Bool(true);
+        let opaque_key = format!("{key}_opaque");
+        state[opaque_key.as_str()] = Value::Bool(true);
     }
 }
 
@@ -673,6 +674,20 @@ mod tests {
         .unwrap();
     }
 
+    fn healthy_toolchain_dependencies(database: &Path) {
+        for collector in [
+            "projects",
+            "path",
+            "nvm",
+            "uv",
+            "rustup",
+            "project-python-environments",
+            "project-descriptors",
+        ] {
+            healthy_coverage(database, collector);
+        }
+    }
+
     fn fake_mise(path: &Path) {
         let mut file = fs::File::create(path).unwrap();
         file.write_all(
@@ -725,8 +740,58 @@ esac
             }),
         )
         .unwrap();
-        healthy_coverage(&database, "projects");
-        healthy_coverage(&database, "path");
+        put_observed_state(
+            &database,
+            "runtime",
+            "nvm-node",
+            "2026-09-22T00:00:00Z",
+            &json!({
+                "name":"node",
+                "version":"v22.14.0",
+                "manager":"nvm",
+                "source":"nvm",
+                "scope":"user",
+                "active_on_path":false,
+                "install_root":"/private/nvm/node",
+                "executable_path":"/private/nvm/node/bin/node"
+            }),
+        )
+        .unwrap();
+        put_observed_state(
+            &database,
+            "runtime",
+            "project-venv",
+            "2026-09-22T00:00:00Z",
+            &json!({
+                "name":"python3",
+                "version":"Python 3.13.7",
+                "manager":"venv",
+                "source":"project-venv",
+                "scope":"project",
+                "project":"demo",
+                "active_on_path":false,
+                "install_root":"/private/demo/.venv"
+            }),
+        )
+        .unwrap();
+        put_observed_state(
+            &database,
+            "project_environment",
+            "demo",
+            "2026-09-22T00:00:00Z",
+            &json!({
+                "project":"demo",
+                "project_path":"/private/demo",
+                "descriptors":[{
+                    "path":".nvmrc",
+                    "size":3,
+                    "sha256":"deadbeef",
+                    "requirements":{"node":"22"}
+                }]
+            }),
+        )
+        .unwrap();
+        healthy_toolchain_dependencies(&database);
 
         let mise = root.path().join("mise");
         fake_mise(&mise);
@@ -759,6 +824,30 @@ esac
                 .count(),
             1
         );
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.state_type == "developer-toolchain-manager-installed")
+                .count(),
+            1
+        );
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.state_type == "developer-toolchain-project-environment")
+                .count(),
+            1
+        );
+        assert_eq!(
+            result
+                .evidence
+                .iter()
+                .filter(|item| item.state_type == "developer-toolchain-project-request")
+                .count(),
+            1
+        );
 
         let serialized = serde_json::to_string(&result.evidence.iter().map(|item| &item.state).collect::<Vec<_>>()).unwrap();
         assert!(!serialized.contains("/private/"));
@@ -788,8 +877,7 @@ esac
         let root = tempdir().unwrap();
         let database = root.path().join("state/statememory.db");
         initialize_database(&database).unwrap();
-        healthy_coverage(&database, "projects");
-        healthy_coverage(&database, "path");
+        healthy_toolchain_dependencies(&database);
 
         let result =
             collect_toolchain_context(&database, Some(&root.path().join("missing-mise"))).unwrap();
