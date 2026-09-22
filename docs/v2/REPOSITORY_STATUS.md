@@ -12,12 +12,22 @@ Status date: 2026-09-21
 
 ## Accepted migration evidence
 
-- Full local verifier: `PASS=56 FAIL=0 SKIP=0`
+- Rust promotion verifier: `PASS=56 FAIL=0 SKIP=0`
 - Real-workstation shadow campaign: 13/13 equal, 0 mismatches, 0 errors, 7,552-second span
 - Guarded promotion bundle: `promotion-bundle-003`
 - Post-promotion observer: active/running
 - Post-promotion scheduled scans: successful
 - Stable deployed Rust binary matched the accepted shadow-tested SHA-256
+
+## Accepted AI OS integration evidence
+
+- PR #9 merged at `43883aa`: Rust accepts the current bounded BEAR `application.launch` / `game.launch` provenance contract.
+- PR #10 merged at `29cf2aa`: non-live unified `reconcile` path composes V1 compatibility + Core V2 + Developer V2 and publishes one final `current-v2.json`.
+- Current branch-wide verifier after the healthy-empty profile fix: `PASS=57 FAIL=0 SKIP=0`.
+- Verification artifact: `v2/verification/20260922T004355Z`.
+- Isolated real-workstation reconciliation: all four adapters healthy.
+- Real isolated result: V1 revision 129; V2 revision 60; profiles `[core, developer]`; Developer evidence 0 with healthy authoritative-empty coverage.
+- Live systemd scan unit remains on `statememoryd scan`; promotion of `reconcile` to the timer is a separate future rollout gate.
 
 See `docs/v2/SHADOW_PROMOTION_RUNBOOK.md` for the detailed evidence trail.
 
@@ -56,14 +66,19 @@ New work should branch from the merged `development` line. Do not branch new fea
 
 The cross-repository AI OS integration direction is now defined in `docs/v2/AI_OS_INTEGRATION_ARCHITECTURE.md`.
 
+Completed AI OS integration slices:
+
+1. Issue #5 / PR #9 — BEAR `application.launch` / `game.launch` provenance repair: complete.
+2. Issue #6 / PR #10 — unified non-live V1/Core V2/Developer V2 reconciliation: complete.
+
 Near-term implementation order:
 
-1. Issue #5 — accept current BEAR `application.launch` / `game.launch` provenance in Rust;
-2. Issue #6 — compose the already-implemented V1/Core V2/Developer V2 scans behind one bounded reconciliation path;
-3. Issue #4 — add manager-native session/toolchain observation beginning with mise;
-4. Issue #7 — add the read-only BJARKI Context history adapter;
-5. Issue #8 — port semantic Obsidian/Base presentation and extend derived AI OS projections;
-6. only then expand additional upstream-first Development, AI, Gaming, Desktop, Artifact, Security, and remote-device adapters.
+1. Issue #4 — add manager-native session/toolchain observation beginning with mise;
+2. Issue #7 — add the read-only BJARKI Context history adapter;
+3. Issue #8 — port semantic Obsidian/Base presentation and extend derived AI OS projections;
+4. only then expand additional upstream-first Development, AI, Gaming, Desktop, Artifact, Security, and remote-device adapters.
+
+The installed timer remains on `scan`. Do not promote `reconcile` into the live systemd path as part of Issue #4; that requires its own later evidence/rollback gate.
 
 Work/Development/Personal/Gaming/Education remain useful profile/view concepts, but they must not become duplicate authorities or storage silos.
 
