@@ -1,6 +1,6 @@
 # StateMemory repository status
 
-Status date: 2026-09-21
+Status date: 2026-09-22
 
 ## Primary line
 
@@ -23,10 +23,12 @@ Status date: 2026-09-21
 
 - PR #9 merged at `43883aa`: Rust accepts the current bounded BEAR `application.launch` / `game.launch` provenance contract.
 - PR #10 merged at `29cf2aa`: non-live unified `reconcile` path composes V1 compatibility + Core V2 + Developer V2 and publishes one final `current-v2.json`.
-- Current branch-wide verifier after the healthy-empty profile fix: `PASS=57 FAIL=0 SKIP=0`.
-- Verification artifact: `v2/verification/20260922T004355Z`.
-- Isolated real-workstation reconciliation: all four adapters healthy.
-- Real isolated result: V1 revision 129; V2 revision 60; profiles `[core, developer]`; Developer evidence 0 with healthy authoritative-empty coverage.
+- PR #11 merged at `78cf5f6`: manager-native session/toolchain observation v1 adds bounded mise/toolchain context and reuses existing V1 nvm/uv/rustup/project/PATH evidence with per-source removal authority.
+- Current branch-wide verifier for Issue #4: `PASS=57 FAIL=0 SKIP=0`.
+- Verification artifact: `v2/verification/20260922T042215Z`.
+- Final isolated real-workstation toolchain reconciliation: all five adapters healthy.
+- Real isolated result: V1 revision 121; V2 revision 92; profiles `[core, developer]`; Toolchain V2 evidence 33; mise manager rows 2; PATH-active rows 6; manager-installed rows 4; project environments 9; project requests 12.
+- The real-machine gate deliberately stripped the interactive PATH to system directories and still discovered the user's actual mise installation, proving the service-vs-shell discrepancy is represented without copying shell PATH into systemd.
 - Live systemd scan unit remains on `statememoryd scan`; promotion of `reconcile` to the timer is a separate future rollout gate.
 
 See `docs/v2/SHADOW_PROMOTION_RUNBOOK.md` for the detailed evidence trail.
@@ -70,15 +72,15 @@ Completed AI OS integration slices:
 
 1. Issue #5 / PR #9 — BEAR `application.launch` / `game.launch` provenance repair: complete.
 2. Issue #6 / PR #10 — unified non-live V1/Core V2/Developer V2 reconciliation: complete.
+3. Issue #4 / PR #11 — manager-native session/toolchain observation v1: complete.
 
 Near-term implementation order:
 
-1. Issue #4 — add manager-native session/toolchain observation beginning with mise;
-2. Issue #7 — add the read-only BJARKI Context history adapter;
-3. Issue #8 — port semantic Obsidian/Base presentation and extend derived AI OS projections;
-4. only then expand additional upstream-first Development, AI, Gaming, Desktop, Artifact, Security, and remote-device adapters.
+1. Issue #7 — add the read-only BJARKI Context history adapter;
+2. Issue #8 — port semantic Obsidian/Base presentation and extend derived AI OS projections;
+3. only then expand additional upstream-first Development, AI, Gaming, Desktop, Artifact, Security, and remote-device adapters.
 
-The installed timer remains on `scan`. Do not promote `reconcile` into the live systemd path as part of Issue #4; that requires its own later evidence/rollback gate.
+The installed timer remains on `scan`. Do not promote `reconcile` into the live systemd path as part of Issue #7; that still requires its own later evidence/rollback gate.
 
 Work/Development/Personal/Gaming/Education remain useful profile/view concepts, but they must not become duplicate authorities or storage silos.
 
