@@ -198,6 +198,7 @@ database = root / "state" / "statememory.db"
 config = root / "config.json"
 unit_dir = root / "systemd" / "user"
 mise = root / "fake-mise"
+context = root / "context-current-v1.json"
 
 project.mkdir(parents=True)
 (project / "Cargo.toml").write_text(
@@ -223,6 +224,69 @@ esac
     encoding="utf-8",
 )
 mise.chmod(0o700)
+context.write_text(
+    json.dumps(
+        {
+            "protocol": "bjarki-context",
+            "schema_version": 1,
+            "context_id": "ctx-verifier",
+            "generated_at": "2026-09-21T19:59:59Z",
+            "activity": {
+                "id": "activity-development",
+                "name": "Development",
+                "profile_id": "development",
+                "source": "kde",
+                "observed_at": "2026-09-21T19:59:59Z",
+            },
+            "machine": {
+                "id": "gaming-pc",
+                "display_name": "Gaming PC",
+                "recognition": "automatic",
+                "enrollment_status": "enrolled",
+                "hardware_profile": {"class": "desktop", "vendor_model": "private-ish"},
+            },
+            "project": {
+                "active": {
+                    "id": "demo",
+                    "name": "Demo Project",
+                    "root": "/sensitive/context/project",
+                    "source": "explicit",
+                    "confidence": "authoritative",
+                },
+                "detected": {
+                    "id": "demo",
+                    "name": "Demo Project",
+                    "confidence": "high",
+                    "score": 99,
+                    "signals": ["process_cwd", "git_repository"],
+                },
+                "mismatch": False,
+                "ambiguous": False,
+            },
+            "workspace": {
+                "profile_id": "development",
+                "mode": "development",
+                "preferred_tools": ["terminal"],
+                "restore_profile": "development-default",
+            },
+            "evidence": {
+                "project_detection": {
+                    "confidence": "high",
+                    "signals": ["process_cwd", "git_repository"],
+                    "last_updated": "2026-09-21T19:59:59Z",
+                }
+            },
+            "health": {
+                "status": "current",
+                "activity": "current",
+                "machine": "current",
+                "project": "current",
+                "detectors": "current",
+            },
+        }
+    ),
+    encoding="utf-8",
+)
 config.write_text(
     json.dumps(
         {
@@ -253,6 +317,8 @@ base = [
     str(generated),
     "--mise-executable",
     str(mise),
+    "--context-snapshot",
+    str(context),
     "--observed-at",
     "2026-09-21T20:00:00Z",
 ]
@@ -263,6 +329,8 @@ assert preview["persisted"] is False, preview
 assert preview["overall_status"] == "preview", preview
 assert preview["adapters"]["compatibility-v1"]["status"] == "preview", preview
 assert preview["adapters"]["core-v2"]["status"] == "preview", preview
+assert preview["adapters"]["context-v2"]["status"] == "preview", preview
+assert preview["adapters"]["context-v2"]["metrics"]["coverage_status"] == "healthy", preview
 assert preview["adapters"]["snapshot-v2"]["reason_code"] == "dry_run", preview
 assert not database.exists(), database
 assert not generated.exists(), generated
@@ -271,7 +339,7 @@ result = json.loads(subprocess.check_output(base, text=True))
 assert result["authority"] == "observation-only", result
 assert result["persisted"] is True, result
 assert result["overall_status"] == "healthy", result
-for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "snapshot-v2"):
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "context-v2", "snapshot-v2"):
     assert result["adapters"][adapter]["status"] == "healthy", (adapter, result)
 
 v1 = database.parent / "export" / "current-v1.json"
@@ -285,12 +353,25 @@ assert "developer-descriptors" in v2_payload["states"], v2_payload["states"].key
 assert "developer-toolchain-mise" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer-toolchain-mise-project" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer-toolchain-path-active" in v2_payload["states"], v2_payload["states"].keys()
+assert "context-bjarki" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer" in v2_payload["profiles"], v2_payload["profiles"]
 assert v2_payload["coverage"]["developer-toolchains"]["coverage_status"] == "healthy"
+assert v2_payload["coverage"]["context-bjarki"]["coverage_status"] == "healthy"
+assert result["adapters"]["context-v2"]["metrics"]["baselines"] == 1, result
+assert result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, result
 serialized_v2 = json.dumps(v2_payload, sort_keys=True)
 assert "/private/" not in serialized_v2, serialized_v2
 assert "install_path" not in serialized_v2, serialized_v2
 assert "executable_path" not in serialized_v2, serialized_v2
+assert "/sensitive/context/project" not in serialized_v2, serialized_v2
+assert "Gaming PC" not in serialized_v2, serialized_v2
+assert "process_cwd" not in serialized_v2, serialized_v2
+assert "vendor_model" not in serialized_v2, serialized_v2
+context_state = v2_payload["states"]["context-bjarki"][0]["state"]
+assert context_state["machine"]["id"] == "gaming-pc", context_state
+assert context_state["profile"]["profile_id"] == "development", context_state
+assert context_state["active_project"]["project_id"] == "demo", context_state
+assert context_state["detected_project"]["confidence"] == "high", context_state
 assert (generated / "Systems" / "BEAR Runtime.md").exists()
 
 (project / "Dockerfile").unlink()
@@ -302,11 +383,37 @@ assert empty_result["adapters"]["developer-v2"]["metrics"]["evidence"] == 0, emp
 assert empty_result["adapters"]["developer-v2"]["metrics"]["removals"] == 1, empty_result
 assert empty_result["adapters"]["toolchain-v2"]["status"] == "healthy", empty_result
 assert empty_result["adapters"]["toolchain-v2"]["metrics"]["evidence"] > 0, empty_result
+assert empty_result["adapters"]["context-v2"]["status"] == "healthy", empty_result
+assert empty_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, empty_result
+assert empty_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, empty_result
 
 empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
 assert empty_v2["profiles"] == ["core", "developer"], empty_v2["profiles"]
 assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
 assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
+
+context_payload = json.loads(context.read_text(encoding="utf-8"))
+context_payload["context_id"] = "ctx-verifier-next"
+context_payload["generated_at"] = "2026-09-21T20:02:00Z"
+context_payload["activity"]["name"] = "Renamed Development"
+context_payload["activity"]["profile_id"] = "personal"
+context_payload["workspace"]["profile_id"] = "personal"
+context_payload["evidence"]["project_detection"]["last_updated"] = "2026-09-21T20:02:00Z"
+context.write_text(json.dumps(context_payload), encoding="utf-8")
+
+changed_base = [*base[:-1], "2026-09-21T20:02:00Z"]
+changed_result = json.loads(subprocess.check_output(changed_base, text=True))
+assert changed_result["overall_status"] == "healthy", changed_result
+assert changed_result["adapters"]["context-v2"]["status"] == "healthy", changed_result
+assert changed_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, changed_result
+assert changed_result["adapters"]["context-v2"]["metrics"]["transitions"] == 1, changed_result
+
+changed_v2 = json.loads(v2.read_text(encoding="utf-8"))
+changed_context = changed_v2["states"]["context-bjarki"][0]["state"]
+assert changed_context["profile"]["profile_id"] == "personal", changed_context
+changed_serialized = json.dumps(changed_context, sort_keys=True)
+assert "Renamed Development" not in changed_serialized, changed_serialized
+assert "/sensitive/context/project" not in changed_serialized, changed_serialized
 
 subprocess.check_call(
     [
