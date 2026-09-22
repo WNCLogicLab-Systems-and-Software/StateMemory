@@ -447,7 +447,7 @@ mod tests {
             "score": 72,
             "signals": ["process_cwd", "git_repository"]
         });
-        snapshot["project"]["ambiguous"] = true;
+        snapshot["project"]["ambiguous"] = json!(true);
         snapshot["machine"]["hardware_profile"] = json!({
             "class": "desktop",
             "vendor_model": "producer-defined"
