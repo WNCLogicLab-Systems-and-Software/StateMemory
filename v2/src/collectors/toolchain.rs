@@ -13,6 +13,9 @@ pub const TOOLCHAIN_COLLECTOR_ID: &str = "developer-toolchains";
 pub const TOOLCHAIN_STATE_TYPES: &[&str] = &[
     "developer-toolchain-mise",
     "developer-toolchain-mise-project",
+    "developer-toolchain-manager-installed",
+    "developer-toolchain-project-environment",
+    "developer-toolchain-project-request",
     "developer-toolchain-path-active",
 ];
 
@@ -43,6 +46,13 @@ pub fn collect_toolchain_context(
         .iter()
         .find(|record| record.collector_id == "projects");
     let path_coverage = coverage.iter().find(|record| record.collector_id == "path");
+    let dependent_collectors = [
+        "nvm",
+        "uv",
+        "rustup",
+        "project-python-environments",
+        "project-descriptors",
+    ];
 
     let mut complete = true;
     let mut status = None;
@@ -67,9 +77,26 @@ pub fn collect_toolchain_context(
         );
     }
 
+    for collector_id in dependent_collectors {
+        let record = coverage
+            .iter()
+            .find(|record| record.collector_id == collector_id);
+        if !record.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
+            complete = false;
+            set_status(
+                &mut status,
+                coverage_reason(record, &format!("{collector_id}-coverage-missing")),
+            );
+        }
+    }
+
     let projects = list_observed_states(database_path, "project")?;
     let runtimes = list_observed_states(database_path, "runtime")?;
-    let mut evidence = path_active_evidence(runtimes);
+    let project_environments = list_observed_states(database_path, "project_environment")?;
+    let mut evidence = path_active_evidence(&runtimes);
+    evidence.extend(manager_installed_evidence(&runtimes));
+    evidence.extend(project_environment_evidence(&runtimes));
+    evidence.extend(project_requirement_evidence(project_environments));
 
     let mise = match resolve_mise_executable(mise_override) {
         Ok(value) => value,
@@ -378,7 +405,7 @@ fn source_kind(value: &Value) -> Option<String> {
     (!normalized.is_empty()).then_some(normalized)
 }
 
-fn path_active_evidence(runtimes: Vec<(String, Value)>) -> Vec<ToolchainEvidence> {
+fn path_active_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
     let mut evidence = Vec::new();
     for (_subject, runtime) in runtimes {
         if runtime.get("active_on_path").and_then(Value::as_bool) != Some(true) {
@@ -423,8 +450,152 @@ fn path_active_evidence(runtimes: Vec<(String, Value)>) -> Vec<ToolchainEvidence
     evidence
 }
 
+fn manager_installed_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
+    let mut evidence = Vec::new();
+
+    for (_subject, runtime) in runtimes {
+        let source = runtime.get("source").and_then(Value::as_str);
+        if !matches!(source, Some("nvm" | "uv" | "rustup")) {
+            continue;
+        }
+
+        let Some(name) = runtime.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let version = runtime.get("version").and_then(Value::as_str);
+        let manager = runtime
+            .get("manager")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| source.unwrap_or("unknown"));
+
+        let mut state = json!({
+            "installed": true,
+            "scope": "user",
+            "source": "v1-runtime-manager",
+        });
+        add_safe_text(&mut state, "name", name);
+        add_safe_optional_text(&mut state, "version", version);
+        add_safe_text(&mut state, "manager", manager);
+
+        evidence.push(ToolchainEvidence {
+            state_type: "developer-toolchain-manager-installed".to_owned(),
+            subject: hashed_subject(
+                "manager-installed",
+                &[manager, name, version.unwrap_or_default()],
+            ),
+            state,
+        });
+    }
+
+    evidence
+}
+
+fn project_environment_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
+    let mut evidence = Vec::new();
+
+    for (_subject, runtime) in runtimes {
+        if runtime.get("source").and_then(Value::as_str) != Some("project-venv") {
+            continue;
+        }
+
+        let Some(project_id) = runtime.get("project").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = runtime
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("python3");
+        let version = runtime.get("version").and_then(Value::as_str);
+
+        let mut state = json!({
+            "installed": true,
+            "scope": "project",
+            "manager": "venv",
+            "project_id": project_id,
+            "project_scoped": true,
+            "source": "v1-project-environment",
+        });
+        add_safe_text(&mut state, "name", name);
+        add_safe_optional_text(&mut state, "version", version);
+
+        evidence.push(ToolchainEvidence {
+            state_type: "developer-toolchain-project-environment".to_owned(),
+            subject: hashed_subject(
+                "project-environment",
+                &[project_id, name, version.unwrap_or_default()],
+            ),
+            state,
+        });
+    }
+
+    evidence
+}
+
+fn project_requirement_evidence(
+    project_environments: Vec<(String, Value)>,
+) -> Vec<ToolchainEvidence> {
+    let mut evidence = Vec::new();
+
+    for (project_id, project_environment) in project_environments {
+        let Some(descriptors) = project_environment
+            .get("descriptors")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+
+        for descriptor in descriptors {
+            let Some(requirements) = descriptor.get("requirements").and_then(Value::as_object)
+            else {
+                continue;
+            };
+
+            for (tool, requested) in requirements {
+                let Some(requested) = requested.as_str() else {
+                    continue;
+                };
+
+                let mut state = json!({
+                    "configured": true,
+                    "project_selected": true,
+                    "scope": "project",
+                    "project_id": project_id,
+                    "source": "v1-project-descriptor",
+                });
+                add_safe_text(&mut state, "tool", tool);
+                add_safe_text(&mut state, "requested_version", requested);
+
+                evidence.push(ToolchainEvidence {
+                    state_type: "developer-toolchain-project-request".to_owned(),
+                    subject: hashed_subject(
+                        "project-request",
+                        &[&project_id, tool, requested],
+                    ),
+                    state,
+                });
+            }
+        }
+    }
+
+    evidence
+}
+
+fn add_safe_text(state: &mut Value, key: &str, value: &str) {
+    if let Some(value) = safe_mise_text(value) {
+        state[key] = Value::String(value);
+    } else {
+        state[format!("{key}_opaque")] = Value::Bool(true);
+    }
+}
+
+fn add_safe_optional_text(state: &mut Value, key: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        add_safe_text(state, key, value);
+    }
+}
+
 fn has_mise_project_marker(project: &Path) -> bool {
-    [
+    let direct = [
         project.join("mise.toml"),
         project.join(".mise.toml"),
         project.join("mise.local.toml"),
@@ -432,9 +603,26 @@ fn has_mise_project_marker(project: &Path) -> bool {
         project.join(".tool-versions"),
         project.join("mise/config.toml"),
         project.join(".mise/config.toml"),
-    ]
-    .iter()
-    .any(|path| path.is_file())
+    ];
+    direct.iter().any(|path| path.is_file())
+        || has_toml_child(&project.join("mise/conf.d"))
+        || has_toml_child(&project.join(".mise/conf.d"))
+}
+
+fn has_toml_child(directory: &Path) -> bool {
+    fs::read_dir(directory)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry.path().is_file()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    == Some("toml")
+        })
 }
 
 fn hashed_subject(prefix: &str, parts: &[&str]) -> String {
