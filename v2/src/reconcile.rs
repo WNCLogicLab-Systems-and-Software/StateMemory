@@ -7,6 +7,7 @@ use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::scan::{run_scan, ScanResult};
+use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_snapshot::publish_v2_snapshot;
 use crate::v2_storage::v2_current_revision;
@@ -56,6 +57,7 @@ pub struct ReconciliationResult {
     pub compatibility: AdapterOutcome,
     pub core: AdapterOutcome,
     pub developer: AdapterOutcome,
+    pub toolchain: AdapterOutcome,
     pub v2_snapshot: AdapterOutcome,
     pub snapshot_path: PathBuf,
 }
@@ -70,6 +72,7 @@ impl ReconciliationResult {
                 "compatibility-v1": self.compatibility.to_json(),
                 "core-v2": self.core.to_json(),
                 "developer-v2": self.developer.to_json(),
+                "toolchain-v2": self.toolchain.to_json(),
                 "snapshot-v2": self.v2_snapshot.to_json(),
             },
             "snapshot_path": self.snapshot_path.to_string_lossy(),
@@ -96,11 +99,28 @@ pub fn run_reconciliation(
     observed_at: &str,
     runtime_search_path: Option<&str>,
 ) -> Result<ReconciliationResult, ReconcileError> {
+    run_reconciliation_with_mise(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        None,
+    )
+}
+
+pub fn run_reconciliation_with_mise(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    mise_executable: Option<&Path>,
+) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
         config,
         observed_at,
         runtime_search_path,
+        mise_executable,
         run_core_scan_deferred_snapshot,
     )
 }
@@ -110,6 +130,7 @@ fn run_reconciliation_with_core<F>(
     config: &ObserverConfig,
     observed_at: &str,
     runtime_search_path: Option<&str>,
+    mise_executable: Option<&Path>,
     core_runner: F,
 ) -> Result<ReconciliationResult, ReconcileError>
 where
@@ -138,12 +159,18 @@ where
         Err(_) => AdapterOutcome::failed("developer_v2_scan_failed"),
     };
 
+    let toolchain =
+        match run_toolchain_scan_deferred_snapshot(database_path, observed_at, mise_executable) {
+            Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
+        };
+
     let snapshot_path = database_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
 
-    let v2_snapshot = if core.is_healthy() || developer.is_healthy() {
+    let v2_snapshot = if core.is_healthy() || developer.is_healthy() || toolchain.is_healthy() {
         match publish_v2_snapshot(database_path, &snapshot_path, observed_at) {
             Ok(path) => AdapterOutcome::healthy(json!({
                 "path": path.to_string_lossy(),
@@ -159,6 +186,7 @@ where
         compatibility.is_healthy(),
         core.is_healthy(),
         developer.is_healthy(),
+        toolchain.is_healthy(),
         v2_snapshot.is_healthy(),
     ];
     let healthy_count = adapter_health.iter().filter(|healthy| **healthy).count();
@@ -175,6 +203,7 @@ where
         compatibility,
         core,
         developer,
+        toolchain,
         v2_snapshot,
         snapshot_path,
     })
@@ -187,12 +216,14 @@ fn run_reconciliation_with_core_paths(
     observed_at: &str,
     runtime_search_path: Option<&str>,
     core_paths: &CorePaths,
+    mise_executable: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
         config,
         observed_at,
         runtime_search_path,
+        mise_executable,
         |database_path, observed_at| {
             run_core_scan_with_paths_deferred_snapshot(database_path, observed_at, core_paths)
         },
@@ -238,6 +269,17 @@ fn core_metrics(result: &CoreScanResult) -> Value {
 }
 
 fn developer_metrics(result: &DeveloperScanResult) -> Value {
+    json!({
+        "evidence": result.evidence,
+        "changes": result.changes,
+        "removals": result.removals,
+        "v1_revision_before": result.v1_revision_before,
+        "v1_revision_after": result.v1_revision_after,
+        "v2_revision": result.v2_revision,
+    })
+}
+
+fn toolchain_metrics(result: &ToolchainScanResult) -> Value {
     json!({
         "evidence": result.evidence,
         "changes": result.changes,
@@ -312,6 +354,14 @@ mod tests {
         }
     }
 
+    fn fake_mise(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "#!/bin/sh\nprintf '{}\\n'\n").unwrap();
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
     fn seed_minimal_core(paths: &CorePaths) {
         write(&paths.os_release, "ID=kubuntu\nVERSION_ID=26.04\n");
         write(&paths.kernel_release, "7.0.0-31-generic\n");
@@ -361,12 +411,16 @@ mod tests {
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);
 
+        let mise = root.path().join("mise");
+        fake_mise(&mise);
+
         let result = run_reconciliation_with_core_paths(
             &database,
             &config,
             "2026-09-21T20:00:00Z",
             Some(""),
             &paths,
+            Some(&mise),
         )
         .unwrap();
 
@@ -374,6 +428,7 @@ mod tests {
         assert!(result.compatibility.is_healthy());
         assert!(result.core.is_healthy());
         assert!(result.developer.is_healthy());
+        assert!(result.toolchain.is_healthy());
         assert!(result.v2_snapshot.is_healthy());
 
         let v1_path = database.parent().unwrap().join("export/current-v1.json");
@@ -395,6 +450,7 @@ mod tests {
             compatibility: AdapterOutcome::healthy(json!({"projects": 1})),
             core: AdapterOutcome::failed("core_v2_scan_failed"),
             developer: AdapterOutcome::healthy(json!({"evidence": 1})),
+            toolchain: AdapterOutcome::healthy(json!({"evidence": 2})),
             v2_snapshot: AdapterOutcome::healthy(json!({"v2_revision": 4})),
             snapshot_path: PathBuf::from("/tmp/current-v2.json"),
         };
@@ -404,6 +460,7 @@ mod tests {
         assert_eq!(value["adapters"]["compatibility-v1"]["status"], "healthy");
         assert_eq!(value["adapters"]["core-v2"]["status"], "failed");
         assert_eq!(value["adapters"]["developer-v2"]["status"], "healthy");
+        assert_eq!(value["adapters"]["toolchain-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["snapshot-v2"]["status"], "healthy");
         assert_eq!(value["authority"], "observation-only");
     }
