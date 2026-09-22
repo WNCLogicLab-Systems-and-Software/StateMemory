@@ -65,9 +65,7 @@ pub fn run_toolchain_scan(
     mise_executable: Option<&Path>,
 ) -> Result<ToolchainScanResult, ToolchainScanError> {
     validate_v2_timestamp_text(observed_at).map_err(|_| {
-        ToolchainScanError::Storage(StorageError::Invalid(
-            "invalid toolchain scan observed_at",
-        ))
+        ToolchainScanError::Storage(StorageError::Invalid("invalid toolchain scan observed_at"))
     })?;
 
     let result = collect_toolchain_context(database_path, mise_executable)?;
