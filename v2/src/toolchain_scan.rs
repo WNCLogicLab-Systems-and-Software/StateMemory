@@ -190,9 +190,7 @@ fn persist_evidence(
 mod tests {
     use super::*;
     use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
-    use crate::storage::{
-        initialize_database, put_collector_coverage, put_observed_state,
-    };
+    use crate::storage::{initialize_database, put_collector_coverage, put_observed_state};
     use crate::v2_storage::{get_v2_state, list_v2_coverage};
     use serde_json::json;
     use std::fs;
@@ -285,8 +283,7 @@ esac
         let mise = root.path().join("mise");
         fake_mise(&mise);
 
-        let result =
-            run_toolchain_scan(&database, "2026-09-22T00:10:00Z", Some(&mise)).unwrap();
+        let result = run_toolchain_scan(&database, "2026-09-22T00:10:00Z", Some(&mise)).unwrap();
 
         assert_eq!(result.v1_revision_before, v1_before);
         assert_eq!(result.v1_revision_after, v1_before);
@@ -295,14 +292,12 @@ esac
 
         let coverage = list_v2_coverage(&database).unwrap();
         assert!(coverage.iter().any(|record| {
-            record.collector_id == "developer-toolchains"
-                && record.coverage_status == "healthy"
+            record.collector_id == "developer-toolchains" && record.coverage_status == "healthy"
         }));
 
-        let snapshot = serde_json::from_slice::<serde_json::Value>(
-            &fs::read(&result.snapshot_path).unwrap(),
-        )
-        .unwrap();
+        let snapshot =
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&result.snapshot_path).unwrap())
+                .unwrap();
         assert_eq!(snapshot["profiles"], json!(["core", "developer"]));
         assert!(snapshot["states"]["developer-toolchain-mise"].is_array());
         assert!(snapshot["states"]["developer-toolchain-mise-project"].is_array());
@@ -345,8 +340,7 @@ esac
         .unwrap();
         fs::remove_file(&mise).unwrap();
 
-        let result =
-            run_toolchain_scan(&database, "2026-09-22T00:12:00Z", Some(&mise)).unwrap();
+        let result = run_toolchain_scan(&database, "2026-09-22T00:12:00Z", Some(&mise)).unwrap();
 
         assert_eq!(result.removals, 0);
         assert!(
