@@ -373,12 +373,9 @@ mod tests {
         let paths = paths(root.path());
         seed_minimal_core(&paths);
 
-        let result = run_core_scan_with_paths_deferred_snapshot(
-            &database,
-            "2026-09-20T20:00:00Z",
-            &paths,
-        )
-        .unwrap();
+        let result =
+            run_core_scan_with_paths_deferred_snapshot(&database, "2026-09-20T20:00:00Z", &paths)
+                .unwrap();
 
         assert!(result.v2_revision > 0);
         assert!(get_v2_state(&database, "core-os", "system:os")
