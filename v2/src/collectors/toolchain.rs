@@ -199,10 +199,7 @@ pub fn toolchain_preview_to_json(result: &ToolchainCollectorResult) -> Value {
     })
 }
 
-fn coverage_reason(
-    record: Option<&crate::coverage::CoverageRecord>,
-    missing: &str,
-) -> String {
+fn coverage_reason(record: Option<&crate::coverage::CoverageRecord>, missing: &str) -> String {
     let Some(record) = record else {
         return missing.to_owned();
     };
@@ -288,7 +285,10 @@ fn run_mise_ls(mise: &Path, cwd: &Path, local: bool) -> Result<Value, String> {
     serde_json::from_slice(&output.stdout).map_err(|_| "mise-json-invalid".to_owned())
 }
 
-fn mise_evidence(value: &Value, project_id: Option<&str>) -> Result<Vec<ToolchainEvidence>, &'static str> {
+fn mise_evidence(
+    value: &Value,
+    project_id: Option<&str>,
+) -> Result<Vec<ToolchainEvidence>, &'static str> {
     let tools = value.as_object().ok_or("mise-json-invalid")?;
     let mut evidence = Vec::new();
 
@@ -466,7 +466,7 @@ fn manager_installed_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvid
         let manager = runtime
             .get("manager")
             .and_then(Value::as_str)
-            .unwrap_or_else(|| source.unwrap_or("unknown"));
+            .unwrap_or(source.unwrap_or("unknown"));
 
         let mut state = json!({
             "installed": true,
@@ -567,10 +567,7 @@ fn project_requirement_evidence(
 
                 evidence.push(ToolchainEvidence {
                     state_type: "developer-toolchain-project-request".to_owned(),
-                    subject: hashed_subject(
-                        "project-request",
-                        &[&project_id, tool, requested],
-                    ),
+                    subject: hashed_subject("project-request", &[&project_id, tool, requested]),
                     state,
                 });
             }
@@ -611,19 +608,17 @@ fn has_mise_project_marker(project: &Path) -> bool {
 }
 
 fn has_toml_child(directory: &Path) -> bool {
-    fs::read_dir(directory)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .any(|entry| {
-            entry.path().is_file()
-                && entry
-                    .path()
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    == Some("toml")
-        })
+    let Ok(entries) = fs::read_dir(directory) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.path().is_file()
+            && entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                == Some("toml")
+    })
 }
 
 fn hashed_subject(prefix: &str, parts: &[&str]) -> String {
@@ -849,7 +844,14 @@ esac
             1
         );
 
-        let serialized = serde_json::to_string(&result.evidence.iter().map(|item| &item.state).collect::<Vec<_>>()).unwrap();
+        let serialized = serde_json::to_string(
+            &result
+                .evidence
+                .iter()
+                .map(|item| &item.state)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         assert!(!serialized.contains("/private/"));
         assert!(!serialized.contains("install_path"));
         assert!(!serialized.contains("executable_path"));
@@ -879,8 +881,8 @@ esac
         initialize_database(&database).unwrap();
         healthy_toolchain_dependencies(&database);
 
-        let result =
-            collect_toolchain_context(&database, Some(&root.path().join("missing-mise"))).unwrap();
+        let missing_mise = root.path().join("missing-mise");
+        let result = collect_toolchain_context(&database, Some(&missing_mise)).unwrap();
 
         assert!(!result.complete);
         assert_eq!(
