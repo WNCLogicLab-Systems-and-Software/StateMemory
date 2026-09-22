@@ -834,3 +834,44 @@ Accepted verification:
 
 The live systemd timer remains on `statememoryd scan`; Issue #4 does not promote `reconcile` into the live timer.
 
+## BJARKI Context history adapter v1
+
+Issue #7 adds a read-only Context adapter to the non-live `reconcile` path.
+
+Authority stays split:
+
+```text
+BJARKI Context   -> current Activity/machine/project/workspace truth
+StateMemory      -> durable bounded historical observation
+BEAR             -> operational/action authority
+```
+
+StateMemory reads BJARKI's public `current-v1.json` snapshot from the standard Context state directory. It validates the frozen v1 top-level contract and privacy boundary, then reduces producer-owned nested data to one small semantic projection:
+
+- recognized machine ID / recognition / enrollment status;
+- Activity ID;
+- portable profile ID;
+- active project ID / source / confidence;
+- detected project ID / confidence / ambiguity;
+- Context health.
+
+It deliberately does **not** persist Context IDs/timestamps, display names, project roots, selected-at timestamps, detector scores/signals, process CWD evidence, hardware-profile metadata, workspace tool lists, or arbitrary producer metadata.
+
+The first valid snapshot establishes a durable baseline without inventing a historical transition. Re-reading the same semantic projection—including after a Context restart with a new producer `context_id`—creates no fake history. A real semantic projection change creates one bounded V2 `context_projection_changed` transition.
+
+Missing Context produces `unavailable` coverage; malformed/private/oversized/semantically invalid Context produces `degraded` coverage. In either case prior Context state is retained and absence is not treated as proof that the previous context disappeared.
+
+Current BJARKI main's `live.sock` publishes subsequent events but does not provide an authoritative baseline on connection. Therefore this adapter does **not** port the donor Python stream daemon. Durable correctness always comes from re-reading `current-v1.json`. A future live-socket integration may use socket activity only as a wake-up signal to reconcile the snapshot sooner.
+
+Debug/verification commands:
+
+```bash
+cargo run --manifest-path v2/Cargo.toml -- context-preview
+cargo run --manifest-path v2/Cargo.toml -- context-scan --dry-run
+cargo run --manifest-path v2/Cargo.toml -- reconcile
+```
+
+For deterministic tests, `context-*` and `reconcile` accept `--context-snapshot PATH`. Normal operation resolves BJARKI's standard `$XDG_STATE_HOME/bjarki/context/current-v1.json` or `~/.local/state/bjarki/context/current-v1.json`.
+
+Issue #7 does not connect to `control.sock`, does not make project selections, does not mutate BJARKI Context, and does not change the live StateMemory systemd timer.
+

@@ -12,6 +12,7 @@ pub mod cli;
 pub mod collectors;
 pub mod computer_map;
 pub mod config;
+pub mod context_scan;
 pub mod core_scan;
 pub mod correlation;
 pub mod coverage;

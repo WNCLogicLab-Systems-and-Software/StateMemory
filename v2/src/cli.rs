@@ -6,12 +6,14 @@ use crate::checkpoints::{
     CheckpointError, CheckpointSuccessSource, ProjectCheckpoint, ProjectCheckpointDiff,
     ProjectCheckpointRequest,
 };
+use crate::collectors::context::default_context_snapshot_path;
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
 use crate::computer_map::build_computer_map;
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
 };
+use crate::context_scan::{preview_context_scan, run_context_scan, ContextScanError};
 use crate::core_scan::{run_core_scan, CoreScanError};
 use crate::correlation::{
     diagnose_project_since_checkpoint_with_window, diagnose_project_since_known_good_with_window,
@@ -29,7 +31,7 @@ use crate::project_outcome::{
     record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
     ProjectOutcomeStatus,
 };
-use crate::reconcile::{run_reconciliation, run_reconciliation_with_mise};
+use crate::reconcile::run_reconciliation_with_overrides;
 use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
@@ -55,6 +57,7 @@ pub enum CliError {
     CoreScan(CoreScanError),
     DeveloperScan(DeveloperScanError),
     ToolchainScan(ToolchainScanError),
+    ContextScan(ContextScanError),
     Checkpoint(CheckpointError),
     Correlation(CorrelationError),
     ProjectOutcome(ProjectOutcomeError),
@@ -75,6 +78,7 @@ impl fmt::Display for CliError {
             Self::CoreScan(error) => write!(formatter, "{error}"),
             Self::DeveloperScan(error) => write!(formatter, "{error}"),
             Self::ToolchainScan(error) => write!(formatter, "{error}"),
+            Self::ContextScan(error) => write!(formatter, "{error}"),
             Self::Checkpoint(error) => write!(formatter, "{error}"),
             Self::Correlation(error) => write!(formatter, "{error}"),
             Self::ProjectOutcome(error) => write!(formatter, "{error}"),
@@ -122,6 +126,12 @@ impl From<DeveloperScanError> for CliError {
 impl From<ToolchainScanError> for CliError {
     fn from(value: ToolchainScanError) -> Self {
         Self::ToolchainScan(value)
+    }
+}
+
+impl From<ContextScanError> for CliError {
+    fn from(value: ContextScanError) -> Self {
+        Self::ContextScan(value)
     }
 }
 
@@ -197,6 +207,8 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "developer-scan" => execute_developer_scan(&args[1..]),
         "toolchain-preview" => execute_toolchain_preview(&args[1..]),
         "toolchain-scan" => execute_toolchain_scan(&args[1..]),
+        "context-preview" => execute_context_preview(&args[1..]),
+        "context-scan" => execute_context_scan(&args[1..]),
         "project-checkpoint" => execute_project_checkpoint(&args[1..]),
         "project-outcome" => execute_project_outcome(&args[1..]),
         "project-incidents" => execute_project_incidents(&args[1..]),
@@ -334,6 +346,70 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "evidence": result.evidence,
             "changes": result.changes,
             "removals": result.removals,
+            "v1_revision_before": result.v1_revision_before,
+            "v1_revision_after": result.v1_revision_after,
+            "v2_revision": result.v2_revision,
+            "snapshot_path": result.snapshot_path.to_string_lossy(),
+        }),
+    })
+}
+
+fn execute_context_preview(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--context-snapshot"], &[], &[])?;
+    let context_snapshot = options
+        .one_path("--context-snapshot")
+        .unwrap_or_else(default_context_snapshot_path);
+    let result = preview_context_scan(&context_snapshot);
+
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": false,
+            "collector": crate::collectors::context::context_preview_to_json(&result),
+        }),
+    })
+}
+
+fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--database", "--context-snapshot", "--observed-at"],
+        &[],
+        &["--dry-run"],
+    )?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+    let context_snapshot = options
+        .one_path("--context-snapshot")
+        .unwrap_or_else(default_context_snapshot_path);
+
+    if options.flag("--dry-run") {
+        let result = preview_context_scan(&context_snapshot);
+        return Ok(CommandOutput {
+            value: json!({
+                "authority": "observation-only",
+                "persisted": false,
+                "collector": crate::collectors::context::context_preview_to_json(&result),
+            }),
+        });
+    }
+
+    let observed_at = options
+        .one("--observed-at")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_utc);
+    let result = run_context_scan(&database, &context_snapshot, &observed_at)?;
+
+    Ok(CommandOutput {
+        value: json!({
+            "authority": "observation-only",
+            "persisted": true,
+            "evidence": result.evidence,
+            "baselines": result.baselines,
+            "transitions": result.transitions,
+            "coverage_status": result.coverage_status,
+            "reason_code": result.reason_code,
             "v1_revision_before": result.v1_revision_before,
             "v1_revision_after": result.v1_revision_after,
             "v2_revision": result.v2_revision,
@@ -795,6 +871,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             "--project-metadata",
             "--observed-at",
             "--mise-executable",
+            "--context-snapshot",
         ],
         &[],
         &["--dry-run"],
@@ -806,6 +883,9 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
     let generated = options.one_path("--generated-root");
     let project_metadata = options.one_path("--project-metadata");
     let mise_executable = options.one_path("--mise-executable");
+    let context_snapshot = options
+        .one_path("--context-snapshot")
+        .unwrap_or_else(default_context_snapshot_path);
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
@@ -872,6 +952,13 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             })
         };
 
+        let context_result = preview_context_scan(&context_snapshot);
+        let context = json!({
+            "status": "preview",
+            "reason_code": null,
+            "metrics": crate::collectors::context::context_preview_to_json(&context_result),
+        });
+
         let coverage = compatibility
             .coverage
             .iter()
@@ -914,6 +1001,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
                     },
                     "developer-v2": developer,
                     "toolchain-v2": toolchain,
+                    "context-v2": context,
                     "snapshot-v2": {
                         "status": "skipped",
                         "reason_code": "dry_run",
@@ -924,17 +1012,14 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
-    let result = if mise_executable.is_some() {
-        run_reconciliation_with_mise(
-            &config.database_path,
-            &config,
-            &observed_at,
-            None,
-            mise_executable.as_deref(),
-        )
-    } else {
-        run_reconciliation(&config.database_path, &config, &observed_at, None)
-    }
+    let result = run_reconciliation_with_overrides(
+        &config.database_path,
+        &config,
+        &observed_at,
+        None,
+        mise_executable.as_deref(),
+        Some(&context_snapshot),
+    )
     .map_err(|error| CliError::Usage(error.to_string()))?;
     Ok(CommandOutput {
         value: result.to_json(),
@@ -1255,7 +1340,7 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 }
 
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd computer-map [--database PATH]\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd toolchain-preview [--database PATH] [--mise-executable PATH]\n  statememoryd toolchain-scan [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--context-snapshot PATH] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd computer-map [--database PATH]\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd toolchain-preview [--database PATH] [--mise-executable PATH]\n  statememoryd toolchain-scan [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--dry-run]\n  statememoryd context-preview [--context-snapshot PATH]\n  statememoryd context-scan [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -1812,6 +1897,7 @@ mod tests {
         let database = root.path().join("state/statememory.db");
         let generated = root.path().join("Generated");
 
+        let missing_context = root.path().join("missing-context.json");
         let output = execute(&[
             "reconcile".to_owned(),
             "--database".to_owned(),
@@ -1820,6 +1906,8 @@ mod tests {
             projects.to_string_lossy().into_owned(),
             "--generated-root".to_owned(),
             generated.to_string_lossy().into_owned(),
+            "--context-snapshot".to_owned(),
+            missing_context.to_string_lossy().into_owned(),
             "--observed-at".to_owned(),
             "2026-09-21T20:00:00Z".to_owned(),
             "--dry-run".to_owned(),
@@ -1840,6 +1928,11 @@ mod tests {
         assert_eq!(
             output.value["adapters"]["toolchain-v2"]["reason_code"],
             "database_absent"
+        );
+        assert_eq!(output.value["adapters"]["context-v2"]["status"], "preview");
+        assert_eq!(
+            output.value["adapters"]["context-v2"]["metrics"]["coverage_status"],
+            "unavailable"
         );
         assert_eq!(
             output.value["adapters"]["snapshot-v2"]["reason_code"],

@@ -267,6 +267,19 @@ Do not persist:
 
 StateMemory is a read-only consumer. It never connects to Context's control socket to select/clear projects.
 
+### Issue #7 implementation note
+
+The Rust adapter uses the public `current-v1.json` snapshot as the durable correctness source. This intentionally differs from the frozen donor Python stream consumer: current BJARKI main's `live.sock` broadcasts later events but does not send a baseline snapshot when a consumer connects.
+
+Therefore:
+
+- startup and reconnect correctness come from validating/reducing the current snapshot;
+- producer `context_id` and `generated_at` are validation metadata, not durable semantic state;
+- same semantic projection after a Context restart creates no fake history;
+- unavailable/invalid Context updates coverage but never removes the last known projection;
+- a future `live.sock` hook may only accelerate reconciliation by triggering a fresh snapshot read;
+- `control.sock` remains completely outside StateMemory.
+
 ## 6.3 TARS Desktop
 
 TARS remains a conversational/voice/session interface and is still completing its Rust cutover.
