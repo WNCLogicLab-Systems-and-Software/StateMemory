@@ -261,7 +261,21 @@ v2_payload = json.loads(v2.read_text(encoding="utf-8"))
 assert v2_payload["protocol"] == "logiclab-statememory-v2", v2_payload
 assert "core-os" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer-descriptors" in v2_payload["states"], v2_payload["states"].keys()
+assert "developer" in v2_payload["profiles"], v2_payload["profiles"]
 assert (generated / "Systems" / "BEAR Runtime.md").exists()
+
+(project / "Dockerfile").unlink()
+empty_base = [*base[:-1], "2026-09-21T20:01:00Z"]
+empty_result = json.loads(subprocess.check_output(empty_base, text=True))
+assert empty_result["overall_status"] == "healthy", empty_result
+assert empty_result["adapters"]["developer-v2"]["status"] == "healthy", empty_result
+assert empty_result["adapters"]["developer-v2"]["metrics"]["evidence"] == 0, empty_result
+assert empty_result["adapters"]["developer-v2"]["metrics"]["removals"] == 1, empty_result
+
+empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
+assert empty_v2["profiles"] == ["core", "developer"], empty_v2["profiles"]
+assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
+assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
 
 subprocess.check_call(
     [
