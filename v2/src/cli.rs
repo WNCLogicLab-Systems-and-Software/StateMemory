@@ -34,9 +34,7 @@ use crate::resident_service::{run_resident_service, ResidentServiceError};
 use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
-use crate::toolchain_scan::{
-    preview_toolchain_scan, run_toolchain_scan, ToolchainScanError,
-};
+use crate::toolchain_scan::{preview_toolchain_scan, run_toolchain_scan, ToolchainScanError};
 use crate::v2_history::{summarize_v2_history, v2_history_summary_to_json};
 use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -281,12 +279,7 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_toolchain_preview(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(
-        args,
-        &["--database", "--mise-executable"],
-        &[],
-        &[],
-    )?;
+    let options = parse_options(args, &["--database", "--mise-executable"], &[], &[])?;
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
@@ -331,11 +324,7 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_toolchain_scan(
-        &database,
-        &observed_at,
-        mise_executable.as_deref(),
-    )?;
+    let result = run_toolchain_scan(&database, &observed_at, mise_executable.as_deref())?;
 
     Ok(CommandOutput {
         value: json!({
