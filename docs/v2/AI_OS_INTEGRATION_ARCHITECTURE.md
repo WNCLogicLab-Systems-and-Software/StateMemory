@@ -189,14 +189,16 @@ StateMemory should normally retain references, hashes, versions, health/freshnes
 
 ## 6.1 BEAR / WorkbenchOS
 
-### Adopt now
+### Adopted
 
-Current WorkbenchOS still emits the frozen Stage-0:
+PR #9 merged the current frozen BEAR user-action contract into Rust StateMemory.
+
+Current WorkbenchOS emits:
 
 - `application.launch`
 - `game.launch`
 
-curated provenance events. Rust StateMemory does not currently allow these two types. Port the frozen schemas and exact fixtures into Rust StateMemory first.
+curated provenance events. Rust StateMemory now accepts these exact bounded schemas with frozen fixtures, privacy rejection, idempotency, conflict, persistence, and generated-view coverage.
 
 The accepted fields remain:
 
@@ -349,9 +351,9 @@ Those are not synonyms.
 
 ## 8. Periodic reconciliation architecture
 
-Add one orchestration layer; do not add more daemons.
+PR #10 implemented the orchestration layer without adding another daemon.
 
-Conceptual command:
+Current non-live command:
 
 ```text
 statememoryd reconcile
@@ -492,20 +494,28 @@ BJARKI/TARS/model-facing views should consume the same normalized facts rather t
 
 ## 13. Implementation phases
 
-### Phase A — current contract repair
+### Phase A — current contract repair — COMPLETE
 
-1. Accept frozen BEAR `application.launch` and `game.launch` provenance in Rust.
-2. Port exact fixtures/privacy/idempotency tests.
-3. Run the full local verifier.
-4. No service architecture change.
+Completed through PR #9 / merge `43883aa`.
 
-### Phase B — unified reconciliation
+- frozen BEAR `application.launch` and `game.launch` accepted in Rust;
+- exact fixtures/privacy/idempotency/conflict/rendering tests ported;
+- full local verifier passed;
+- no service architecture or authority change.
 
-1. Add a V2 reconciliation orchestrator around existing V1/Core/Developer scans.
-2. Preserve independent coverage/failure boundaries.
-3. Leave live systemd on the existing `scan` command until shadow verification passes.
-4. Compare old scan vs reconcile behavior on the real workstation.
-5. Promote the timer only through an explicit rollback-capable gate.
+### Phase B — unified reconciliation — IMPLEMENTATION COMPLETE, LIVE CUTOVER DEFERRED
+
+Completed through PR #10 / merge `29cf2aa`.
+
+- `statememoryd reconcile` composes V1 compatibility + Core V2 + Developer V2;
+- independent adapter coverage/failure boundaries preserved;
+- V2 snapshot published once after adapter reconciliation;
+- healthy-empty covered profiles remain represented in `profiles`;
+- branch verifier passed `57/57`;
+- isolated real-workstation reconciliation passed;
+- live systemd deliberately remains on `scan`.
+
+Promoting the timer from `scan` to `reconcile` remains a separate future rollout/rollback task and is not required before Phase C.
 
 ### Phase C — session/toolchain context
 
@@ -535,17 +545,16 @@ Add Development, AI, Gaming, Desktop, Artifact, Security, Phone/remote adapters 
 
 ## 14. Immediate order
 
-The next work order is:
+The current work order is:
 
-1. BEAR application/game launch provenance repair;
-2. unified reconciliation scheduler for already-implemented V2 Core/Developer evidence;
-3. Issue #4 session/toolchain observation;
-4. BJARKI Context history adapter;
-5. semantic Obsidian/Base projection;
-6. additional upstream adapters;
-7. broader cross-domain historical diagnostics.
+1. Issue #4 session/toolchain observation;
+2. BJARKI Context history adapter;
+3. semantic Obsidian/Base projection;
+4. additional upstream adapters;
+5. broader cross-domain historical diagnostics;
+6. separately, when evidence justifies it, promote the live timer from `scan` to `reconcile` through an explicit rollback-capable gate.
 
-This order first repairs a live contract gap, then activates code StateMemory already has, then adds new evidence.
+The BEAR launch-provenance repair and unified reconciliation implementation are complete.
 
 ## 15. Explicit non-goals
 
