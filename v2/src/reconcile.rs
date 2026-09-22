@@ -1,7 +1,9 @@
 use crate::bear_views::render_bear_views_safely;
 #[cfg(test)]
 use crate::collectors::core::CorePaths;
+use crate::collectors::context::default_context_snapshot_path;
 use crate::config::ObserverConfig;
+use crate::context_scan::{run_context_scan_deferred_snapshot, ContextScanResult};
 #[cfg(test)]
 use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
@@ -58,6 +60,7 @@ pub struct ReconciliationResult {
     pub core: AdapterOutcome,
     pub developer: AdapterOutcome,
     pub toolchain: AdapterOutcome,
+    pub context: AdapterOutcome,
     pub v2_snapshot: AdapterOutcome,
     pub snapshot_path: PathBuf,
 }
@@ -73,6 +76,7 @@ impl ReconciliationResult {
                 "core-v2": self.core.to_json(),
                 "developer-v2": self.developer.to_json(),
                 "toolchain-v2": self.toolchain.to_json(),
+                "context-v2": self.context.to_json(),
                 "snapshot-v2": self.v2_snapshot.to_json(),
             },
             "snapshot_path": self.snapshot_path.to_string_lossy(),
@@ -99,11 +103,12 @@ pub fn run_reconciliation(
     observed_at: &str,
     runtime_search_path: Option<&str>,
 ) -> Result<ReconciliationResult, ReconcileError> {
-    run_reconciliation_with_mise(
+    run_reconciliation_with_overrides(
         database_path,
         config,
         observed_at,
         runtime_search_path,
+        None,
         None,
     )
 }
@@ -115,12 +120,31 @@ pub fn run_reconciliation_with_mise(
     runtime_search_path: Option<&str>,
     mise_executable: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
+    run_reconciliation_with_overrides(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        mise_executable,
+        None,
+    )
+}
+
+pub fn run_reconciliation_with_overrides(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    mise_executable: Option<&Path>,
+    context_snapshot_path: Option<&Path>,
+) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
         config,
         observed_at,
         runtime_search_path,
         mise_executable,
+        context_snapshot_path,
         run_core_scan_deferred_snapshot,
     )
 }
@@ -131,6 +155,7 @@ fn run_reconciliation_with_core<F>(
     observed_at: &str,
     runtime_search_path: Option<&str>,
     mise_executable: Option<&Path>,
+    context_snapshot_path: Option<&Path>,
     core_runner: F,
 ) -> Result<ReconciliationResult, ReconcileError>
 where
@@ -165,12 +190,22 @@ where
             Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
         };
 
+    let context_snapshot = context_snapshot_path
+        .map(PathBuf::from)
+        .unwrap_or_else(default_context_snapshot_path);
+    let context =
+        match run_context_scan_deferred_snapshot(database_path, &context_snapshot, observed_at) {
+            Ok(result) => AdapterOutcome::healthy(context_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
+        };
+
     let snapshot_path = database_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
 
-    let v2_snapshot = if core.is_healthy() || developer.is_healthy() || toolchain.is_healthy() {
+    let v2_snapshot =
+        if core.is_healthy() || developer.is_healthy() || toolchain.is_healthy() || context.is_healthy() {
         match publish_v2_snapshot(database_path, &snapshot_path, observed_at) {
             Ok(path) => AdapterOutcome::healthy(json!({
                 "path": path.to_string_lossy(),
@@ -187,6 +222,7 @@ where
         core.is_healthy(),
         developer.is_healthy(),
         toolchain.is_healthy(),
+        context.is_healthy(),
         v2_snapshot.is_healthy(),
     ];
     let healthy_count = adapter_health.iter().filter(|healthy| **healthy).count();
@@ -204,6 +240,7 @@ where
         core,
         developer,
         toolchain,
+        context,
         v2_snapshot,
         snapshot_path,
     })
@@ -217,6 +254,7 @@ fn run_reconciliation_with_core_paths(
     runtime_search_path: Option<&str>,
     core_paths: &CorePaths,
     mise_executable: Option<&Path>,
+    context_snapshot_path: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
@@ -224,6 +262,7 @@ fn run_reconciliation_with_core_paths(
         observed_at,
         runtime_search_path,
         mise_executable,
+        context_snapshot_path,
         |database_path, observed_at| {
             run_core_scan_with_paths_deferred_snapshot(database_path, observed_at, core_paths)
         },
@@ -284,6 +323,19 @@ fn toolchain_metrics(result: &ToolchainScanResult) -> Value {
         "evidence": result.evidence,
         "changes": result.changes,
         "removals": result.removals,
+        "v1_revision_before": result.v1_revision_before,
+        "v1_revision_after": result.v1_revision_after,
+        "v2_revision": result.v2_revision,
+    })
+}
+
+fn context_metrics(result: &ContextScanResult) -> Value {
+    json!({
+        "evidence": result.evidence,
+        "baselines": result.baselines,
+        "transitions": result.transitions,
+        "coverage_status": result.coverage_status,
+        "reason_code": result.reason_code,
         "v1_revision_before": result.v1_revision_before,
         "v1_revision_after": result.v1_revision_after,
         "v2_revision": result.v2_revision,
@@ -421,6 +473,7 @@ mod tests {
             Some(""),
             &paths,
             Some(&mise),
+            None,
         )
         .unwrap();
 
@@ -429,6 +482,7 @@ mod tests {
         assert!(result.core.is_healthy());
         assert!(result.developer.is_healthy());
         assert!(result.toolchain.is_healthy());
+        assert!(result.context.is_healthy());
         assert!(result.v2_snapshot.is_healthy());
 
         let v1_path = database.parent().unwrap().join("export/current-v1.json");
@@ -451,6 +505,7 @@ mod tests {
             core: AdapterOutcome::failed("core_v2_scan_failed"),
             developer: AdapterOutcome::healthy(json!({"evidence": 1})),
             toolchain: AdapterOutcome::healthy(json!({"evidence": 2})),
+            context: AdapterOutcome::healthy(json!({"evidence": 1})),
             v2_snapshot: AdapterOutcome::healthy(json!({"v2_revision": 4})),
             snapshot_path: PathBuf::from("/tmp/current-v2.json"),
         };
@@ -461,6 +516,7 @@ mod tests {
         assert_eq!(value["adapters"]["core-v2"]["status"], "failed");
         assert_eq!(value["adapters"]["developer-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["toolchain-v2"]["status"], "healthy");
+        assert_eq!(value["adapters"]["context-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["snapshot-v2"]["status"], "healthy");
         assert_eq!(value["authority"], "observation-only");
     }
