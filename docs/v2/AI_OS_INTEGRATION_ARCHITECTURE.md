@@ -129,7 +129,7 @@ Rust StateMemory already contains substantially more than the promoted V1-compat
 - project incident index;
 - experimental Computer Map.
 
-The current gap is orchestration: these capabilities exist but `statememoryd scan` remains the V1-compatible periodic path. The next architecture step is to compose them behind one bounded reconciliation scheduler without coupling their failure domains.
+The V1/Core/Developer orchestration gap is closed by PR #10, and manager-native session/toolchain context is integrated by PR #11. `statememoryd reconcile` is now the verified non-live composition surface; `statememoryd scan` remains the deliberately unchanged live periodic path until a separate rollout/rollback gate promotes reconciliation.
 
 ## 5. Evidence classes
 
@@ -322,11 +322,13 @@ A future adapter is justified only if a concrete workflow needs bounded facts su
 
 Do not ingest bundle contents, prompts, reports, task text, or verification output merely because files are available.
 
-## 7. Session/toolchain observation
+## 7. Session/toolchain observation — IMPLEMENTED
+
+PR #11 / merge `78cf5f6` completed the first manager-native session/toolchain slice.
 
 The post-promotion systemd-vs-shell PATH difference is a real observation problem, but shell startup state must not become daemon configuration.
 
-Prefer manager-native deterministic evidence:
+Implemented source strategy:
 
 - mise CLI/config JSON;
 - nvm installation metadata;
@@ -336,9 +338,11 @@ Prefer manager-native deterministic evidence:
 - later Docker/Podman APIs;
 - Dev Container project metadata.
 
-For mise specifically, query manager state directly rather than sourcing `.zshrc` or copying an interactive PATH into the service.
+For mise specifically, StateMemory queries manager state directly with machine-readable `mise ls --json` / project-local `--local --json` under `MISE_SAFE=1`, rather than sourcing `.zshrc` or copying an interactive PATH into the service.
 
-Model separate concepts:
+V2 also reuses existing V1 nvm, uv, rustup, project Python environment, descriptor-requirement, and PATH observations rather than rescanning the same sources.
+
+Implemented concepts:
 
 ```text
 installed tool
@@ -348,6 +352,15 @@ active-on-observed-PATH tool
 ```
 
 Those are not synonyms.
+
+Removal authority is per evidence source/state type: degraded or intentionally disabled sources preserve prior evidence and do not authorize absence. The shared nvm/uv/rustup manager-installed class is prunable only when all three underlying manager collectors are authoritative.
+
+Accepted evidence:
+- branch-wide verifier: `PASS=57 FAIL=0 SKIP=0`;
+- artifact: `v2/verification/20260922T042215Z`;
+- isolated real-workstation reconcile: healthy across compatibility-v1, Core V2, Developer V2, Toolchain V2, and snapshot-v2;
+- real toolchain evidence: 33 rows, including 2 mise manager rows under a deliberately stripped interactive PATH;
+- live systemd unit remained on `statememoryd scan`.
 
 ## 8. Periodic reconciliation architecture
 
@@ -517,12 +530,19 @@ Completed through PR #10 / merge `29cf2aa`.
 
 Promoting the timer from `scan` to `reconcile` remains a separate future rollout/rollback task and is not required before Phase C.
 
-### Phase C — session/toolchain context
+### Phase C — session/toolchain context — COMPLETE
 
-1. Implement Issue #4 manager-native toolchain evidence.
-2. Start with mise because it exposed the real service-vs-shell discrepancy.
-3. Integrate the adapter into V2 reconciliation.
-4. Keep active PATH context distinct from installed/configured state.
+Completed through Issue #4 / PR #11 / merge `78cf5f6`.
+
+- manager-native mise evidence implemented;
+- `MISE_SAFE=1` enforced for manager queries;
+- installed/configured/project-selected/PATH-active concepts kept distinct;
+- existing V1 nvm/uv/rustup/project/PATH evidence reused;
+- privacy-reduced V2 persistence excludes install/config/executable paths and arbitrary environment material;
+- per-source removal authority prevents disabled/degraded collectors from manufacturing absence;
+- full verifier passed 57/57;
+- isolated real-workstation reconciliation passed with real mise discovery under system-only PATH;
+- live systemd remains on `scan`.
 
 ### Phase D — BJARKI Context history
 
@@ -547,14 +567,13 @@ Add Development, AI, Gaming, Desktop, Artifact, Security, Phone/remote adapters 
 
 The current work order is:
 
-1. Issue #4 session/toolchain observation;
-2. BJARKI Context history adapter;
-3. semantic Obsidian/Base projection;
-4. additional upstream adapters;
-5. broader cross-domain historical diagnostics;
-6. separately, when evidence justifies it, promote the live timer from `scan` to `reconcile` through an explicit rollback-capable gate.
+1. Issue #7 — BJARKI Context history adapter;
+2. Issue #8 — semantic Obsidian/Base projection;
+3. additional upstream adapters;
+4. broader cross-domain historical diagnostics;
+5. separately, when evidence justifies it, promote the live timer from `scan` to `reconcile` through an explicit rollback-capable gate.
 
-The BEAR launch-provenance repair and unified reconciliation implementation are complete.
+The BEAR launch-provenance repair, unified reconciliation implementation, and session/toolchain observation slice are complete.
 
 ## 15. Explicit non-goals
 
