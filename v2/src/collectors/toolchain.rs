@@ -98,8 +98,7 @@ pub fn collect_toolchain_context(
                     .insert("developer-toolchain-project-environment".to_owned());
             }
             "project-descriptors" if healthy => {
-                authoritative_state_types
-                    .insert("developer-toolchain-project-request".to_owned());
+                authoritative_state_types.insert("developer-toolchain-project-request".to_owned());
             }
             _ => {}
         }
@@ -214,8 +213,7 @@ pub fn collect_toolchain_context(
 
     if mise_complete {
         authoritative_state_types.insert("developer-toolchain-mise".to_owned());
-        if projects_coverage
-            .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
+        if projects_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
         {
             authoritative_state_types.insert("developer-toolchain-mise-project".to_owned());
         }
@@ -249,9 +247,7 @@ pub fn toolchain_preview_to_json(result: &ToolchainCollectorResult) -> Value {
     })
 }
 
-fn coverage_is_intentionally_disabled(
-    record: Option<&crate::coverage::CoverageRecord>,
-) -> bool {
+fn coverage_is_intentionally_disabled(record: Option<&crate::coverage::CoverageRecord>) -> bool {
     record.is_some_and(|record| {
         record.coverage_status == CoverageStatus::Unavailable
             && record.reason_code.as_deref() == Some("disabled")
