@@ -42,6 +42,7 @@ pub mod storage;
 pub mod system_provenance_views;
 pub mod systemd;
 pub mod targeted_observation;
+pub mod toolchain_scan;
 pub mod v2_history;
 pub mod v2_observation;
 pub mod v2_protocol;

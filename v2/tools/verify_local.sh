@@ -197,6 +197,7 @@ generated = root / "Generated"
 database = root / "state" / "statememory.db"
 config = root / "config.json"
 unit_dir = root / "systemd" / "user"
+mise = root / "fake-mise"
 
 project.mkdir(parents=True)
 (project / "Cargo.toml").write_text(
@@ -204,6 +205,24 @@ project.mkdir(parents=True)
     encoding="utf-8",
 )
 (project / "Dockerfile").write_text("FROM rust:latest\n", encoding="utf-8")
+(project / "mise.toml").write_text("[tools]\nnode='22'\n", encoding="utf-8")
+mise.write_text(
+    """#!/bin/sh
+if [ "$MISE_SAFE" != "1" ]; then
+  exit 90
+fi
+case " $* " in
+  *" --local "*)
+    printf '%s\\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/project/node","source":{"MiseToml":"/private/project/mise.toml"},"installed":true,"active":true}]}'
+    ;;
+  *)
+    printf '%s\\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/global/node","source":{"MiseToml":"/private/global/config.toml"},"installed":true,"active":true}],"python":[{"version":"3.13.7","install_path":"/private/global/python","installed":true,"active":false}]}'
+    ;;
+esac
+""",
+    encoding="utf-8",
+)
+mise.chmod(0o700)
 config.write_text(
     json.dumps(
         {
@@ -232,6 +251,8 @@ base = [
     str(projects),
     "--generated-root",
     str(generated),
+    "--mise-executable",
+    str(mise),
     "--observed-at",
     "2026-09-21T20:00:00Z",
 ]
@@ -250,7 +271,7 @@ result = json.loads(subprocess.check_output(base, text=True))
 assert result["authority"] == "observation-only", result
 assert result["persisted"] is True, result
 assert result["overall_status"] == "healthy", result
-for adapter in ("compatibility-v1", "core-v2", "developer-v2", "snapshot-v2"):
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "snapshot-v2"):
     assert result["adapters"][adapter]["status"] == "healthy", (adapter, result)
 
 v1 = database.parent / "export" / "current-v1.json"
@@ -261,7 +282,15 @@ v2_payload = json.loads(v2.read_text(encoding="utf-8"))
 assert v2_payload["protocol"] == "logiclab-statememory-v2", v2_payload
 assert "core-os" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer-descriptors" in v2_payload["states"], v2_payload["states"].keys()
+assert "developer-toolchain-mise" in v2_payload["states"], v2_payload["states"].keys()
+assert "developer-toolchain-mise-project" in v2_payload["states"], v2_payload["states"].keys()
+assert "developer-toolchain-path-active" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer" in v2_payload["profiles"], v2_payload["profiles"]
+assert v2_payload["coverage"]["developer-toolchains"]["coverage_status"] == "healthy"
+serialized_v2 = json.dumps(v2_payload, sort_keys=True)
+assert "/private/" not in serialized_v2, serialized_v2
+assert "install_path" not in serialized_v2, serialized_v2
+assert "executable_path" not in serialized_v2, serialized_v2
 assert (generated / "Systems" / "BEAR Runtime.md").exists()
 
 (project / "Dockerfile").unlink()
@@ -271,6 +300,8 @@ assert empty_result["overall_status"] == "healthy", empty_result
 assert empty_result["adapters"]["developer-v2"]["status"] == "healthy", empty_result
 assert empty_result["adapters"]["developer-v2"]["metrics"]["evidence"] == 0, empty_result
 assert empty_result["adapters"]["developer-v2"]["metrics"]["removals"] == 1, empty_result
+assert empty_result["adapters"]["toolchain-v2"]["status"] == "healthy", empty_result
+assert empty_result["adapters"]["toolchain-v2"]["metrics"]["evidence"] > 0, empty_result
 
 empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
 assert empty_v2["profiles"] == ["core", "developer"], empty_v2["profiles"]
