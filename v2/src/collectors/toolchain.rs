@@ -35,6 +35,7 @@ pub struct ToolchainCollectorResult {
     pub complete: bool,
     pub status: Option<String>,
     pub evidence: Vec<ToolchainEvidence>,
+    pub authoritative_state_types: HashSet<String>,
 }
 
 pub fn collect_toolchain_context(
@@ -56,6 +57,7 @@ pub fn collect_toolchain_context(
 
     let mut complete = true;
     let mut status = None;
+    let mut authoritative_state_types = HashSet::new();
 
     if !projects_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
         complete = false;
@@ -65,7 +67,9 @@ pub fn collect_toolchain_context(
         );
     }
 
-    if !path_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
+    if path_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
+        authoritative_state_types.insert("developer-toolchain-path-active".to_owned());
+    } else {
         complete = false;
         set_status(
             &mut status,
@@ -77,13 +81,35 @@ pub fn collect_toolchain_context(
         let record = coverage
             .iter()
             .find(|record| record.collector_id == collector_id);
-        if !record.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
-            complete = false;
-            set_status(
-                &mut status,
-                coverage_reason(record, &format!("{collector_id}-coverage-missing")),
-            );
+
+        if record.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy) {
+            match collector_id {
+                "nvm" | "uv" | "rustup" => {
+                    authoritative_state_types
+                        .insert("developer-toolchain-manager-installed".to_owned());
+                }
+                "project-python-environments" => {
+                    authoritative_state_types
+                        .insert("developer-toolchain-project-environment".to_owned());
+                }
+                "project-descriptors" => {
+                    authoritative_state_types
+                        .insert("developer-toolchain-project-request".to_owned());
+                }
+                _ => {}
+            }
+            continue;
         }
+
+        if coverage_is_intentionally_disabled(record) {
+            continue;
+        }
+
+        complete = false;
+        set_status(
+            &mut status,
+            coverage_reason(record, &format!("{collector_id}-coverage-missing")),
+        );
     }
 
     let projects = list_observed_states(database_path, "project")?;
@@ -113,19 +139,24 @@ pub fn collect_toolchain_context(
             complete,
             status,
             evidence,
+            authoritative_state_types,
         });
     };
+
+    let mut mise_complete = true;
 
     match run_mise_ls(&mise, &home_dir(), false) {
         Ok(value) => match mise_evidence(&value, None) {
             Ok(mut items) => evidence.append(&mut items),
             Err(reason) => {
                 complete = false;
+                mise_complete = false;
                 set_status(&mut status, reason.to_owned());
             }
         },
         Err(reason) => {
             complete = false;
+            mise_complete = false;
             set_status(&mut status, reason);
         }
     }
@@ -134,12 +165,14 @@ pub fn collect_toolchain_context(
     for (project_id, project_state) in projects {
         let Some(project_path) = project_state.get("path").and_then(Value::as_str) else {
             complete = false;
+            mise_complete = false;
             set_status(&mut status, "project-path-missing".to_owned());
             continue;
         };
         let project_path = PathBuf::from(project_path);
         if !project_path.is_dir() {
             complete = false;
+            mise_complete = false;
             set_status(&mut status, "project-path-unavailable".to_owned());
             continue;
         }
@@ -150,6 +183,7 @@ pub fn collect_toolchain_context(
         queried_projects += 1;
         if queried_projects > MAX_PROJECT_MISE_QUERIES {
             complete = false;
+            mise_complete = false;
             set_status(&mut status, "mise-project-query-limit".to_owned());
             break;
         }
@@ -159,13 +193,24 @@ pub fn collect_toolchain_context(
                 Ok(mut items) => evidence.append(&mut items),
                 Err(reason) => {
                     complete = false;
+                    mise_complete = false;
                     set_status(&mut status, reason.to_owned());
                 }
             },
             Err(reason) => {
                 complete = false;
+                mise_complete = false;
                 set_status(&mut status, reason);
             }
+        }
+    }
+
+    if mise_complete {
+        authoritative_state_types.insert("developer-toolchain-mise".to_owned());
+        if projects_coverage
+            .is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)
+        {
+            authoritative_state_types.insert("developer-toolchain-mise-project".to_owned());
         }
     }
 
@@ -175,6 +220,7 @@ pub fn collect_toolchain_context(
         complete,
         status,
         evidence,
+        authoritative_state_types,
     })
 }
 
@@ -183,6 +229,7 @@ pub fn toolchain_preview_to_json(result: &ToolchainCollectorResult) -> Value {
         "collector_id": result.collector_id,
         "complete": result.complete,
         "status": result.status,
+        "authoritative_state_types": result.authoritative_state_types,
         "evidence": result
             .evidence
             .iter()
@@ -192,6 +239,15 @@ pub fn toolchain_preview_to_json(result: &ToolchainCollectorResult) -> Value {
                 "state": item.state,
             }))
             .collect::<Vec<_>>(),
+    })
+}
+
+fn coverage_is_intentionally_disabled(
+    record: Option<&crate::coverage::CoverageRecord>,
+) -> bool {
+    record.is_some_and(|record| {
+        record.coverage_status == CoverageStatus::Unavailable
+            && record.reason_code.as_deref() == Some("disabled")
     })
 }
 
@@ -868,6 +924,57 @@ esac
 
         assert!(!result.complete);
         assert_eq!(result.status.as_deref(), Some("project-coverage-missing"));
+    }
+
+    #[test]
+    fn intentionally_disabled_optional_sources_do_not_degrade_or_authorize_removal() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        healthy_coverage(&database, "projects");
+        healthy_coverage(&database, "path");
+
+        for collector in [
+            "nvm",
+            "uv",
+            "rustup",
+            "project-python-environments",
+            "project-descriptors",
+        ] {
+            put_collector_coverage(
+                &database,
+                &CoverageRecord::new(
+                    collector,
+                    DeliveryMode::Periodic,
+                    CoverageStatus::Unavailable,
+                    None,
+                    Some("disabled".to_owned()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
+        let mise = root.path().join("mise");
+        fake_mise(&mise);
+        let result = collect_toolchain_context(&database, Some(&mise)).unwrap();
+
+        assert!(result.complete);
+        assert!(result
+            .authoritative_state_types
+            .contains("developer-toolchain-path-active"));
+        assert!(result
+            .authoritative_state_types
+            .contains("developer-toolchain-mise"));
+        assert!(!result
+            .authoritative_state_types
+            .contains("developer-toolchain-manager-installed"));
+        assert!(!result
+            .authoritative_state_types
+            .contains("developer-toolchain-project-environment"));
+        assert!(!result
+            .authoritative_state_types
+            .contains("developer-toolchain-project-request"));
     }
 
     #[test]
