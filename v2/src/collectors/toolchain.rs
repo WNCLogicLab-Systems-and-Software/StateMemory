@@ -294,8 +294,6 @@ fn mise_evidence(value: &Value, project_id: Option<&str>) -> Result<Vec<Toolchai
             let mut state = json!({
                 "manager": "mise",
                 "scope": scope,
-                "tool": tool,
-                "version": version,
                 "installed": installed,
                 "configured": requested_version.is_some(),
                 "manager_active": manager_active,
@@ -303,8 +301,20 @@ fn mise_evidence(value: &Value, project_id: Option<&str>) -> Result<Vec<Toolchai
                 "source": "mise-cli-json",
             });
 
-            if let Some(requested_version) = requested_version {
-                state["requested_version"] = Value::String(requested_version.to_owned());
+            if let Some(tool) = safe_mise_text(tool) {
+                state["tool"] = Value::String(tool);
+            } else {
+                state["tool_opaque"] = Value::Bool(true);
+            }
+            if let Some(version) = safe_mise_text(version) {
+                state["version"] = Value::String(version);
+            } else {
+                state["version_opaque"] = Value::Bool(true);
+            }
+            if let Some(requested_version) = requested_version.and_then(safe_mise_text) {
+                state["requested_version"] = Value::String(requested_version);
+            } else if requested_version.is_some() {
+                state["requested_version_opaque"] = Value::Bool(true);
             }
             if let Some(source_kind) = source_kind {
                 state["source_kind"] = Value::String(source_kind);
@@ -325,6 +335,28 @@ fn mise_evidence(value: &Value, project_id: Option<&str>) -> Result<Vec<Toolchai
     }
 
     Ok(evidence)
+}
+
+fn safe_mise_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 240
+        || value.chars().any(char::is_control)
+        || value.contains("://")
+        || value.contains('?')
+        || value.contains('#')
+        || value.contains('\\')
+        || value.starts_with('/')
+        || value.starts_with("~/")
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.to_ascii_lowercase().starts_with("file:")
+        || value.to_ascii_lowercase().starts_with("path:")
+    {
+        return None;
+    }
+
+    Some(value.to_owned())
 }
 
 fn source_kind(value: &Value) -> Option<String> {
@@ -462,7 +494,7 @@ case " $* " in
     printf '%s\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/project/node","source":{"MiseToml":"/private/project/mise.toml"},"installed":true,"active":true}]}'
     ;;
   *)
-    printf '%s\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/global/node","source":{"MiseToml":"/private/global/config.toml"},"installed":true,"active":true}],"python":[{"version":"3.13.7","install_path":"/private/global/python","installed":true,"active":false}]}'
+    printf '%s\n' '{"node":[{"version":"22.14.0","requested_version":"22","install_path":"/private/global/node","source":{"MiseToml":"/private/global/config.toml"},"installed":true,"active":true}],"python":[{"version":"3.13.7","requested_version":"path:/private/python","install_path":"/private/global/python","installed":true,"active":false}]}'
     ;;
 esac
 "#,
@@ -544,7 +576,9 @@ esac
         assert!(!serialized.contains("/private/"));
         assert!(!serialized.contains("install_path"));
         assert!(!serialized.contains("executable_path"));
-        assert!(serialized.contains("requested_version"));
+        assert!(!serialized.contains("path:/private/python"));
+        assert!(serialized.contains("\"requested_version\":\"22\""));
+        assert!(serialized.contains("requested_version_opaque"));
         assert!(serialized.contains("active_on_observed_path"));
         assert!(serialized.contains("misetoml"));
     }
