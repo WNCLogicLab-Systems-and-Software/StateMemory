@@ -768,9 +768,9 @@ Do not switch the active StateMemory user service to Rust merely because the new
 The standalone Rust Workstation/runtime-detail renderer is locally verified at `4534ad4` with 201 Rust tests and `PASS=41 FAIL=0 SKIP=0`. Periodic scan integration is implemented after that checkpoint: runtime views are generated on each successful scan, their paths are included in the aggregate `generated_files` count, and stale runtime detail pruning remains deferred to the later System Provenance coverage gate just as in Python V1. The integration awaits a current-head local verifier run.
 
 
-## Unified reconciliation preview
+## Unified reconciliation
 
-The post-promotion V2 integration line adds a non-live `reconcile` command that composes the existing V1 compatibility scan, Core V2 evidence, and Developer V2 evidence without changing the installed systemd timer.
+The merged post-promotion V2 integration line provides a non-live `reconcile` command that composes the existing V1 compatibility scan, Core V2 evidence, Developer V2 evidence, and bounded optional V2 adapters without changing the installed systemd timer.
 
 Preview only:
 
@@ -784,7 +784,43 @@ Persist one manual reconciliation cycle:
 cargo run --manifest-path v2/Cargo.toml -- reconcile
 ```
 
-The command preserves `current-v1.json`, defers per-adapter V2 snapshot publication, and writes one final `current-v2.json` after Core/Developer collection. Adapter results are independently reason-coded so a hard failure in one integration does not manufacture removals in another.
+The command preserves `current-v1.json`, defers per-adapter V2 snapshot publication, and writes one final `current-v2.json` after V2 collection. Adapter results are independently reason-coded so a hard failure in one integration does not manufacture removals in another.
 
-**This command is not the live timer target yet.** The installed timer remains on the promoted `scan` path until real-machine comparison and an explicit rollback-capable cutover gate pass.
+**This command is not the live timer target yet.** The installed timer remains on the promoted `scan` path until a separate rollback-capable cutover gate passes.
+
+## Session/toolchain observation v1
+
+Issue #4 extends the non-live reconciliation path with manager-native toolchain context. It deliberately models different facts instead of collapsing them into one vague "installed version":
+
+```text
+installed tool
+configured/requested tool
+project-selected tool
+active-on-observed-PATH tool
+```
+
+The first source is mise. StateMemory invokes mise's read-only JSON interface (`mise ls --json`, plus `--local` for project-scoped queries) with `MISE_SAFE=1`. It does not source shell startup files, apply project environment variables, or copy the interactive shell PATH into systemd.
+
+StateMemory also **reuses** already-observed V1 evidence instead of rescanning the same managers:
+
+- nvm / uv / rustup installed runtime facts;
+- project Python environments;
+- project descriptor requirements such as `.nvmrc`, `.python-version`, `rust-toolchain`, and bounded package/runtime constraints;
+- the existing V1 PATH observation for what was actually active on the observed PATH.
+
+Persisted V2 state is privacy-reduced. Mise install paths, config paths, executable paths, raw environment material, and path/URL-like version requests are not copied into `current-v2.json`. Project and toolchain identities use bounded semantic fields plus hashed subjects where needed.
+
+Debug/verification commands:
+
+```bash
+cargo run --manifest-path v2/Cargo.toml -- toolchain-preview
+cargo run --manifest-path v2/Cargo.toml -- toolchain-scan --dry-run
+cargo run --manifest-path v2/Cargo.toml -- reconcile
+```
+
+For deterministic tests only, `toolchain-*` and `reconcile` accept `--mise-executable PATH`. Normal operation auto-discovers mise from the observed process PATH and standard launcher locations such as `~/.local/bin/mise`.
+
+Toolchain removal authority is coverage-gated. If required V1 project/PATH/manager coverage or a mise query degrades, StateMemory may retain partial evidence but does not treat absence as authoritative proof that prior toolchain state disappeared.
+
+The live systemd timer remains on `statememoryd scan`; Issue #4 does not promote `reconcile` into the live timer.
 
