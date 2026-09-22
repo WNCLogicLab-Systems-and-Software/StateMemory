@@ -420,7 +420,7 @@ mod tests {
     fn valid_snapshot() -> Value {
         serde_json::from_str(include_str!("../../fixtures/bjarki-context-v1/valid-snapshot.json"))
             .unwrap()
-    }}
+    }
 
     fn write_snapshot(root: &Path, value: &Value) -> PathBuf {
         let path = root.join("current-v1.json");
