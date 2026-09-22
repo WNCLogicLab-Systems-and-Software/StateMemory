@@ -729,7 +729,6 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "--generated-root",
             "--project-metadata",
             "--observed-at",
-            "--mise-executable",
         ],
         &[],
         &["--dry-run"],
@@ -740,7 +739,6 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let projects = options.one_path("--projects-root");
     let generated = options.one_path("--generated-root");
     let project_metadata = options.one_path("--project-metadata");
-    let mise_executable = options.one_path("--mise-executable");
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
@@ -807,6 +805,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             "--generated-root",
             "--project-metadata",
             "--observed-at",
+            "--mise-executable",
         ],
         &[],
         &["--dry-run"],
@@ -817,6 +816,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
     let projects = options.one_path("--projects-root");
     let generated = options.one_path("--generated-root");
     let project_metadata = options.one_path("--project-metadata");
+    let mise_executable = options.one_path("--mise-executable");
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
