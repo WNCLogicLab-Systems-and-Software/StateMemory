@@ -788,9 +788,9 @@ The command preserves `current-v1.json`, defers per-adapter V2 snapshot publicat
 
 **This command is not the live timer target yet.** The installed timer remains on the promoted `scan` path until a separate rollback-capable cutover gate passes.
 
-## Session/toolchain observation v1
+## Session/toolchain observation v1 — merged
 
-Issue #4 extends the non-live reconciliation path with manager-native toolchain context. It deliberately models different facts instead of collapsing them into one vague "installed version":
+Issue #4 / PR #11 / merge `78cf5f6` extends the non-live reconciliation path with manager-native toolchain context. It deliberately models different facts instead of collapsing them into one vague "installed version":
 
 ```text
 installed tool
@@ -820,7 +820,17 @@ cargo run --manifest-path v2/Cargo.toml -- reconcile
 
 For deterministic tests only, `toolchain-*` and `reconcile` accept `--mise-executable PATH`. Normal operation auto-discovers mise from the observed process PATH and standard launcher locations such as `~/.local/bin/mise`.
 
-Toolchain removal authority is coverage-gated. If required V1 project/PATH/manager coverage or a mise query degrades, StateMemory may retain partial evidence but does not treat absence as authoritative proof that prior toolchain state disappeared.
+Toolchain removal authority is coverage-gated per evidence source/state type. If required V1 project/PATH/manager coverage or a mise query degrades, StateMemory may retain partial evidence but does not treat absence as authoritative proof that prior toolchain state disappeared. Intentionally disabled optional sources do not degrade the whole adapter, but they also do not authorize removals. The shared nvm/uv/rustup manager-installed state class is prunable only when all three manager sources are authoritative.
+
+Accepted verification:
+
+- full repository verifier: `PASS=57 FAIL=0 SKIP=0`;
+- artifact: `v2/verification/20260922T042215Z`;
+- isolated real-workstation reconcile: all adapters healthy;
+- V1 revision 121; V2 revision 92;
+- 33 toolchain evidence rows, including 2 real mise manager rows, 6 PATH-active rows, 4 manager-installed rows, 9 project environments, and 12 project requests;
+- real mise discovery succeeded with the interactive PATH intentionally reduced to system directories;
+- live systemd remained on `statememoryd scan`.
 
 The live systemd timer remains on `statememoryd scan`; Issue #4 does not promote `reconcile` into the live timer.
 
