@@ -1,8 +1,8 @@
 # StateMemory AI OS Integration Architecture v1
 
-Status: proposed implementation roadmap after cross-repository audit  
-Date: 2026-09-21  
-Primary StateMemory branch: `development`  
+Status: accepted core architecture with Phase F roadmap  
+Date: 2026-09-23  
+Primary StateMemory branch: `main`  
 Live StateMemory implementation: Rust V2
 
 ## 1. Purpose
@@ -129,7 +129,7 @@ Rust StateMemory already contains substantially more than the promoted V1-compat
 - project incident index;
 - experimental Computer Map.
 
-The V1/Core/Developer orchestration gap is closed by PR #10, and manager-native session/toolchain context is integrated by PR #11. `statememoryd reconcile` is now the verified non-live composition surface; `statememoryd scan` remains the deliberately unchanged live periodic path until a separate rollout/rollback gate promotes reconciliation.
+The V1/Core/Developer orchestration gap is closed by PR #10, manager-native session/toolchain context is integrated by PR #11, and Issue #13 promoted `statememoryd reconcile` to the live periodic composition path with explicit rollout/rollback evidence. `statememoryd scan` remains a compatibility/reference path rather than the scheduled default.
 
 ## 5. Evidence classes
 
@@ -569,13 +569,18 @@ Completed through Issue #7 / PR #12.
 - StateMemory does not depend on Context control/live sockets for correctness;
 - optional-source independence is covered by whole-reconciliation regression gates.
 
-### Phase E — semantic presentation — ACTIVE (Issue #8)
+### Phase E — semantic presentation — COMPLETE
 
-1. Port semantic StateMemory frontmatter into Rust with owned-frontmatter hardening.
-2. Generate `StateMemory.base` from StateMemory-owned generated notes.
-3. Preserve legacy presentation-body parity while allowing the Rust semantic layer.
-4. Extend Computer Map only from real normalized durable domains.
-5. Add Context/Toolchain/BEAR cross-links without turning presentation into authority.
+Completed through Issue #8 / PRs #19–#22.
+
+- deterministic StateMemory-owned semantic frontmatter is implemented with foreign-frontmatter hardening;
+- `StateMemory.base` and `AI OS Evidence.md` are rebuildable presentation over durable StateMemory evidence;
+- Python V1 compatibility continues to compare legacy Markdown bodies exactly after stripping only exact owned semantic headers;
+- the existing read-only Computer Map now provides the bounded model-facing AI domain rather than a second inventory;
+- Context/Toolchain/BEAR relationships are derived from persisted StateMemory evidence without importing their authority;
+- stale runtime semantic cleanup requires authoritative source coverage plus exact StateMemory runtime ownership;
+- deleting semantic views and reconciling reconstructs them byte-identically from durable state;
+- final Slice 4 workstation verifier: `PASS=61 FAIL=0 SKIP=0`, artifact `v2/verification/20260923T041814Z`.
 
 ### Phase F — additional upstream domains
 
@@ -583,14 +588,16 @@ Add Development, AI, Gaming, Desktop, Artifact, Security, Phone/remote adapters 
 
 ## 14. Immediate order
 
+The migration/core-integration sequence through Phase E is complete.
+
 The current work order is:
 
-1. Issue #8 — semantic Obsidian/Base and normalized AI OS projections;
-2. extend Computer Map/model-facing views only from normalized durable evidence;
-3. add additional upstream adapters only where a concrete evidence gap remains;
-4. broaden cross-domain historical diagnostics when source coverage supports it.
+1. keep the accepted core architecture stable and avoid new authority/storage layers;
+2. select the first Phase F upstream adapter only from a demonstrated evidence gap;
+3. prefer high-value bounded domains such as Local AI runtime/model metadata or container/dev-environment metadata when they answer a real historical question;
+4. broaden cross-domain historical diagnostics only after source coverage is explicit and trustworthy.
 
-The BEAR launch-provenance repair, unified reconciliation, Toolchain V2, BJARKI Context V2, and live periodic `reconcile` promotion are complete.
+BEAR launch provenance, unified reconciliation, Toolchain V2, BJARKI Context V2, live periodic `reconcile`, semantic Obsidian/Base views, and the Computer Map AI projection are complete.
 
 ## 15. Explicit non-goals
 
