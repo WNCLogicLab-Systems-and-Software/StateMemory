@@ -374,6 +374,36 @@ assert context_state["active_project"]["project_id"] == "demo", context_state
 assert context_state["detected_project"]["confidence"] == "high", context_state
 assert (generated / "Systems" / "BEAR Runtime.md").exists()
 
+semantic_metrics = result["adapters"]["compatibility-v1"]["metrics"]["semantic_projection"]
+assert semantic_metrics["status"] == "healthy", semantic_metrics
+assert semantic_metrics["generated_files"] == 1, semantic_metrics
+
+ai_os = generated / "Systems" / "AI OS Evidence.md"
+base_view = generated / "Views" / "StateMemory.base"
+assert ai_os.exists(), ai_os
+assert base_view.exists(), base_view
+ai_os_text = ai_os.read_text(encoding="utf-8")
+base_text = base_view.read_text(encoding="utf-8")
+bear_runtime_text = (generated / "Systems" / "BEAR Runtime.md").read_text(encoding="utf-8")
+
+assert 'sm_type: "ai-os-evidence"' in ai_os_text
+assert 'sm_context_coverage: "healthy"' in ai_os_text
+assert 'sm_toolchain_coverage: "healthy"' in ai_os_text
+assert "Retained profile evidence: development" in ai_os_text
+assert "Retained active-project evidence: demo" in ai_os_text
+assert "developer-toolchain-mise" in ai_os_text
+assert 'sm_type: "bear-runtime"' in bear_runtime_text
+assert 'sm_domain: "bear"' in bear_runtime_text
+assert 'name: "AI OS"' in base_text
+
+serialized_ai_os = ai_os_text
+assert "/private/" not in serialized_ai_os, serialized_ai_os
+assert "install_path" not in serialized_ai_os, serialized_ai_os
+assert "/sensitive/context/project" not in serialized_ai_os, serialized_ai_os
+assert "Gaming PC" not in serialized_ai_os, serialized_ai_os
+assert "process_cwd" not in serialized_ai_os, serialized_ai_os
+assert "vendor_model" not in serialized_ai_os, serialized_ai_os
+
 (project / "Dockerfile").unlink()
 empty_base = [*base[:-1], "2026-09-21T20:01:00Z"]
 empty_result = json.loads(subprocess.check_output(empty_base, text=True))
@@ -410,6 +440,11 @@ assert missing_context_result["adapters"]["context-v2"]["metrics"]["baselines"] 
 assert missing_context_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, missing_context_result
 missing_context_v2 = json.loads(v2.read_text(encoding="utf-8"))
 assert missing_context_v2["states"]["context-bjarki"][0]["state"] == preserved_context, missing_context_v2
+missing_ai_os = ai_os.read_text(encoding="utf-8")
+assert 'sm_context_coverage: "unavailable"' in missing_ai_os, missing_ai_os
+assert "Coverage: **unavailable**" in missing_ai_os, missing_ai_os
+assert "Retained profile evidence: development" in missing_ai_os, missing_ai_os
+assert "Retained active-project evidence: demo" in missing_ai_os, missing_ai_os
 
 # Invalid/private Context is an honest degraded source, not removal authority.
 context.write_text(original_context, encoding="utf-8")
@@ -428,6 +463,10 @@ assert degraded_context_result["adapters"]["context-v2"]["metrics"]["reason_code
 assert degraded_context_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, degraded_context_result
 assert degraded_context_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, degraded_context_result
 degraded_context_v2 = json.loads(v2.read_text(encoding="utf-8"))
+degraded_ai_os = ai_os.read_text(encoding="utf-8")
+assert 'sm_context_coverage: "degraded"' in degraded_ai_os, degraded_ai_os
+assert "Coverage: **degraded**" in degraded_ai_os, degraded_ai_os
+assert "must-not-persist" not in degraded_ai_os, degraded_ai_os
 assert degraded_context_v2["states"]["context-bjarki"][0]["state"] == preserved_context, degraded_context_v2
 assert "must-not-persist" not in json.dumps(degraded_context_v2, sort_keys=True), degraded_context_v2
 
