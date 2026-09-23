@@ -318,22 +318,23 @@ fn string_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 fn category_filename(category: &str) -> String {
-    let mut value = String::with_capacity(category.len());
-    for character in category.chars() {
-        let mapped = match character {
-            '/' | '\\' => ' ',
-            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '-',
-            other => other,
-        };
-        value.push(mapped);
-    }
-
-    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    let collapsed = collapsed.trim_matches('.').trim();
-    if collapsed.is_empty() {
+    let replaced = category.replace(['/', '\\'], " - ");
+    let sanitized = replaced
+        .chars()
+        .map(|character| {
+            if matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '-'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    let collapsed = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim().trim_matches('.');
+    if trimmed.is_empty() {
         "Uncategorized".to_owned()
     } else {
-        collapsed.replace("  ", " - ")
+        trimmed.to_owned()
     }
 }
 
