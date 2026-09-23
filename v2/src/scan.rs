@@ -879,7 +879,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(first.generated_files, 8);
+        assert_eq!(first.generated_files, 9);
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let category = config
@@ -903,7 +903,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(degraded.generated_files, 6);
+        assert_eq!(degraded.generated_files, 7);
         assert_eq!(
             degraded.coverage["projects"].status.as_deref(),
             Some("root-unavailable")
@@ -930,7 +930,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.generated_files, 7);
+        assert_eq!(result.generated_files, 8);
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let detail = config.generated_root.join("Projects/Details/demo.md");
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
@@ -979,7 +979,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.runtimes, 1);
-        assert_eq!(result.generated_files, 7);
+        assert_eq!(result.generated_files, 8);
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let detail = config.generated_root.join("Systems/Runtimes/demo.md");
         assert!(workstation.exists());
