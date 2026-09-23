@@ -1,9 +1,9 @@
+#[cfg(test)]
+use crate::collectors::local_ai::collect_ollama_from;
 use crate::collectors::local_ai::{
     collect_ollama, LocalAiCollectorResult, LocalAiEvidence, OLLAMA_INSTALLED_STATE_TYPE,
     OLLAMA_RUNNING_STATE_TYPE,
 };
-#[cfg(test)]
-use crate::collectors::local_ai::collect_ollama_from;
 use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_observation::{record_v2_observation, remove_v2_observation, RemoveV2Observation};
 use crate::v2_protocol::validate_v2_timestamp_text;
@@ -238,7 +238,6 @@ mod tests {
         fs::set_permissions(path, permissions).unwrap();
     }
 
-
     fn tags(model: &str) -> String {
         json!({
             "models": [{
@@ -302,9 +301,11 @@ mod tests {
         assert_eq!(first.installed_coverage_status, "healthy");
         assert_eq!(first.running_coverage_status, "healthy");
         assert_eq!(first.v1_revision_before, first.v1_revision_after);
-        assert!(get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
-            .unwrap()
-            .is_some());
+        assert!(
+            get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
+                .unwrap()
+                .is_some()
+        );
 
         write_fake_curl(&curl, "{\"models\":[]}", &ps("qwen:test"), true);
         let second = run_local_ai_scan_from(
@@ -318,9 +319,11 @@ mod tests {
         assert_eq!(second.installed_coverage_status, "healthy");
         assert_eq!(second.running_coverage_status, "unavailable");
         assert_eq!(second.removals, 1);
-        assert!(get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
-            .unwrap()
-            .is_none());
+        assert!(
+            get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
+                .unwrap()
+                .is_none()
+        );
         assert!(get_v2_state(
             &database,
             OLLAMA_RUNNING_STATE_TYPE,
