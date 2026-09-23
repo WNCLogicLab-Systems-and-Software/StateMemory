@@ -12,7 +12,7 @@ Status date: 2026-09-23
 - Live periodic command: `statememoryd reconcile`
 - Stable periodic unit name: `logiclab-statememory-scan.service`
 - Python V1: archive/regression/reference only
-- Current milestone: core architecture stable; Phase F evidence domains are next
+- Current milestone: core architecture stable; Local-AI/Ollama Evidence v1 accepted candidate pending merge review
 
 GitHub now reports `main` as the default branch. `development` is no longer a canonical development line and may be removed after the normal branch-safety checks in `docs/BRANCH_POLICY.md`.
 
@@ -114,7 +114,7 @@ Accepted presentation/read-model behavior now includes:
 - authority-gated stale runtime semantic cleanup;
 - byte-identical delete/regenerate reconstruction of StateMemory-owned semantic views.
 
-Future work belongs to Phase F: add one upstream evidence domain at a time only where a documented evidence gap exists, then deepen bounded cross-domain historical diagnostics.
+Issue #24 / Local-AI Ollama Evidence v1 has reached accepted-candidate state at verified source SHA `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`. Canonical verifier evidence is `v2/verification/20260923T054953Z` with `PASS=61 FAIL=0 SKIP=0`, supplemented by real-workstation acceptance of loopback transport, bounded/privacy-allowlisted persistence, optional-source retention, independent installed/running authority, V1 isolation, and Computer Map durable-evidence behavior. This remains an optional V2 evidence adapter only; Ollama absence is coverage, not reconciliation failure. No next Phase F adapter is authorized merely because this slice passed; add a future domain only when a concrete historical or diagnostic evidence gap is documented.
 
 ## Verification
 

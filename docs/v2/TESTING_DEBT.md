@@ -734,3 +734,19 @@ Issue #8 owns these presentation-only gates. Semantic views must remain rebuilda
 - [x] regeneration uses the existing durable StateMemory store and normal reconciliation path; no second persistence layer or repair command is added — PR #22
 - [x] full local verifier passes with zero failures — `v2/verification/20260923T041814Z`, `PASS=61 FAIL=0 SKIP=0`
 
+
+
+## Issue #24 — Local AI / Ollama evidence v1
+
+- [ ] installed and running Ollama endpoint coverage are independent
+- [ ] healthy installed coverage authorizes only installed-model removal
+- [ ] healthy running coverage authorizes only running-model removal
+- [ ] unavailable/degraded endpoint coverage preserves prior evidence for its state type
+- [ ] response projection is allowlisted and excludes prompts, responses, templates, system prompts, paths, tokens, and arbitrary fields
+- [ ] non-loopback endpoint configuration is rejected before transport execution
+- [ ] V1 revision remains unchanged by Local-AI persistence
+- [ ] V2 snapshot advertises the `ai` profile when AI coverage exists
+- [ ] Computer Map projects only durable bounded Local-AI state
+- [ ] Ollama absence does not make whole reconciliation fail
+- [ ] full local verifier passes with zero failures
+- [ ] real-workstation evidence confirms bounded Ollama state when available or honest unavailable coverage when absent

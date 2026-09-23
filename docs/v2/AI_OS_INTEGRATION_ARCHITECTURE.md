@@ -582,9 +582,11 @@ Completed through Issue #8 / PRs #19–#22.
 - deleting semantic views and reconciling reconstructs them byte-identically from durable state;
 - final Slice 4 workstation verifier: `PASS=61 FAIL=0 SKIP=0`, artifact `v2/verification/20260923T041814Z`.
 
-### Phase F — additional upstream domains
+### Phase F — additional upstream domains — ACTIVE
 
 Add Development, AI, Gaming, Desktop, Artifact, Security, Phone/remote adapters one at a time only when each source contract, privacy boundary, and coverage semantics are explicit.
+
+Current first slice: Issue #24, bounded Ollama Local-AI evidence. Ollama remains the live model/runtime source of truth; StateMemory reads only loopback installed/running metadata, persists an allowlisted V2 projection with independent endpoint coverage, and exposes that durable evidence through the existing Computer Map AI domain. No prompts/responses, model execution, or routing authority belong in StateMemory.
 
 ## 14. Immediate order
 

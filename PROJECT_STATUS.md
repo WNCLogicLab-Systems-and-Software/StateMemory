@@ -10,8 +10,8 @@ github_default_branch_migration: complete
 accepted_rust_head: ef820b391f52d17ad0d9668a5058effe7de302f5
 live_implementation: rust-v2
 live_periodic_command: statememoryd-reconcile
-current_milestone: core-architecture-stable-phase-f-evidence-domains
-active_issue: none
+current_milestone: phase-f-local-ai-ollama-evidence-v1
+active_issue: 24
 python_v1_archive_branch: archive/python-v1-final
 python_v1_archive_commit: 946073e11bf55e92364f4a4ec54ab42a81d10388
 frozen_context_ingest_donor: 0b22f6592587e9942ad5edb52c5a5bda71c5f6fe
@@ -34,7 +34,7 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Core architecture stable; select the next evidence domain only from a demonstrated gap |
+| Current work | Issue #24 — Local AI / Ollama Evidence v1 accepted candidate at `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`; pending merge review |
 
 ## Production acceptance
 
@@ -140,6 +140,8 @@ The StateMemory core architecture is now considered stable:
 - BEAR/BJARKI/Allied Memory authority boundaries unchanged.
 
 The next phase is not another migration. Add upstream evidence domains one at a time only when a concrete historical or diagnostic question cannot be answered with existing evidence.
+
+Issue #24 / Local AI / Ollama Evidence v1 is an accepted merge-review candidate. The verified source SHA is `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`, with canonical verifier evidence `v2/verification/20260923T054953Z` (`PASS=61 FAIL=0 SKIP=0`) plus real-workstation Ollama acceptance. It remains a bounded optional-source, V2-only evidence adapter; Ollama remains live runtime/model authority, StateMemory remains observation/provenance/history only, and Computer Map consumes persisted StateMemory evidence. Acceptance of this slice does not authorize another Phase F adapter; future evidence domains still require a concrete historical or diagnostic need.
 
 ## Verification
 

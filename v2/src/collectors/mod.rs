@@ -5,4 +5,5 @@ pub mod project;
 pub mod runtime;
 
 pub mod developer;
+pub mod local_ai;
 pub mod toolchain;

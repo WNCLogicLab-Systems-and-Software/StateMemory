@@ -331,6 +331,10 @@ assert preview["adapters"]["compatibility-v1"]["status"] == "preview", preview
 assert preview["adapters"]["core-v2"]["status"] == "preview", preview
 assert preview["adapters"]["context-v2"]["status"] == "preview", preview
 assert preview["adapters"]["context-v2"]["metrics"]["coverage_status"] == "healthy", preview
+assert preview["adapters"]["local-ai-v2"]["status"] == "preview", preview
+for source in ("ollama_installed", "ollama_running"):
+    coverage = preview["adapters"]["local-ai-v2"]["metrics"]["sources"][source]["coverage_status"]
+    assert coverage in {"healthy", "degraded", "unavailable"}, (source, coverage, preview)
 assert preview["adapters"]["snapshot-v2"]["reason_code"] == "dry_run", preview
 assert not database.exists(), database
 assert not generated.exists(), generated
@@ -339,7 +343,7 @@ result = json.loads(subprocess.check_output(base, text=True))
 assert result["authority"] == "observation-only", result
 assert result["persisted"] is True, result
 assert result["overall_status"] == "healthy", result
-for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "context-v2", "snapshot-v2"):
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "context-v2", "local-ai-v2", "snapshot-v2"):
     assert result["adapters"][adapter]["status"] == "healthy", (adapter, result)
 
 v1 = database.parent / "export" / "current-v1.json"
@@ -355,10 +359,19 @@ assert "developer-toolchain-mise-project" in v2_payload["states"], v2_payload["s
 assert "developer-toolchain-path-active" in v2_payload["states"], v2_payload["states"].keys()
 assert "context-bjarki" in v2_payload["states"], v2_payload["states"].keys()
 assert "developer" in v2_payload["profiles"], v2_payload["profiles"]
+assert "ai" in v2_payload["profiles"], v2_payload["profiles"]
 assert v2_payload["coverage"]["developer-toolchains"]["coverage_status"] == "healthy"
 assert v2_payload["coverage"]["context-bjarki"]["coverage_status"] == "healthy"
 assert result["adapters"]["context-v2"]["metrics"]["baselines"] == 1, result
 assert result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, result
+local_ai_metrics = result["adapters"]["local-ai-v2"]["metrics"]
+for field in ("installed_coverage_status", "running_coverage_status"):
+    assert local_ai_metrics[field] in {"healthy", "degraded", "unavailable"}, (field, local_ai_metrics)
+assert local_ai_metrics["v1_revision_before"] == local_ai_metrics["v1_revision_after"], local_ai_metrics
+for collector in ("ai-ollama-installed", "ai-ollama-running"):
+    assert collector in v2_payload["coverage"], (collector, v2_payload["coverage"])
+    assert v2_payload["coverage"][collector]["coverage_status"] in {"healthy", "degraded", "unavailable"}
+
 serialized_v2 = json.dumps(v2_payload, sort_keys=True)
 assert "/private/" not in serialized_v2, serialized_v2
 assert "install_path" not in serialized_v2, serialized_v2
@@ -367,6 +380,10 @@ assert "/sensitive/context/project" not in serialized_v2, serialized_v2
 assert "Gaming PC" not in serialized_v2, serialized_v2
 assert "process_cwd" not in serialized_v2, serialized_v2
 assert "vendor_model" not in serialized_v2, serialized_v2
+assert '"prompt"' not in serialized_v2, serialized_v2
+assert '"response"' not in serialized_v2, serialized_v2
+assert '"template"' not in serialized_v2, serialized_v2
+assert '"model_path"' not in serialized_v2, serialized_v2
 context_state = v2_payload["states"]["context-bjarki"][0]["state"]
 assert context_state["machine"]["id"] == "gaming-pc", context_state
 assert context_state["profile"]["profile_id"] == "development", context_state
@@ -434,7 +451,7 @@ assert empty_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, empt
 assert empty_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, empty_result
 
 empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
-assert empty_v2["profiles"] == ["core", "developer"], empty_v2["profiles"]
+assert empty_v2["profiles"] == ["ai", "core", "developer"], empty_v2["profiles"]
 assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
 assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
 
@@ -447,7 +464,7 @@ context.unlink()
 missing_context_base = [*base[:-1], "2026-09-21T20:01:10Z"]
 missing_context_result = json.loads(subprocess.check_output(missing_context_base, text=True))
 assert missing_context_result["overall_status"] == "healthy", missing_context_result
-for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "snapshot-v2"):
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "local-ai-v2", "snapshot-v2"):
     assert missing_context_result["adapters"][adapter]["status"] == "healthy", (adapter, missing_context_result)
 assert missing_context_result["adapters"]["context-v2"]["status"] == "healthy", missing_context_result
 assert missing_context_result["adapters"]["context-v2"]["metrics"]["coverage_status"] == "unavailable", missing_context_result
@@ -471,7 +488,7 @@ context.write_text(json.dumps(private_context), encoding="utf-8")
 degraded_context_base = [*base[:-1], "2026-09-21T20:01:20Z"]
 degraded_context_result = json.loads(subprocess.check_output(degraded_context_base, text=True))
 assert degraded_context_result["overall_status"] == "healthy", degraded_context_result
-for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "snapshot-v2"):
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "local-ai-v2", "snapshot-v2"):
     assert degraded_context_result["adapters"][adapter]["status"] == "healthy", (adapter, degraded_context_result)
 assert degraded_context_result["adapters"]["context-v2"]["status"] == "healthy", degraded_context_result
 assert degraded_context_result["adapters"]["context-v2"]["metrics"]["coverage_status"] == "degraded", degraded_context_result
@@ -2808,6 +2825,7 @@ payload = {
         "developer-v2": "healthy",
         "toolchain-v2": "healthy",
         "context-v2": "healthy",
+        "local-ai-v2": "healthy",
         "snapshot-v2": "healthy",
     },
     "comparison": {
