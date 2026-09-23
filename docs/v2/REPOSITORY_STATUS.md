@@ -5,11 +5,11 @@ Status date: 2026-09-22
 ## Primary line
 
 - Default branch: `development`
-- Accepted head before current cutover branch: `a7d0f672e87fd7cf7b8d55eb99ab4420454d0175`
+- Accepted `development` head for live reconcile cutover: `a661a4d746d7fa40bdf1810d677a2deb8dcb96ca`
 - Active implementation: promoted Rust V2 under `v2/`
 - Live binary path: `~/.local/libexec/logiclab-statememory/statememoryd`
-- Current live periodic command: `statememoryd scan`
-- Verified target composition command: `statememoryd reconcile`
+- Current live periodic command: `statememoryd reconcile`
+- Stable periodic service name remains `logiclab-statememory-scan.service` for compatibility
 - Python V1 remains preserved as regression/reference and historical rollback-era implementation.
 - StateMemory remains observation/provenance/history only; BEAR remains capability/approval/execution authority.
 
@@ -29,6 +29,7 @@ Post-promotion AI OS slices now accepted on `development`:
 - PR #12 — bounded BJARKI Context history adapter;
 - PR #14 — optional-source independence regression gates and current status repair;
 - PR #15 — non-mutating live reconcile promotion evidence tool/runbook.
+- PR #16 — reversible live reconcile cutover tooling and promoted periodic unit template.
 
 Latest completed repository gate:
 
@@ -65,30 +66,60 @@ Whole-reconciliation tests now permanently verify:
 
 BEAR and tool managers remain optional bounded evidence providers rather than StateMemory startup/runtime prerequisites.
 
-## Current work — Issue #13 / draft PR #16
+## Live reconcile promotion accepted
 
-PR #16 is the explicit live cutover slice.
+Issue #13's live promotion is accepted.
 
-Repository unit generation keeps the existing compatibility service name
-`logiclab-statememory-scan.service` but changes its generated command to:
+Repository verifier before merge:
 
 ```text
-statememoryd reconcile
+SUMMARY PASS=60 FAIL=0 SKIP=0
+Artifacts: v2/verification/20260923T010809Z
 ```
 
-The timer name and observer remain stable.
+Merged cutover implementation:
 
-The branch adds `v2/tools/reconcile_cutover_bundle.py`, which prepares exact binary/unit/database rollback evidence and separate human-executed activation/rollback plans. Preparing the bundle does not mutate the live binary, database, unit files, or service state.
+```text
+PR #16 merge: a661a4d746d7fa40bdf1810d677a2deb8dcb96ca
+deployed binary SHA-256:
+a8867ea5dd719dd252ef294706737dcbb6faa7601ea4ee6a51df78ce92250c2e
+```
 
-Required sequence:
+Live accepted periodic unit:
 
-1. full repository verifier on PR #16;
-2. exact release build;
-3. prepare/inspect cutover bundle against the accepted promotion report;
-4. explicit activation;
-5. first live reconciliation;
-6. observer/timer/V1/V2 verification;
-7. preserve rollback bundle until Issue #13 is accepted.
+```text
+logiclab-statememory-scan.service
+ExecStart="/home/dad/.local/libexec/logiclab-statememory/statememoryd" reconcile
+```
+
+Activation acceptance:
+
+- observer active;
+- timer active;
+- first explicit reconciliation returned `Result=success`, `ExecMainStatus=0`;
+- both V1 and V2 snapshots published;
+- all reported V2 coverage domains healthy.
+
+Timer-fired acceptance:
+
+```text
+LastTriggerUSec = Tue 2026-09-22 21:25:44 EDT
+ExecMainStartTimestamp = Tue 2026-09-22 21:25:44 EDT
+ExecMainExitTimestamp = Tue 2026-09-22 21:26:28 EDT
+Result = success
+ExecMainStatus = 0
+timer = active/waiting
+```
+
+The timer-fired reconciliation reported `overall_status=healthy`; compatibility-v1, core-v2, developer-v2, toolchain-v2, context-v2, and snapshot-v2 were all healthy. It refreshed `current-v1.json` and `current-v2.json` at 21:26:28 EDT.
+
+Rollback evidence is retained at `v2/verification/reconcile-cutover-20260923T011701Z`. Normal rollback restores the exact pre-cutover binary and units without automatically restoring the database.
+
+Rollback is independently verified from staged/hash-pinned evidence and the isolated verifier fixture rather than deliberately exercised against the healthy live service.
+
+## Current work
+
+Issue #8 — semantic Obsidian/Base presentation and normalized AI OS projections — is now the next implementation milestone. Generated views remain rebuildable presentation only, never a second source of truth.
 
 ## Branch classification
 
@@ -111,9 +142,8 @@ BEAR repair, unified reconciliation, session/toolchain, BJARKI Context, optional
 
 ## Next order
 
-1. finish Issue #13 live reconcile cutover and acceptance;
-2. Issue #8 semantic Obsidian/Base and normalized AI OS projections;
-3. then small upstream-first adapters only where a demonstrated historical gap exists.
+1. Issue #8 semantic Obsidian/Base and normalized AI OS projections;
+2. then small upstream-first adapters only where a demonstrated historical gap exists.
 
 Computer Map remains a derived read-only projection, not a second source of truth.
 
