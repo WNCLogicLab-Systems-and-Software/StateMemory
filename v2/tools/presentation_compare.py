@@ -131,14 +131,15 @@ def main() -> int:
 
         python_text = python_path.read_text(encoding="utf-8")
         rust_text = rust_path.read_text(encoding="utf-8")
-        if python_text == rust_text:
+        rust_body = strip_statememory_semantic_frontmatter(rust_text)
+        if python_text == rust_body:
             continue
 
         failed = True
         print(f"presentation mismatch: {relative}", file=sys.stderr)
         diff = difflib.unified_diff(
             python_text.splitlines(),
-            rust_text.splitlines(),
+            rust_body.splitlines(),
             fromfile=f"python/{relative}",
             tofile=f"rust/{relative}",
             lineterm="",
@@ -149,17 +150,37 @@ def main() -> int:
     if failed:
         return 1
 
+    semantic_base = rust_generated / "Views" / "StateMemory.base"
+    if not semantic_base.is_file():
+        print("missing Rust semantic projection: Views/StateMemory.base", file=sys.stderr)
+        return 1
+
     print(
         json.dumps(
             {
                 "compared_files": len(compared),
                 "runtime_details": len(python_runtimes),
+                "semantic_base": True,
                 "status": "match",
             },
             sort_keys=True,
         )
     )
     return 0
+
+
+def strip_statememory_semantic_frontmatter(text: str) -> str:
+    if not text.startswith("---\n"):
+        return text
+    closing = text.find("\n---\n", 4)
+    if closing < 0:
+        return text
+    header = text[4:closing]
+    if 'sm_schema: "statememory.obsidian.v1"' not in header.splitlines():
+        return text
+    if "sm_generated: true" not in header.splitlines():
+        return text
+    return text[closing + 5 :]
 
 
 if __name__ == "__main__":
