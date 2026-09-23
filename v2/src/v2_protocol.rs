@@ -130,7 +130,7 @@ fn validate_profiles(value: &Value) -> Result<(), V2ProtocolError> {
         let profile = bounded_text(profile, "profiles[]", 64)?;
         if !matches!(
             profile,
-            "core" | "personal-desktop" | "developer" | "gaming"
+            "core" | "personal-desktop" | "developer" | "gaming" | "ai"
         ) {
             return Err(V2ProtocolError::field("unsupported_profile", profile));
         }
