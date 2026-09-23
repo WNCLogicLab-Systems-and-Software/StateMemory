@@ -1070,6 +1070,32 @@ assert generated.is_dir(), generated
 print("human files unchanged", len(human_files))
 PY
 
+  run_step "Semantic Obsidian generated projection integration" \
+    python3 - "$TMP/generated-path-safety/Vault/Generated" <<'PY'
+import sys
+from pathlib import Path
+
+generated = Path(sys.argv[1])
+dashboard = generated / "Projects" / "Dashboard.md"
+base = generated / "Views" / "StateMemory.base"
+
+dashboard_text = dashboard.read_text(encoding="utf-8")
+assert dashboard_text.startswith("---\n"), dashboard_text[:80]
+assert 'sm_schema: "statememory.obsidian.v1"' in dashboard_text
+assert "sm_generated: true" in dashboard_text
+assert 'sm_type: "project-dashboard"' in dashboard_text
+
+base_text = base.read_text(encoding="utf-8")
+assert 'sm_schema == "statememory.obsidian.v1"' in base_text
+assert 'sm_generated == true' in base_text
+assert 'name: "Projects"' in base_text
+assert 'name: "Runtimes"' in base_text
+assert 'name: "Systems"' in base_text
+assert 'name: "Daily"' in base_text
+
+print("semantic frontmatter and StateMemory.base verified")
+PY
+
   run_step "Python V1 Rust V2 presentation parity" \
     env PYTHONPATH="$ROOT/src" python3 "$ROOT/v2/tools/presentation_compare.py" \
       --v2-binary "$BIN" \
@@ -2818,6 +2844,7 @@ else
   skip_step "System Provenance generated view integration" "debug binary was not built"
   skip_step "BEAR generated views integration" "debug binary was not built"
   skip_step "Generated view human-owned path safety" "debug binary was not built"
+  skip_step "Semantic Obsidian generated projection integration" "debug binary was not built"
   skip_step "Python V1 Rust V2 presentation parity" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
