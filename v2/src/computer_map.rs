@@ -58,7 +58,9 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
         }
 
         if record.state_type.starts_with("developer-toolchain-") {
-            *toolchain_counts.entry(record.state_type.clone()).or_default() += 1;
+            *toolchain_counts
+                .entry(record.state_type.clone())
+                .or_default() += 1;
         }
 
         if record.state_type.starts_with("core-") {
@@ -511,10 +513,7 @@ mod tests {
 
         assert_eq!(ai["implemented"], true);
         assert_eq!(ai["coverage_status"], "degraded");
-        assert_eq!(
-            ai["collections"]["context"][0]["profile_id"],
-            "development"
-        );
+        assert_eq!(ai["collections"]["context"][0]["profile_id"], "development");
         assert_eq!(
             ai["collections"]["context"][0]["active_project_id"],
             "logiclab-statememory"
@@ -564,10 +563,7 @@ mod tests {
         assert_eq!(map["domains"]["development"]["coverage_status"], "healthy");
         assert_eq!(map["domains"]["ai"]["implemented"], true);
         assert_eq!(map["domains"]["ai"]["coverage_status"], "unavailable");
-        assert_eq!(
-            map["domains"]["ai"]["collections"],
-            json!({})
-        );
+        assert_eq!(map["domains"]["ai"]["collections"], json!({}));
         assert!(!table_exists(&database, "v2_states").unwrap());
     }
 }
