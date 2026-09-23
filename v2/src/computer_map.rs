@@ -8,7 +8,12 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const AI_V2_COVERAGE: &[&str] = &["context-bjarki", "developer-toolchains"];
+const AI_V2_COVERAGE: &[&str] = &[
+    "context-bjarki",
+    "developer-toolchains",
+    "ai-ollama-installed",
+    "ai-ollama-running",
+];
 
 const DEVELOPMENT_V1_COVERAGE: &[&str] = &[
     "projects",
@@ -61,6 +66,14 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
             *toolchain_counts
                 .entry(record.state_type.clone())
                 .or_default() += 1;
+        }
+
+        if record.state_type.starts_with("ai-") {
+            ai_collections
+                .entry(record.state_type)
+                .or_default()
+                .push(item);
+            continue;
         }
 
         if record.state_type.starts_with("core-") {
@@ -537,6 +550,65 @@ mod tests {
         assert!(!serialized.contains("22.14.0"));
         assert!(!serialized.contains("previous_profile"));
         assert!(!serialized.contains("/private/"));
+    }
+
+    #[test]
+    fn computer_map_ai_domain_projects_bounded_local_ai_state() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_state(
+            &database,
+            "ai-ollama-model",
+            "ollama:qwen:test",
+            "2026-09-23T00:00:00Z",
+            &json!({
+                "model": "qwen:test",
+                "digest": "abc123",
+                "size_bytes": 1234,
+                "modified_at": "2026-09-23T00:00:00Z",
+                "format": "gguf",
+                "family": "qwen",
+                "families": ["qwen"],
+                "parameter_size": "3B",
+                "quantization_level": "Q4_K_M"
+            }),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            "ai-ollama-installed",
+            "healthy",
+            "2026-09-23T00:00:00Z",
+            None,
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            "ai-ollama-running",
+            "healthy",
+            "2026-09-23T00:00:00Z",
+            None,
+        )
+        .unwrap();
+
+        let map = build_computer_map(&database).unwrap();
+        let ai = &map["domains"]["ai"];
+
+        assert_eq!(ai["implemented"], true);
+        assert_eq!(ai["coverage_status"], "healthy");
+        assert_eq!(
+            ai["collections"]["ai-ollama-model"][0]["state"]["model"],
+            "qwen:test"
+        );
+
+        let serialized = serde_json::to_string(ai).unwrap();
+        assert!(!serialized.contains("prompt"));
+        assert!(!serialized.contains("response"));
+        assert!(!serialized.contains("template"));
+        assert!(!serialized.contains("model_path"));
     }
 
     #[test]
