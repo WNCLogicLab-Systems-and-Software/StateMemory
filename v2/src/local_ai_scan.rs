@@ -334,6 +334,83 @@ mod tests {
     }
 
     #[test]
+    fn degraded_installed_source_preserves_state_while_running_removal_stays_authoritative() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        put_v2_state(
+            &database,
+            OLLAMA_INSTALLED_STATE_TYPE,
+            "ollama:qwen:test",
+            "2026-09-23T00:00:00Z",
+            &json!({
+                "model": "qwen:test",
+                "digest": "abc123",
+                "size_bytes": 1234,
+                "modified_at": "2026-09-23T00:00:00Z",
+                "format": "gguf",
+                "family": "qwen",
+                "families": ["qwen"],
+                "parameter_size": "3B",
+                "quantization_level": "Q4_K_M"
+            }),
+        )
+        .unwrap();
+        put_v2_state(
+            &database,
+            OLLAMA_RUNNING_STATE_TYPE,
+            "ollama-running:qwen:test",
+            "2026-09-23T00:00:00Z",
+            &json!({
+                "model": "qwen:test",
+                "digest": "abc123",
+                "size_bytes": 1200,
+                "format": "gguf",
+                "family": "qwen",
+                "families": ["qwen"],
+                "parameter_size": "3B",
+                "quantization_level": "Q4_K_M",
+                "size_vram_bytes": 900,
+                "context_length": 4096,
+                "expires_at": "2026-09-23T00:05:00Z"
+            }),
+        )
+        .unwrap();
+
+        let curl = root.path().join("curl");
+        write_fake_curl(&curl, r#"{"models":"invalid"}"#, r#"{"models":[]}"#, false);
+
+        let result = run_local_ai_scan_from(
+            &database,
+            "2026-09-23T00:12:00Z",
+            Some(&curl),
+            "http://127.0.0.1:11434",
+        )
+        .unwrap();
+
+        assert_eq!(result.installed_coverage_status, "degraded");
+        assert_eq!(
+            result.installed_reason_code.as_deref(),
+            Some("ollama-response-contract-invalid")
+        );
+        assert_eq!(result.running_coverage_status, "healthy");
+        assert_eq!(result.removals, 1);
+        assert!(
+            get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
+                .unwrap()
+                .is_some()
+        );
+        assert!(get_v2_state(
+            &database,
+            OLLAMA_RUNNING_STATE_TYPE,
+            "ollama-running:qwen:test"
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
     fn unavailable_sources_preserve_prior_evidence() {
         let root = tempdir().unwrap();
         let database = root.path().join("state/statememory.db");
