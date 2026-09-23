@@ -170,10 +170,20 @@ def main() -> int:
         if rollback_scan_unit.is_file()
         else ""
     )
+    execstart_line = next(
+        (line.strip() for line in scan_unit_text.splitlines() if line.strip().startswith("ExecStart=")),
+        "",
+    )
     rollback_is_scan = (
-        "ExecStart=" in scan_unit_text
-        and " scan" in scan_unit_text
-        and " reconcile" not in scan_unit_text
+        bool(execstart_line)
+        and " scan" in execstart_line
+        and " reconcile" not in execstart_line
+    )
+    isolated_command_targets = (
+        str(scan_database) in scan_result["command"]
+        and str(reconcile_database) in reconcile_result["command"]
+        and str(database) not in scan_result["command"]
+        and str(database) not in reconcile_result["command"]
     )
 
     checks = {
@@ -189,7 +199,7 @@ def main() -> int:
         "reconcile_v2_snapshot_exists": reconcile_v2.is_file(),
         "rollback_scan_unit_captured": rollback_scan_unit.is_file(),
         "rollback_unit_still_uses_scan": rollback_is_scan,
-        "live_database_path_unchanged": live_before["path"] == live_after["path"],
+        "commands_target_only_isolated_databases": isolated_command_targets,
     }
 
     safe_to_consider_cutover = all(checks.values())
@@ -227,6 +237,7 @@ def main() -> int:
             ),
         },
         "systemd": systemd,
+        "rollback_scan_execstart": execstart_line,
         "live_database_before": live_before,
         "live_database_after": live_after,
         "checks": checks,
