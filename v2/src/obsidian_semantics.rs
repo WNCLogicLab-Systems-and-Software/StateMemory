@@ -36,7 +36,7 @@ impl SemanticType {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Frontmatter<'a> {
     semantic_type: Option<SemanticType>,
     observed_at: &'a str,
@@ -50,6 +50,25 @@ struct Frontmatter<'a> {
     manager: Option<&'a str>,
     scope: Option<&'a str>,
     active_on_path: Option<bool>,
+}
+
+impl<'a> Default for Frontmatter<'a> {
+    fn default() -> Self {
+        Self {
+            semantic_type: None,
+            observed_at: "",
+            date: None,
+            project: None,
+            category: None,
+            status: None,
+            project_types: None,
+            runtime: None,
+            runtime_kind: None,
+            manager: None,
+            scope: None,
+            active_on_path: None,
+        }
+    }
 }
 
 pub fn render_obsidian_semantic_views(
