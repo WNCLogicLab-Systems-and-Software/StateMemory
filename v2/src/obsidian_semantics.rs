@@ -429,8 +429,7 @@ fn ai_os_evidence_markdown(input: &AiOsEvidenceInput<'_>) -> String {
         nested_string(input.context, &["detected_project", "project_id"]).unwrap_or("—");
     let detected_confidence =
         nested_string(input.context, &["detected_project", "confidence"]).unwrap_or("unknown");
-    let context_health =
-        nested_string(input.context, &["health", "status"]).unwrap_or("unknown");
+    let context_health = nested_string(input.context, &["health", "status"]).unwrap_or("unknown");
 
     let mut lines = vec![
         "# 🧭 AI OS Evidence".to_owned(),
@@ -1106,8 +1105,7 @@ sm_active_on_path: true\n\
         render_reconciliation_semantic_views(&generated, &database, "2026-09-22T21:31:00-04:00")
             .unwrap();
 
-        let evidence =
-            fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
+        let evidence = fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
         assert!(evidence.contains("sm_context_coverage: \"degraded\""));
         assert!(evidence.contains("sm_toolchain_coverage: \"unavailable\""));
         assert!(evidence.contains("Coverage: **degraded**"));
