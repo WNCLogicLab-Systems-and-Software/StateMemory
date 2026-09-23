@@ -291,11 +291,12 @@ If these questions are unanswered, the collector is not ready to implement.
 
 ## 13. Immediate implementation order
 
-1. close stable Python V1 parity, especially project metadata and rebuildable generated views;
-2. extend local verification to cover deterministic Python/Rust presentation parity;
-3. review the frozen Stage-0 Context/semantic-view/user-action provenance work instead of reinventing it;
-4. complete real-machine shadow comparison and promotion evidence;
-5. only then add small upstream-first personal-computer adapters under optional Work, Development, Personal, Gaming, and Education profiles;
-6. keep Computer Map as an optional derived consumer/projection rather than a storage/schema requirement.
+The original parity/promotion sequence is complete. Current order is:
+
+1. finish Issue #13: prove optional-source independence at the whole-reconciliation boundary, compare `scan` and isolated `reconcile` on the real workstation, preserve rollback, and make any live timer cutover explicit;
+2. complete Issue #8 by selectively porting only the still-useful semantic Obsidian/Base donor behavior into rebuildable projections over normalized StateMemory truth;
+3. keep Computer Map and model-facing views as derived consumers of the same normalized state rather than separate inventories;
+4. only after those foundations are stable, add small upstream-first adapters for demonstrated gaps under Development, AI, Gaming, Desktop, Artifact, Security, remote-device, or Work/Personal/Education profile views;
+5. for every new adapter, apply the build-vs-adapt gate above and require an explicit coverage rule for when absence is authoritative.
 
 The goal is not to make StateMemory collect more. The goal is to preserve a small provenance/history core and let it understand additional bounded facts by reusing what the computer already knows.
