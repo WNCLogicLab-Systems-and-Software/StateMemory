@@ -726,11 +726,11 @@ Issue #8 owns these presentation-only gates. Semantic views must remain rebuilda
 
 ### Slice 4 — authoritative cleanup and regeneration
 
-- [ ] runtime semantic cleanup occurs only when every runtime-producing manager source and project-environment source is authoritative for the cycle
-- [ ] incomplete or disabled runtime sources preserve stale runtime notes
-- [ ] cleanup removes only exact StateMemory-owned semantic Markdown and does not delete foreign/human or legacy-unowned notes
-- [ ] project stale category/detail cleanup remains gated by complete project coverage and existing metadata-render path
-- [ ] deleting `Generated/Systems/AI OS Evidence.md` and `Generated/Views/StateMemory.base` followed by reconciliation reconstructs byte-identical projections
-- [ ] regeneration uses the existing durable StateMemory store and normal reconciliation path; no second persistence layer or repair command is added
-- [ ] full local verifier passes with zero failures
+- [x] runtime semantic cleanup occurs only when every runtime-producing manager source and project-environment source is authoritative for the cycle — PR #22
+- [x] incomplete or disabled runtime sources preserve stale runtime notes — PR #22
+- [x] cleanup removes only exact StateMemory-owned runtime semantic Markdown and does not delete foreign/human, legacy-unowned, symlink, non-Markdown, or wrong-semantic-type files — PR #22
+- [x] project stale category/detail cleanup remains gated by complete project coverage and existing metadata-render path — existing accepted project-view behavior retained through PR #22
+- [x] deleting `Generated/Systems/AI OS Evidence.md` and `Generated/Views/StateMemory.base` followed by reconciliation reconstructs byte-identical projections — PR #22
+- [x] regeneration uses the existing durable StateMemory store and normal reconciliation path; no second persistence layer or repair command is added — PR #22
+- [x] full local verifier passes with zero failures — `v2/verification/20260923T041814Z`, `PASS=61 FAIL=0 SKIP=0`
 

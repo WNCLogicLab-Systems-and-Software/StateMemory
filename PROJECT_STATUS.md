@@ -5,18 +5,18 @@ repository: KurtusCobain/logiclab-statememory
 lifecycle: active-development
 system_role: durable-observational-provenance-and-history
 canonical_branch: main
-github_default_branch_observed: development
-github_default_branch_migration: pending-owner-setting-switch
-accepted_rust_head: 38a842dcc62b4cb5d849303829db8694db7fd42b
+github_default_branch_observed: main
+github_default_branch_migration: complete
+accepted_rust_head: ef820b391f52d17ad0d9668a5058effe7de302f5
 live_implementation: rust-v2
 live_periodic_command: statememoryd-reconcile
-current_milestone: semantic-obsidian-ai-os-projections-v1
-active_issue: 8
+current_milestone: core-architecture-stable-phase-f-evidence-domains
+active_issue: none
 python_v1_archive_branch: archive/python-v1-final
 python_v1_archive_commit: 946073e11bf55e92364f4a4ec54ab42a81d10388
 frozen_context_ingest_donor: 0b22f6592587e9942ad5edb52c5a5bda71c5f6fe
 frozen_obsidian_semantic_views_donor: 2ec13873309b54f32db7d0b34e6267d358351582
-observed_at: 2026-09-22
+observed_at: 2026-09-23
 ---
 
 # LogicLab StateMemory Project Status
@@ -28,13 +28,13 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Field | Current value |
 | --- | --- |
 | Canonical branch | `main` |
-| GitHub default branch | still observed as `development` until the repository setting is switched |
+| GitHub default branch | `main` |
 | Production implementation | Rust V2 under `v2/` |
 | Live resident command | `statememoryd observe` |
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Issue #8 Slice 4 — authoritative generated-view cleanup and regeneration proof |
+| Current work | Core architecture stable; select the next evidence domain only from a demonstrated gap |
 
 ## Production acceptance
 
@@ -112,43 +112,34 @@ Merged migration/feature branches should be deleted after GitHub's default branc
 
 ## Current milestone
 
-Issue #8 is active.
+Issue #8 is complete.
 
-Slice 1 was accepted in PR #19 (merge `6bdc3414e6d0354892b1735cc364fab12a6a6086`) after full local verification:
+The semantic/AI OS presentation milestone was accepted through PRs #19–#22:
+
+- PR #19 / merge `6bdc3414e6d0354892b1735cc364fab12a6a6086` — owned semantic frontmatter and `StateMemory.base`;
+- PR #20 / merge `448b94b7a00d9ff1d73d39c27517357bc5232c1d` — bounded Context/Toolchain/BEAR semantic relationships and `AI OS Evidence.md`;
+- PR #21 / merge `38a842dcc62b4cb5d849303829db8694db7fd42b` — existing `computer-map` AI domain as the model-facing projection;
+- PR #22 / merge `ef820b391f52d17ad0d9668a5058effe7de302f5` — authority-gated stale runtime-view cleanup plus delete/regenerate reconstruction guarantees.
+
+Final exact-head workstation acceptance for Slice 4:
 
 ```text
+6337497b64484b4d9a962054c2c31bf898df3ab1
 PASS=61 FAIL=0 SKIP=0
-Artifacts: v2/verification/20260923T021048Z
+Artifacts: v2/verification/20260923T041814Z
 ```
 
-Accepted Slice 1 behavior:
+The StateMemory core architecture is now considered stable:
 
-- deterministic StateMemory-owned semantic frontmatter on existing generated project/runtime/system/daily notes;
-- foreign frontmatter is not claimed;
-- human files and `.obsidian/` remain untouched;
-- `Generated/Views/StateMemory.base` is generated;
-- Python V1 compatibility still compares legacy Markdown bodies exactly after removing only exact StateMemory-owned semantic headers.
+- one Rust service and one durable database;
+- `observe` for resident observation and `reconcile` for periodic composition;
+- V1 compatibility plus normalized V2 evidence;
+- optional-source coverage semantics that preserve prior evidence when sources are unavailable/degraded;
+- rebuildable human-facing semantic views;
+- Computer Map as the bounded model-facing projection;
+- BEAR/BJARKI/Allied Memory authority boundaries unchanged.
 
-Slice 2 was accepted in PR #20 (merge `448b94b7a00d9ff1d73d39c27517357bc5232c1d`). It adds bounded Context/Toolchain/BEAR semantic relationships derived only from persisted StateMemory evidence.
-
-Slice 3 was accepted in PR #21 (merge `38a842dcc62b4cb5d849303829db8694db7fd42b`). The existing read-only `computer-map` command now provides the bounded model-facing AI domain without another inventory or command.
-
-Slice 4 is the final Issue #8 acceptance phase: conservative stale generated-view cleanup under explicit source authority plus delete/regenerate proof for StateMemory-owned semantic projections.
-
-Issue #8 direction:
-
-```text
-normalized StateMemory truth
-        |
-        v
-semantic Obsidian / Bases
-human-readable projections
-model-facing projections
-```
-
-Those views must remain rebuildable from durable StateMemory evidence and must not become a second source of truth.
-
-The semantic-view donor branch may be inspected selectively, but it must not be merged wholesale.
+The next phase is not another migration. Add upstream evidence domains one at a time only when a concrete historical or diagnostic question cannot be answered with existing evidence.
 
 ## Verification
 

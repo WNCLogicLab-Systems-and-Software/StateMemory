@@ -1,6 +1,6 @@
 # StateMemory repository status
 
-Status date: 2026-09-22
+Status date: 2026-09-23
 
 ## Canonical line
 
@@ -12,9 +12,9 @@ Status date: 2026-09-22
 - Live periodic command: `statememoryd reconcile`
 - Stable periodic unit name: `logiclab-statememory-scan.service`
 - Python V1: archive/regression/reference only
-- Current milestone: Issue #8 semantic Obsidian/Base and normalized AI OS projections
+- Current milestone: core architecture stable; Phase F evidence domains are next
 
-GitHub's repository setting was still observed with `development` as the default branch when `main` was created. The repository owner should switch the GitHub default to `main`; until then, `development` and `main` must not be allowed to become competing development lines.
+GitHub now reports `main` as the default branch. `development` is no longer a canonical development line and may be removed after the normal branch-safety checks in `docs/BRANCH_POLICY.md`.
 
 ## Accepted production evidence
 
@@ -101,11 +101,20 @@ The former `development` branch should not remain a second long-lived source of 
 
 ## Current work
 
-Issue #8 — semantic Obsidian/Base presentation and normalized AI OS projections.
+The migration/core-integration phase is complete.
 
-The implementation must consume normalized durable StateMemory evidence and produce rebuildable presentation only.
+Issue #8 closed after PR #22 merged at `ef820b391f52d17ad0d9668a5058effe7de302f5`. Final exact-head workstation evidence was `PASS=61 FAIL=0 SKIP=0` with artifact `v2/verification/20260923T041814Z`.
 
-Computer Map remains a derived read-only projection, not a second database or authority.
+Accepted presentation/read-model behavior now includes:
+
+- deterministic StateMemory-owned semantic frontmatter;
+- generated `StateMemory.base` and bounded `AI OS Evidence.md`;
+- Context/Toolchain/BEAR relationships derived only from durable StateMemory evidence;
+- the existing read-only Computer Map as the model-facing AI domain;
+- authority-gated stale runtime semantic cleanup;
+- byte-identical delete/regenerate reconstruction of StateMemory-owned semantic views.
+
+Future work belongs to Phase F: add one upstream evidence domain at a time only where a documented evidence gap exists, then deepen bounded cross-domain historical diagnostics.
 
 ## Verification
 
