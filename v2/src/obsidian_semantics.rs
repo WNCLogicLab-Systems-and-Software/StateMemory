@@ -1,5 +1,12 @@
+use crate::bear_views::build_bear_presentation;
+use crate::collectors::context::{
+    CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE,
+};
+use crate::collectors::toolchain::{TOOLCHAIN_COLLECTOR_ID, TOOLCHAIN_STATE_TYPES};
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
+use crate::storage::StorageError;
+use crate::v2_storage::{get_v2_state, list_v2_coverage, list_v2_states};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -19,6 +26,13 @@ enum SemanticType {
     Provenance,
     SetupHistory,
     Daily,
+    AiOsEvidence,
+    BearDashboard,
+    BearRuntime,
+    BearAuthority,
+    BearPerformance,
+    BearProvenance,
+    BearConfiguration,
 }
 
 impl SemanticType {
@@ -32,6 +46,13 @@ impl SemanticType {
             Self::Provenance => "provenance",
             Self::SetupHistory => "setup-history",
             Self::Daily => "daily",
+            Self::AiOsEvidence => "ai-os-evidence",
+            Self::BearDashboard => "bear-dashboard",
+            Self::BearRuntime => "bear-runtime",
+            Self::BearAuthority => "bear-authority",
+            Self::BearPerformance => "bear-performance",
+            Self::BearProvenance => "bear-provenance",
+            Self::BearConfiguration => "bear-configuration",
         }
     }
 }
@@ -50,6 +71,9 @@ struct Frontmatter<'a> {
     manager: Option<&'a str>,
     scope: Option<&'a str>,
     active_on_path: Option<bool>,
+    domain: Option<&'a str>,
+    context_coverage: Option<&'a str>,
+    toolchain_coverage: Option<&'a str>,
 }
 
 pub fn render_obsidian_semantic_views(
@@ -271,6 +295,9 @@ fn render_frontmatter(input: &Frontmatter<'_>) -> String {
             if active_on_path { "true" } else { "false" }
         ));
     }
+    push_optional(&mut lines, "sm_domain", input.domain);
+    push_optional(&mut lines, "sm_context_coverage", input.context_coverage);
+    push_optional(&mut lines, "sm_toolchain_coverage", input.toolchain_coverage);
 
     lines.push("---".to_owned());
     lines.join("\n") + "\n"
@@ -366,6 +393,12 @@ properties:
     displayName: "On PATH"
   sm_date:
     displayName: "Date"
+  sm_domain:
+    displayName: "Domain"
+  sm_context_coverage:
+    displayName: "Context coverage"
+  sm_toolchain_coverage:
+    displayName: "Toolchain coverage"
   sm_observed_at:
     displayName: "Observed"
 views:
@@ -416,6 +449,19 @@ views:
     order:
       - file.name
       - sm_date
+      - sm_observed_at
+  - type: table
+    name: "AI OS"
+    filters:
+      or:
+        - 'sm_type == "ai-os-evidence"'
+        - 'sm_domain == "bear"'
+    order:
+      - file.name
+      - sm_type
+      - sm_domain
+      - sm_context_coverage
+      - sm_toolchain_coverage
       - sm_observed_at
 "#
 }
