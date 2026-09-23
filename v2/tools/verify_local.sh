@@ -404,6 +404,22 @@ assert "Gaming PC" not in serialized_ai_os, serialized_ai_os
 assert "process_cwd" not in serialized_ai_os, serialized_ai_os
 assert "vendor_model" not in serialized_ai_os, serialized_ai_os
 
+# StateMemory-owned semantic views are disposable projections. Delete them and
+# require byte-identical reconstruction from the same durable evidence.
+expected_ai_os = ai_os_text
+expected_base = base_text
+ai_os.unlink()
+base_view.unlink()
+assert not ai_os.exists(), ai_os
+assert not base_view.exists(), base_view
+
+regenerated = json.loads(subprocess.check_output(base, text=True))
+assert regenerated["overall_status"] == "healthy", regenerated
+assert ai_os.exists(), ai_os
+assert base_view.exists(), base_view
+assert ai_os.read_text(encoding="utf-8") == expected_ai_os
+assert base_view.read_text(encoding="utf-8") == expected_base
+
 (project / "Dockerfile").unlink()
 empty_base = [*base[:-1], "2026-09-21T20:01:00Z"]
 empty_result = json.loads(subprocess.check_output(empty_base, text=True))
