@@ -83,7 +83,9 @@ The semantic-view donor is still intentionally available for Issue #8.
 
 The recent BEAR repair, unified reconciliation, session/toolchain, and BJARKI Context feature branches have been merged into `development` and are not runtime dependencies. They may be deleted after branch-history housekeeping.
 
-## Current work: Issue #13
+## Current work: Issue #13 / draft PR #14
+
+Draft PR #14 contains the documentation refresh and optional-source independence regression gates. It does not change the live timer.
 
 `statememoryd reconcile` is the verified composition surface, but the installed periodic service still executes `statememoryd scan`.
 
