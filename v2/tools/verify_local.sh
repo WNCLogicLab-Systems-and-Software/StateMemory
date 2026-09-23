@@ -392,6 +392,46 @@ assert empty_v2["profiles"] == ["core", "developer"], empty_v2["profiles"]
 assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
 assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
 
+# Optional Context must not become a whole-reconcile dependency. Preserve the
+# last valid Context projection while coverage reports the missing source.
+original_context = context.read_text(encoding="utf-8")
+preserved_context = empty_v2["states"]["context-bjarki"][0]["state"]
+context.unlink()
+
+missing_context_base = [*base[:-1], "2026-09-21T20:01:10Z"]
+missing_context_result = json.loads(subprocess.check_output(missing_context_base, text=True))
+assert missing_context_result["overall_status"] == "healthy", missing_context_result
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "snapshot-v2"):
+    assert missing_context_result["adapters"][adapter]["status"] == "healthy", (adapter, missing_context_result)
+assert missing_context_result["adapters"]["context-v2"]["status"] == "healthy", missing_context_result
+assert missing_context_result["adapters"]["context-v2"]["metrics"]["coverage_status"] == "unavailable", missing_context_result
+assert missing_context_result["adapters"]["context-v2"]["metrics"]["reason_code"] == "context-snapshot-unavailable", missing_context_result
+assert missing_context_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, missing_context_result
+assert missing_context_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, missing_context_result
+missing_context_v2 = json.loads(v2.read_text(encoding="utf-8"))
+assert missing_context_v2["states"]["context-bjarki"][0]["state"] == preserved_context, missing_context_v2
+
+# Invalid/private Context is an honest degraded source, not removal authority.
+context.write_text(original_context, encoding="utf-8")
+private_context = json.loads(original_context)
+private_context["workspace"]["token"] = "must-not-persist"
+context.write_text(json.dumps(private_context), encoding="utf-8")
+
+degraded_context_base = [*base[:-1], "2026-09-21T20:01:20Z"]
+degraded_context_result = json.loads(subprocess.check_output(degraded_context_base, text=True))
+assert degraded_context_result["overall_status"] == "healthy", degraded_context_result
+for adapter in ("compatibility-v1", "core-v2", "developer-v2", "toolchain-v2", "snapshot-v2"):
+    assert degraded_context_result["adapters"][adapter]["status"] == "healthy", (adapter, degraded_context_result)
+assert degraded_context_result["adapters"]["context-v2"]["status"] == "healthy", degraded_context_result
+assert degraded_context_result["adapters"]["context-v2"]["metrics"]["coverage_status"] == "degraded", degraded_context_result
+assert degraded_context_result["adapters"]["context-v2"]["metrics"]["reason_code"] == "context-snapshot-private-field", degraded_context_result
+assert degraded_context_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, degraded_context_result
+assert degraded_context_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, degraded_context_result
+degraded_context_v2 = json.loads(v2.read_text(encoding="utf-8"))
+assert degraded_context_v2["states"]["context-bjarki"][0]["state"] == preserved_context, degraded_context_v2
+assert "must-not-persist" not in json.dumps(degraded_context_v2, sort_keys=True), degraded_context_v2
+
+context.write_text(original_context, encoding="utf-8")
 context_payload = json.loads(context.read_text(encoding="utf-8"))
 context_payload["context_id"] = "ctx-verifier-next"
 context_payload["generated_at"] = "2026-09-21T20:02:00Z"
