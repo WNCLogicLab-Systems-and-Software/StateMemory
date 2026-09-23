@@ -153,6 +153,7 @@ def main() -> int:
         "developer-v2",
         "toolchain-v2",
         "context-v2",
+        "local-ai-v2",
         "snapshot-v2",
     )
     adapter_statuses = {
