@@ -321,6 +321,11 @@ def run_json_command(command: list[str], *, cwd: Path) -> dict[str, Any]:
     }
 
 
+SEMANTIC_RECONCILE_ONLY_PATHS = {
+    "Systems/AI OS Evidence.md",
+}
+
+
 def compare_trees(left: Path, right: Path) -> dict[str, Any]:
     left_files = tree_hashes(left)
     right_files = tree_hashes(right)
@@ -337,6 +342,7 @@ def compare_trees(left: Path, right: Path) -> dict[str, Any]:
         "equal": not differences and len(left_files) == len(right_files),
         "scan_files": len(left_files),
         "reconcile_files": len(right_files),
+        "ignored_reconcile_only_semantic_paths": sorted(SEMANTIC_RECONCILE_ONLY_PATHS),
         "differences": differences,
     }
 
@@ -346,9 +352,31 @@ def tree_hashes(root: Path) -> dict[str, str]:
         return {}
     result = {}
     for path in sorted(root.rglob("*")):
-        if path.is_file():
-            result[path.relative_to(root).as_posix()] = sha256_file(path)
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if relative in SEMANTIC_RECONCILE_ONLY_PATHS:
+            continue
+        payload = path.read_bytes()
+        if path.suffix == ".md":
+            payload = strip_statememory_semantic_frontmatter(payload)
+        result[relative] = hashlib.sha256(payload).hexdigest()
     return result
+
+
+def strip_statememory_semantic_frontmatter(data: bytes) -> bytes:
+    marker = b"---\n"
+    if not data.startswith(marker):
+        return data
+    closing = data.find(b"\n---\n", len(marker))
+    if closing < 0:
+        return data
+    header = data[len(marker):closing].splitlines()
+    if b'sm_schema: "statememory.obsidian.v1"' not in header:
+        return data
+    if b"sm_generated: true" not in header:
+        return data
+    return data[closing + 5:]
 
 
 def sha256_file(path: Path) -> str:

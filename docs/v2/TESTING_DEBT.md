@@ -690,22 +690,31 @@ Issue #8 owns these presentation-only gates. Semantic views must remain rebuilda
 
 ### Slice 1 — owned semantic frontmatter and StateMemory Base
 
-- [ ] Rust unit tests verify the StateMemory frontmatter schema is deterministic and narrow
-- [ ] existing StateMemory-owned Markdown bodies are preserved when semantic frontmatter is added/refreshed
-- [ ] foreign/human frontmatter is never replaced by the semantic annotation pass
-- [ ] files outside the configured `Generated/` tree remain byte-for-byte unchanged
-- [ ] `.obsidian/` configuration remains untouched
-- [ ] `Generated/Views/StateMemory.base` is generated deterministically
-- [ ] project semantic metadata reuses existing human-owned project category/status metadata
-- [ ] runtime semantic metadata reuses existing normalized runtime identity/manager/scope facts
-- [ ] Python V1 compatibility parity still compares legacy Markdown bodies exactly after stripping only exact StateMemory-owned Rust frontmatter
-- [ ] shadow presentation parity strips only exact StateMemory-owned Rust frontmatter and still detects all other Markdown differences
+- [x] Rust unit tests verify the StateMemory frontmatter schema is deterministic and narrow — PR #19; full verifier `PASS=61 FAIL=0 SKIP=0`
+- [x] existing StateMemory-owned Markdown bodies are preserved when semantic frontmatter is added/refreshed — PR #19
+- [x] foreign/human frontmatter is never replaced by the semantic annotation pass — PR #19
+- [x] files outside the configured `Generated/` tree remain byte-for-byte unchanged — repository integration gate in PR #19
+- [x] `.obsidian/` configuration remains untouched — repository integration gate in PR #19
+- [x] `Generated/Views/StateMemory.base` is generated deterministically — PR #19
+- [x] project semantic metadata reuses existing human-owned project category/status metadata — PR #19
+- [x] runtime semantic metadata reuses existing normalized runtime identity/manager/scope facts — PR #19
+- [x] Python V1 compatibility parity still compares legacy Markdown bodies exactly after stripping only exact StateMemory-owned Rust frontmatter — PR #19
+- [x] shadow presentation parity strips only exact StateMemory-owned Rust frontmatter and still detects all other Markdown differences — PR #19
+- [x] full local verifier passes with zero failures — `v2/verification/20260923T021048Z`, `PASS=61 FAIL=0 SKIP=0`
+
+### Slice 2 — durable evidence relationships
+
+- [ ] annotate/link bounded BEAR-generated presentations after BEAR rendering without copying BEAR authority state
+- [ ] expose Context coverage plus retained bounded Context projection from StateMemory V2 only
+- [ ] expose Toolchain coverage plus aggregate durable state counts without copying source paths/payloads
+- [ ] generate one bounded `Generated/Systems/AI OS Evidence.md` view from persisted StateMemory evidence
+- [ ] missing/degraded Context remains visibly unavailable/degraded while retained projection is labeled as retained evidence
+- [ ] rejected/private Context values never appear in semantic output
+- [ ] semantic rendering remains presentation-only and cannot turn reconciliation data health into execution authority
 - [ ] full local verifier passes with zero failures
 
 ### Later Issue #8 slices
 
-- [ ] annotate/link bounded BEAR-generated presentations after BEAR rendering without copying BEAR authority state
-- [ ] expose bounded Context and Toolchain relationships from normalized durable V2 evidence
 - [ ] extend Computer Map only from normalized StateMemory domains already persisted with explicit coverage
 - [ ] add model-facing projection(s) over the same normalized evidence rather than a separate AI inventory
 - [ ] stale semantic artifacts clean up only under authoritative source coverage

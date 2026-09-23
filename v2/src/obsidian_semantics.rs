@@ -1,5 +1,10 @@
+use crate::bear_views::build_bear_presentation;
+use crate::collectors::context::{CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE};
+use crate::collectors::toolchain::{TOOLCHAIN_COLLECTOR_ID, TOOLCHAIN_STATE_TYPES};
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
+use crate::storage::StorageError;
+use crate::v2_storage::{get_v2_state, list_v2_coverage, list_v2_states};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -19,6 +24,13 @@ enum SemanticType {
     Provenance,
     SetupHistory,
     Daily,
+    AiOsEvidence,
+    BearDashboard,
+    BearRuntime,
+    BearAuthority,
+    BearPerformance,
+    BearProvenance,
+    BearConfiguration,
 }
 
 impl SemanticType {
@@ -32,6 +44,13 @@ impl SemanticType {
             Self::Provenance => "provenance",
             Self::SetupHistory => "setup-history",
             Self::Daily => "daily",
+            Self::AiOsEvidence => "ai-os-evidence",
+            Self::BearDashboard => "bear-dashboard",
+            Self::BearRuntime => "bear-runtime",
+            Self::BearAuthority => "bear-authority",
+            Self::BearPerformance => "bear-performance",
+            Self::BearProvenance => "bear-provenance",
+            Self::BearConfiguration => "bear-configuration",
         }
     }
 }
@@ -50,6 +69,9 @@ struct Frontmatter<'a> {
     manager: Option<&'a str>,
     scope: Option<&'a str>,
     active_on_path: Option<bool>,
+    domain: Option<&'a str>,
+    context_coverage: Option<&'a str>,
+    toolchain_coverage: Option<&'a str>,
 }
 
 pub fn render_obsidian_semantic_views(
@@ -215,6 +237,279 @@ pub fn render_obsidian_semantic_views(
     Ok(generated)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconciliationSemanticResult {
+    pub status: &'static str,
+    pub generated_files: usize,
+    pub touched_files: usize,
+}
+
+impl ReconciliationSemanticResult {
+    fn failed() -> Self {
+        Self {
+            status: "failed",
+            generated_files: 0,
+            touched_files: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum SemanticViewError {
+    Storage(StorageError),
+    Io(std::io::Error),
+}
+
+impl From<StorageError> for SemanticViewError {
+    fn from(value: StorageError) -> Self {
+        Self::Storage(value)
+    }
+}
+
+impl From<std::io::Error> for SemanticViewError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl std::fmt::Display for SemanticViewError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SemanticViewError {}
+
+pub fn render_reconciliation_semantic_views_safely(
+    generated_root: &Path,
+    database_path: &Path,
+    observed_at: &str,
+) -> ReconciliationSemanticResult {
+    render_reconciliation_semantic_views(generated_root, database_path, observed_at)
+        .unwrap_or_else(|_| ReconciliationSemanticResult::failed())
+}
+
+fn render_reconciliation_semantic_views(
+    generated_root: &Path,
+    database_path: &Path,
+    observed_at: &str,
+) -> Result<ReconciliationSemanticResult, SemanticViewError> {
+    let coverage = list_v2_coverage(database_path)?;
+    let context_coverage = coverage_status(&coverage, CONTEXT_COLLECTOR_ID);
+    let toolchain_coverage = coverage_status(&coverage, TOOLCHAIN_COLLECTOR_ID);
+    let context = get_v2_state(database_path, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)?;
+
+    let mut toolchain_counts = BTreeMap::<String, usize>::new();
+    for state_type in TOOLCHAIN_STATE_TYPES {
+        toolchain_counts.insert(
+            (*state_type).to_owned(),
+            list_v2_states(database_path, state_type)?.len(),
+        );
+    }
+
+    let bear = build_bear_presentation(database_path, 50)?;
+    let mut touched = Vec::<PathBuf>::new();
+    let mut generated_files = 0_usize;
+
+    let evidence_path = generated_root.join("Systems").join("AI OS Evidence.md");
+    let evidence_body = ai_os_evidence_markdown(&AiOsEvidenceInput {
+        observed_at,
+        context_coverage: &context_coverage,
+        toolchain_coverage: &toolchain_coverage,
+        context: context.as_ref(),
+        toolchain_counts: &toolchain_counts,
+        bear_profile: bear.active_profile.as_deref(),
+        bear_service_health: bear.service_health.len(),
+        bear_events: bear.recent_events.len(),
+    });
+    if write_owned_semantic_page(
+        &evidence_path,
+        Frontmatter {
+            semantic_type: Some(SemanticType::AiOsEvidence),
+            observed_at,
+            domain: Some("ai-os"),
+            context_coverage: Some(&context_coverage),
+            toolchain_coverage: Some(&toolchain_coverage),
+            ..Frontmatter::default()
+        },
+        &evidence_body,
+        &mut touched,
+    )? {
+        generated_files += 1;
+    }
+
+    for (relative, semantic_type) in [
+        ("Dashboard.md", SemanticType::BearDashboard),
+        ("Systems/BEAR Runtime.md", SemanticType::BearRuntime),
+        ("Systems/Resource Authority.md", SemanticType::BearAuthority),
+        (
+            "Systems/Performance Baselines.md",
+            SemanticType::BearPerformance,
+        ),
+        ("Provenance/Timeline.md", SemanticType::BearProvenance),
+        ("Provenance/Recent Changes.md", SemanticType::BearProvenance),
+        ("Provenance/BEAR Events.md", SemanticType::BearProvenance),
+        (
+            "Provenance/Configuration Changes.md",
+            SemanticType::BearConfiguration,
+        ),
+    ] {
+        annotate(
+            &generated_root.join(relative),
+            Frontmatter {
+                semantic_type: Some(semantic_type),
+                observed_at,
+                domain: Some("bear"),
+                ..Frontmatter::default()
+            },
+            &mut touched,
+        )?;
+    }
+
+    let base_path = generated_root.join("Views").join("StateMemory.base");
+    let base_existed = base_path.is_file();
+    atomic_write(&base_path, state_memory_base())?;
+    if !base_existed {
+        generated_files += 1;
+    }
+    touched.push(base_path);
+
+    Ok(ReconciliationSemanticResult {
+        status: "healthy",
+        generated_files,
+        touched_files: touched.len(),
+    })
+}
+
+fn write_owned_semantic_page(
+    path: &Path,
+    frontmatter: Frontmatter<'_>,
+    body: &str,
+    touched: &mut Vec<PathBuf>,
+) -> std::io::Result<bool> {
+    if path.is_file() {
+        let existing = fs::read_to_string(path)?;
+        if existing.starts_with("---\n") && without_owned_frontmatter(&existing).is_none() {
+            return Ok(false);
+        }
+    }
+
+    atomic_write(path, &(render_frontmatter(&frontmatter) + body))?;
+    touched.push(path.to_path_buf());
+    Ok(true)
+}
+
+fn coverage_status(coverage: &[crate::v2_storage::V2CoverageRecord], collector_id: &str) -> String {
+    coverage
+        .iter()
+        .find(|record| record.collector_id == collector_id)
+        .map(|record| record.coverage_status.clone())
+        .unwrap_or_else(|| "not-recorded".to_owned())
+}
+
+struct AiOsEvidenceInput<'a> {
+    observed_at: &'a str,
+    context_coverage: &'a str,
+    toolchain_coverage: &'a str,
+    context: Option<&'a Value>,
+    toolchain_counts: &'a BTreeMap<String, usize>,
+    bear_profile: Option<&'a str>,
+    bear_service_health: usize,
+    bear_events: usize,
+}
+
+fn ai_os_evidence_markdown(input: &AiOsEvidenceInput<'_>) -> String {
+    let profile = nested_string(input.context, &["profile", "profile_id"]).unwrap_or("—");
+    let active_project =
+        nested_string(input.context, &["active_project", "project_id"]).unwrap_or("—");
+    let detected_project =
+        nested_string(input.context, &["detected_project", "project_id"]).unwrap_or("—");
+    let detected_confidence =
+        nested_string(input.context, &["detected_project", "confidence"]).unwrap_or("unknown");
+    let context_health = nested_string(input.context, &["health", "status"]).unwrap_or("unknown");
+
+    let mut lines = vec![
+        "# 🧭 AI OS Evidence".to_owned(),
+        String::new(),
+        "[[Generated/Dashboard|System Dashboard]] · [[Generated/Systems/System Provenance|System Provenance]] · [[Generated/Systems/Kubuntu Workstation|Workstation]]".to_owned(),
+        String::new(),
+        "> Generated by LogicLab StateMemory from durable, bounded evidence. Presentation only; this page is not execution authority.".to_owned(),
+        String::new(),
+        "## Current Context evidence".to_owned(),
+        String::new(),
+        format!(
+            "- Coverage: **{}**",
+            markdown_text(input.context_coverage)
+        ),
+        format!("- Retained profile evidence: {}", markdown_text(profile)),
+        format!(
+            "- Retained active-project evidence: {}",
+            markdown_text(active_project)
+        ),
+        format!(
+            "- Retained detected-project evidence: {} ({})",
+            markdown_text(detected_project),
+            markdown_text(detected_confidence)
+        ),
+        format!("- Context health: {}", markdown_text(context_health)),
+        String::new(),
+        "## Developer toolchain evidence".to_owned(),
+        String::new(),
+        format!(
+            "- Coverage: **{}**",
+            markdown_text(input.toolchain_coverage)
+        ),
+        String::new(),
+        "| Durable evidence type | Current records |".to_owned(),
+        "|---|---:|".to_owned(),
+    ];
+
+    for (state_type, count) in input.toolchain_counts {
+        lines.push(format!("| {} | {} |", markdown_text(state_type), count));
+    }
+
+    lines.extend([
+        String::new(),
+        "## BEAR provenance".to_owned(),
+        String::new(),
+        format!(
+            "- Latest curated operating profile: **{}**",
+            markdown_text(input.bear_profile.unwrap_or("unknown"))
+        ),
+        format!(
+            "- Tracked service-health states: **{}**",
+            input.bear_service_health
+        ),
+        format!(
+            "- Recent curated provenance events: **{}**",
+            input.bear_events
+        ),
+        "- [[Generated/Systems/BEAR Runtime|BEAR Runtime]]".to_owned(),
+        "- [[Generated/Systems/Resource Authority|Resource Authority]]".to_owned(),
+        "- [[Generated/Provenance/BEAR Events|BEAR Events]]".to_owned(),
+        String::new(),
+        format!("Generated: {}", markdown_text(input.observed_at)),
+        String::new(),
+    ]);
+
+    lines.join("\n")
+}
+
+fn nested_string<'a>(value: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {
+    let mut current = value?;
+    for key in path {
+        current = current.get(*key)?;
+    }
+    current.as_str().filter(|value| !value.is_empty())
+}
+
+fn markdown_text(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").replace('|', "\\|")
+}
+
 fn annotate(
     path: &Path,
     frontmatter: Frontmatter<'_>,
@@ -271,6 +566,13 @@ fn render_frontmatter(input: &Frontmatter<'_>) -> String {
             if active_on_path { "true" } else { "false" }
         ));
     }
+    push_optional(&mut lines, "sm_domain", input.domain);
+    push_optional(&mut lines, "sm_context_coverage", input.context_coverage);
+    push_optional(
+        &mut lines,
+        "sm_toolchain_coverage",
+        input.toolchain_coverage,
+    );
 
     lines.push("---".to_owned());
     lines.join("\n") + "\n"
@@ -366,6 +668,12 @@ properties:
     displayName: "On PATH"
   sm_date:
     displayName: "Date"
+  sm_domain:
+    displayName: "Domain"
+  sm_context_coverage:
+    displayName: "Context coverage"
+  sm_toolchain_coverage:
+    displayName: "Toolchain coverage"
   sm_observed_at:
     displayName: "Observed"
 views:
@@ -417,6 +725,19 @@ views:
       - file.name
       - sm_date
       - sm_observed_at
+  - type: table
+    name: "AI OS"
+    filters:
+      or:
+        - 'sm_type == "ai-os-evidence"'
+        - 'sm_domain == "bear"'
+    order:
+      - file.name
+      - sm_type
+      - sm_domain
+      - sm_context_coverage
+      - sm_toolchain_coverage
+      - sm_observed_at
 "#
 }
 
@@ -437,6 +758,9 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::{initialize_database, record_external_event, NewExternalEvent};
+    use crate::v2_storage::{initialize_v2_extension, put_v2_coverage, put_v2_state};
+    use serde_json::json;
     use tempfile::tempdir;
 
     fn write(path: &Path, content: &str) {
@@ -597,5 +921,195 @@ sm_active_on_path: true\n\
 
         let foreign = "---\nsm_generated: true\n---\n# Demo\n";
         assert_eq!(without_owned_frontmatter(foreign), None);
+    }
+
+    #[test]
+    fn reconciliation_semantics_use_only_durable_bounded_evidence() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_coverage(
+            &database,
+            CONTEXT_COLLECTOR_ID,
+            "healthy",
+            "2026-09-22T21:30:00-04:00",
+            None,
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            TOOLCHAIN_COLLECTOR_ID,
+            "healthy",
+            "2026-09-22T21:30:00-04:00",
+            None,
+        )
+        .unwrap();
+
+        put_v2_state(
+            &database,
+            CONTEXT_STATE_TYPE,
+            CONTEXT_STATE_SUBJECT,
+            "2026-09-22T21:30:00-04:00",
+            &json!({
+                "machine": {
+                    "id": "gaming-pc",
+                    "recognition": "automatic",
+                    "enrollment_status": "enrolled"
+                },
+                "profile": {"profile_id": "development"},
+                "active_project": {
+                    "project_id": "demo",
+                    "source": "explicit",
+                    "confidence": "authoritative"
+                },
+                "detected_project": {
+                    "project_id": "demo",
+                    "confidence": "high",
+                    "ambiguous": false
+                },
+                "health": {"status": "current"}
+            }),
+        )
+        .unwrap();
+
+        put_v2_state(
+            &database,
+            "developer-toolchain-mise",
+            "mise:node",
+            "2026-09-22T21:30:00-04:00",
+            &json!({
+                "tool": "node",
+                "version": "22.14.0"
+            }),
+        )
+        .unwrap();
+
+        let bear_details = json!({
+            "previous_profile": "balanced",
+            "profile": "performance",
+            "activation": "manual"
+        });
+        record_external_event(
+            &database,
+            NewExternalEvent {
+                occurred_at: "2026-09-22T21:30:01-04:00",
+                recorded_at: "2026-09-22T21:30:01-04:00",
+                event_type: "profile.activated",
+                category: "operating-profile",
+                subject: "BEAR",
+                source: "bear",
+                observation_type: "reported",
+                confidence: "direct",
+                source_event_id: "semantic-test-bear-profile",
+                before_state: None,
+                after_state: None,
+                details: Some(&bear_details),
+            },
+        )
+        .unwrap();
+
+        let bear_runtime = generated.join("Systems/BEAR Runtime.md");
+        let dashboard = generated.join("Dashboard.md");
+        let foreign_authority = generated.join("Systems/Resource Authority.md");
+        write(&bear_runtime, "# BEAR Runtime\n\nBody stays.\n");
+        write(&dashboard, "# Dashboard\n");
+        let foreign = "---\nhuman: true\n---\n# Human authority note\n";
+        write(&foreign_authority, foreign);
+
+        let result = render_reconciliation_semantic_views(
+            &generated,
+            &database,
+            "2026-09-22T21:31:00-04:00",
+        )
+        .unwrap();
+
+        assert_eq!(result.status, "healthy");
+        assert_eq!(result.generated_files, 2);
+
+        let evidence = fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
+        assert!(evidence.contains("sm_type: \"ai-os-evidence\""));
+        assert!(evidence.contains("sm_context_coverage: \"healthy\""));
+        assert!(evidence.contains("sm_toolchain_coverage: \"healthy\""));
+        assert!(evidence.contains("Retained profile evidence: development"));
+        assert!(evidence.contains("Retained active-project evidence: demo"));
+        assert!(evidence.contains("developer-toolchain-mise"));
+        assert!(evidence.contains("Latest curated operating profile: **performance**"));
+
+        // The semantic view summarizes durable state; it does not dump the
+        // underlying Context identity or toolchain state payload.
+        assert!(!evidence.contains("gaming-pc"));
+        assert!(!evidence.contains("22.14.0"));
+
+        let bear_runtime_text = fs::read_to_string(&bear_runtime).unwrap();
+        assert!(bear_runtime_text.contains("sm_type: \"bear-runtime\""));
+        assert!(bear_runtime_text.contains("sm_domain: \"bear\""));
+        assert!(bear_runtime_text.contains("Body stays."));
+
+        assert_eq!(fs::read_to_string(&foreign_authority).unwrap(), foreign);
+
+        let base = fs::read_to_string(generated.join("Views/StateMemory.base")).unwrap();
+        assert!(base.contains("name: \"AI OS\""));
+        assert!(base.contains("sm_context_coverage"));
+        assert!(base.contains("sm_toolchain_coverage"));
+    }
+
+    #[test]
+    fn context_coverage_degrades_without_erasing_retained_projection() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_state(
+            &database,
+            CONTEXT_STATE_TYPE,
+            CONTEXT_STATE_SUBJECT,
+            "2026-09-22T21:30:00-04:00",
+            &json!({
+                "profile": {"profile_id": "development"},
+                "active_project": {
+                    "project_id": "demo",
+                    "source": "explicit",
+                    "confidence": "authoritative"
+                },
+                "detected_project": {
+                    "project_id": "demo",
+                    "confidence": "high",
+                    "ambiguous": false
+                },
+                "health": {"status": "current"}
+            }),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            CONTEXT_COLLECTOR_ID,
+            "degraded",
+            "2026-09-22T21:31:00-04:00",
+            Some("context-snapshot-private-field"),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            TOOLCHAIN_COLLECTOR_ID,
+            "unavailable",
+            "2026-09-22T21:31:00-04:00",
+            Some("mise-not-installed"),
+        )
+        .unwrap();
+
+        render_reconciliation_semantic_views(&generated, &database, "2026-09-22T21:31:00-04:00")
+            .unwrap();
+
+        let evidence = fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
+        assert!(evidence.contains("sm_context_coverage: \"degraded\""));
+        assert!(evidence.contains("sm_toolchain_coverage: \"unavailable\""));
+        assert!(evidence.contains("Coverage: **degraded**"));
+        assert!(evidence.contains("Retained profile evidence: development"));
+        assert!(evidence.contains("Retained active-project evidence: demo"));
     }
 }
