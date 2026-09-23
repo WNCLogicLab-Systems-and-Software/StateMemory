@@ -6,7 +6,7 @@ StateMemory uses a small set of branch roles so historical experiments do not co
 
 `main` is the canonical source for new StateMemory work.
 
-The former `development` line was the migration/integration branch used while Rust V2 and unified reconciliation were being proven. It should not become a second long-lived source of truth after the GitHub default branch is changed to `main`.
+The former `development` line was the migration/integration branch used while Rust V2 and unified reconciliation were being proven. GitHub now uses `main` as the default branch, so `development` is no longer a canonical development line.
 
 ## Permanent archives
 
@@ -23,7 +23,7 @@ Keep until their remaining donor value is exhausted:
 
 - `integration/stage0-statememory-v1` — unique Stage-0 history/recovery material.
 - `feature/context-provenance-ingest-v0.1` — unique Context-ingest donor material.
-- `feature/obsidian-semantic-views-v1` — unique semantic-view donor for Issue #8.
+- `feature/obsidian-semantic-views-v1` — unique semantic-view donor/history used selectively by completed Issue #8.
 
 Do not merge these wholesale. Port only justified behavior into current code with current tests/privacy/authority rules.
 
@@ -42,16 +42,15 @@ feature/live-reconcile-shadow-gate-v1
 feature/session-toolchain-observation-v1
 feature/typed-obsidian-metadata-v0.1
 feature/unified-v2-reconciliation-v1
+feature/semantic-ai-os-projections-v1
+feature/semantic-evidence-relationships-v1
+feature/computer-map-ai-projection-v1
+feature/semantic-regeneration-cleanup-v1
 v2/rust-foundation
 master
 ```
 
-`development` may also be removed after:
-
-1. GitHub default branch is `main`;
-2. local checkouts have switched to `main`;
-3. no open PR targets `development`;
-4. `main` is verified to contain the accepted Rust/live-reconcile history.
+`development` may also be removed after local checkouts have switched to `main`, no open PR targets `development`, and a final comparison confirms it has no unique unclassified commits. The GitHub default branch is already `main`.
 
 ## Cleanup rule
 
@@ -61,6 +60,7 @@ A branch with unique commits must be preserved or explicitly classified before d
 
 ## Current development order
 
-1. Issue #8 — semantic Obsidian/Base and normalized AI OS projections.
-2. Small upstream-first evidence adapters only where a demonstrated gap remains.
-3. Any service-affecting change requires repository verification plus explicit real-machine rollout/rollback evidence.
+1. Core migration/integration through Issue #8 is complete.
+2. Add small upstream-first evidence adapters only where a demonstrated historical/diagnostic gap remains.
+3. Strengthen bounded cross-domain historical correlation as source coverage supports it.
+4. Any service-affecting change requires repository verification plus explicit real-machine rollout/rollback evidence.
