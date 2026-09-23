@@ -187,6 +187,9 @@ fn snapshot_profiles(
     if has_domain("personal-desktop-") {
         profiles.insert("personal-desktop");
     }
+    if has_domain("ai-") {
+        profiles.insert("ai");
+    }
 
     profiles.into_iter().collect()
 }
@@ -302,6 +305,32 @@ mod tests {
             snapshot["coverage"]["developer-descriptors"]["coverage_status"],
             "healthy"
         );
+    }
+
+    #[test]
+    fn ai_coverage_advertises_ai_profile_without_model_state() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_coverage(
+            &database,
+            "ai-ollama-installed",
+            "unavailable",
+            "2026-09-23T00:00:00Z",
+            Some("ollama-http-unavailable"),
+        )
+        .unwrap();
+
+        let snapshot = build_v2_snapshot(&database, "2026-09-23T00:00:01Z").unwrap();
+
+        assert_eq!(snapshot["profiles"], json!(["ai", "core"]));
+        assert!(snapshot["states"]
+            .as_object()
+            .unwrap()
+            .get("ai-ollama-model")
+            .is_none());
     }
 
     #[test]
