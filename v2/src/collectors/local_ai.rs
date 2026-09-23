@@ -147,6 +147,7 @@ fn fetch_json(curl: &Path, url: &str) -> Result<Value, String> {
     }
 
     let output = Command::new(curl)
+        .arg("--disable")
         .arg("--silent")
         .arg("--show-error")
         .arg("--fail")
@@ -398,5 +399,36 @@ esac
         );
         assert_eq!(result.running.coverage_status, "unavailable");
         assert!(result.evidence.is_empty());
+    }
+
+    #[test]
+    fn curl_transport_disables_default_config_and_bypasses_proxies() {
+        let root = tempdir().unwrap();
+        let curl = root.path().join("curl");
+        fs::write(
+            &curl,
+            r#"#!/bin/sh
+[ "$1" = "--disable" ] || exit 97
+previous=""
+saw_noproxy=0
+for argument in "$@"; do
+  if [ "$previous" = "--noproxy" ] && [ "$argument" = "*" ]; then
+    saw_noproxy=1
+  fi
+  previous="$argument"
+done
+[ "$saw_noproxy" -eq 1 ] || exit 98
+printf '%s\n' '{"models":[]}'
+"#,
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&curl).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&curl, permissions).unwrap();
+
+        let result = collect_ollama_from(Some(&curl), "http://127.0.0.1:11434");
+
+        assert_eq!(result.installed.coverage_status, "healthy");
+        assert_eq!(result.running.coverage_status, "healthy");
     }
 }
