@@ -8,6 +8,7 @@ use crate::context_scan::{run_context_scan_deferred_snapshot, ContextScanResult}
 use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
+use crate::obsidian_semantics::render_reconciliation_semantic_views_safely;
 use crate::scan::{run_scan, ScanResult};
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
@@ -165,7 +166,7 @@ where
         code: "invalid_observed_at",
     })?;
 
-    let compatibility = match run_scan(database_path, config, observed_at, runtime_search_path) {
+    let mut compatibility = match run_scan(database_path, config, observed_at, runtime_search_path) {
         Ok(result) => {
             let bear_generated_files =
                 render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
@@ -198,6 +199,30 @@ where
             Ok(result) => AdapterOutcome::healthy(context_metrics(&result)),
             Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
         };
+
+    let semantic = render_reconciliation_semantic_views_safely(
+        &config.generated_root,
+        database_path,
+        observed_at,
+    );
+    if let Some(metrics) = compatibility.metrics.as_mut().and_then(Value::as_object_mut) {
+        let generated_files = metrics
+            .get("generated_files")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        metrics.insert(
+            "generated_files".to_owned(),
+            json!(generated_files + semantic.generated_files as u64),
+        );
+        metrics.insert(
+            "semantic_projection".to_owned(),
+            json!({
+                "status": semantic.status,
+                "generated_files": semantic.generated_files,
+                "touched_files": semantic.touched_files,
+            }),
+        );
+    }
 
     let snapshot_path = database_path
         .parent()
