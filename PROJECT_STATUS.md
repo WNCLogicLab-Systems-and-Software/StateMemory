@@ -34,7 +34,7 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Issue #24 — Local AI / Ollama evidence v1 |
+| Current work | Issue #24 — Local AI / Ollama Evidence v1 accepted candidate at `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`; pending merge review |
 
 ## Production acceptance
 
@@ -141,7 +141,7 @@ The StateMemory core architecture is now considered stable:
 
 The next phase is not another migration. Add upstream evidence domains one at a time only when a concrete historical or diagnostic question cannot be answered with existing evidence.
 
-Issue #24 is the first Phase F slice: bounded Ollama installed/running model evidence from Ollama's local read-only API. It must remain optional, V2-only, privacy-allowlisted, independently coverage-gated per endpoint, and consumed through the existing Computer Map AI domain rather than a second inventory.
+Issue #24 / Local AI / Ollama Evidence v1 is an accepted merge-review candidate. The verified source SHA is `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`, with canonical verifier evidence `v2/verification/20260923T054953Z` (`PASS=61 FAIL=0 SKIP=0`) plus real-workstation Ollama acceptance. It remains a bounded optional-source, V2-only evidence adapter; Ollama remains live runtime/model authority, StateMemory remains observation/provenance/history only, and Computer Map consumes persisted StateMemory evidence. Acceptance of this slice does not authorize another Phase F adapter; future evidence domains still require a concrete historical or diagnostic need.
 
 ## Verification
 
