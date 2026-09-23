@@ -2651,6 +2651,9 @@ PY
 
   run_step "Reconcile promotion evidence tool help" \
     python3 "$V2/tools/reconcile_promotion_check.py" --help || true
+
+  run_step "Reconcile cutover bundle tool help" \
+    python3 "$V2/tools/reconcile_cutover_bundle.py" --help || true
 else
   skip_step "scan dry-run smoke" "debug binary was not built"
   skip_step "scan dry-run leaves database absent" "debug binary was not built"
@@ -2697,6 +2700,7 @@ else
   skip_step "Core invalid timestamp non-mutation" "debug binary was not built"
   skip_step "systemd install dry-run" "debug binary was not built"
   skip_step "Reconcile promotion evidence tool help" "debug binary was not built"
+  skip_step "Reconcile cutover bundle tool help" "debug binary was not built"
 fi
 
 if python3 -c 'import pytest' >/dev/null 2>&1; then
