@@ -72,10 +72,7 @@ pub fn collect_ollama(curl_override: Option<&Path>) -> LocalAiCollectorResult {
     collect_ollama_from(curl_override, DEFAULT_OLLAMA_BASE_URL)
 }
 
-pub fn collect_ollama_from(
-    curl_override: Option<&Path>,
-    base_url: &str,
-) -> LocalAiCollectorResult {
+pub fn collect_ollama_from(curl_override: Option<&Path>, base_url: &str) -> LocalAiCollectorResult {
     let curl = curl_override
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("curl"));
@@ -326,10 +323,7 @@ fn required_text(value: Option<&Value>, max_bytes: usize) -> Result<String, &'st
     let text = value
         .and_then(Value::as_str)
         .ok_or("ollama-response-contract-invalid")?;
-    if text.is_empty()
-        || text.len() > max_bytes
-        || text.chars().any(char::is_control)
-    {
+    if text.is_empty() || text.len() > max_bytes || text.chars().any(char::is_control) {
         return Err("ollama-response-contract-invalid");
     }
     Ok(text.to_owned())
@@ -385,7 +379,7 @@ esac
         assert!(result.running.authoritative);
         assert_eq!(result.evidence.len(), 2);
 
-        let serialized = serde_json::to_string(&result.evidence).unwrap();
+        let serialized = serde_json::to_string(&local_ai_preview_to_json(&result)).unwrap();
         assert!(!serialized.contains("template"));
         assert!(!serialized.contains("system"));
         assert!(!serialized.contains("prompt"));
