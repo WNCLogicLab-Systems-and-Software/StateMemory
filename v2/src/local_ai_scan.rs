@@ -223,11 +223,11 @@ mod tests {
         let ps_command = if fail_ps {
             "exit 22".to_owned()
         } else {
-            format!("cat {}", shell_quote_path(&ps_path))
+            format!("cat {}", ps_path.display())
         };
         let script = format!(
             "#!/bin/sh\ncase \"$*\" in\n  *\"/api/tags\") cat {} ;;\n  *\"/api/ps\") {} ;;\n  *) exit 22 ;;\nesac\n",
-            shell_quote_path(&tags_path),
+            tags_path.display(),
             ps_command
         );
         fs::write(path, script).unwrap();
@@ -236,9 +236,6 @@ mod tests {
         fs::set_permissions(path, permissions).unwrap();
     }
 
-    fn shell_quote_path(path: &Path) -> String {
-        format!("'{}'", path.to_string_lossy().replace('\\'', "'\\''"))
-    }
 
     fn tags(model: &str) -> String {
         json!({
