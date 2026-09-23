@@ -13,7 +13,7 @@ use crate::obsidian_semantics::render_obsidian_semantic_views;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
 use crate::project_views::{render_project_base_views, render_project_metadata_views};
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
-use crate::runtime_views::render_runtime_views;
+use crate::runtime_views::render_runtime_views_with_cleanup;
 use crate::setup_history_views::render_setup_history_view;
 use crate::snapshot::{
     persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput, SnapshotError,
@@ -373,6 +373,10 @@ pub fn run_scan_with_specs(
         && project_result.complete
         && project_environment_result.complete
         && project_environment_result.status.as_deref() != Some("disabled");
+    let runtime_view_cleanup_authoritative = project_environment_complete
+        && manager_results.iter().all(|result| {
+            result.complete && result.status.as_deref() != Some("disabled")
+        });
     let project_venv_subjects = current_by_source
         .get("project-venv")
         .cloned()
@@ -405,11 +409,12 @@ pub fn run_scan_with_specs(
     let recent_provenance_events =
         list_events_by_types(database_path, &provenance_event_types, 30)?;
 
-    let mut generated_paths = render_runtime_views(
+    let mut generated_paths = render_runtime_views_with_cleanup(
         &config.generated_root,
         observed_at,
         &runtimes,
         &daily_events,
+        runtime_view_cleanup_authoritative,
     )?
     .into_iter()
     .collect::<HashSet<_>>();
