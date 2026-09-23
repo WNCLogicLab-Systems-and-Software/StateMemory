@@ -468,9 +468,13 @@ subprocess.check_call(
     ]
 )
 scan_unit = (unit_dir / "logiclab-statememory-scan.service").read_text(encoding="utf-8")
-assert " reconcile" in scan_unit
-assert "ExecStart=" in scan_unit
-assert " statememoryd\" scan" not in scan_unit
+scan_exec = next(
+    line.strip()
+    for line in scan_unit.splitlines()
+    if line.strip().startswith("ExecStart=")
+)
+assert scan_exec.endswith(" reconcile"), scan_exec
+assert not scan_exec.endswith(" scan"), scan_exec
 print(
     "reconcile",
     result["overall_status"],
@@ -2654,6 +2658,154 @@ PY
 
   run_step "Reconcile cutover bundle tool help" \
     python3 "$V2/tools/reconcile_cutover_bundle.py" --help || true
+
+
+  run_step "Reconcile cutover bundle stages without activation" \
+    python3 - "$BIN" "$V2/tools/reconcile_cutover_bundle.py" "$TMP/reconcile-cutover-fixture" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+binary = Path(sys.argv[1]).resolve()
+tool = Path(sys.argv[2]).resolve()
+root = Path(sys.argv[3]).resolve()
+unit_dir = root / "live-systemd"
+deployment = root / "live-bin" / "statememoryd"
+database = root / "live-state" / "statememory.db"
+report = root / "promotion-report.json"
+bundle = root / "bundle"
+
+unit_dir.mkdir(parents=True, exist_ok=True)
+deployment.parent.mkdir(parents=True, exist_ok=True)
+database.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(binary, deployment)
+deployment.chmod(0o755)
+
+observer = unit_dir / "logiclab-statememory-observer.service"
+scan = unit_dir / "logiclab-statememory-scan.service"
+timer = unit_dir / "logiclab-statememory-scan.timer"
+observer.write_text(
+    f"[Unit]\nDescription=fixture observer\n\n[Service]\nExecStart=\\\"{deployment}\\\" observe\n",
+    encoding="utf-8",
+)
+scan.write_text(
+    f"[Unit]\nDescription=fixture scan\n\n[Service]\nType=oneshot\nExecStart=\\\"{deployment}\\\" scan\n",
+    encoding="utf-8",
+)
+timer.write_text(
+    "[Unit]\nDescription=fixture timer\n\n[Timer]\nOnUnitInactiveSec=15min\n"
+    "Unit=logiclab-statememory-scan.service\n",
+    encoding="utf-8",
+)
+
+connection = sqlite3.connect(database)
+connection.execute("create table fixture(id integer primary key, value text)")
+connection.execute("insert into fixture(value) values ('preserve-me')")
+connection.commit()
+connection.close()
+
+payload = {
+    "safe_to_consider_cutover": True,
+    "live_mutation_performed": False,
+    "checks": {
+        "scan_exit_zero": True,
+        "reconcile_exit_zero": True,
+        "v1_snapshot_equal": True,
+    },
+    "adapter_statuses": {
+        "compatibility-v1": "healthy",
+        "core-v2": "healthy",
+        "developer-v2": "healthy",
+        "toolchain-v2": "healthy",
+        "context-v2": "healthy",
+        "snapshot-v2": "healthy",
+    },
+    "comparison": {
+        "v1_snapshot_equal": True,
+        "generated_tree": {"equal": True},
+    },
+    "timing": {
+        "scan_seconds": 45.0,
+        "reconcile_seconds": 46.5,
+        "reconcile_to_scan_ratio": 1.0333,
+    },
+}
+report.write_text(json.dumps(payload), encoding="utf-8")
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+live_hashes_before = {path.name: sha(path) for path in (observer, scan, timer)}
+deployment_before = sha(deployment)
+
+process = subprocess.run(
+    [
+        sys.executable,
+        str(tool),
+        "--candidate-binary",
+        str(binary),
+        "--promotion-report",
+        str(report),
+        "--output-dir",
+        str(bundle),
+        "--database",
+        str(database),
+        "--unit-dir",
+        str(unit_dir),
+        "--deployment-binary",
+        str(deployment),
+        "--interval-minutes",
+        "15",
+    ],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=False,
+)
+assert process.returncode == 0, (process.stdout, process.stderr)
+result = json.loads(process.stdout)
+assert result["prepared"] is True, result
+assert result["activation_performed"] is False, result
+
+manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+assert manifest["activation_performed"] is False, manifest
+assert manifest["authority"] == "preparation-only", manifest
+assert manifest["current_deployment"]["scan_exec_start"].endswith(" scan"), manifest
+assert manifest["proposed_deployment"]["scan_exec_start"].endswith(" reconcile"), manifest
+assert manifest["candidate_binary"]["supports_reconcile"] is True, manifest
+
+proposed_scan = (
+    bundle / "proposed" / "systemd" / "user" / "logiclab-statememory-scan.service"
+).read_text(encoding="utf-8")
+assert " reconcile" in proposed_scan, proposed_scan
+assert 'statememoryd" scan' not in proposed_scan, proposed_scan
+
+assert (bundle / "rollback" / "bin" / "statememoryd").is_file()
+assert (bundle / "rollback" / "state" / "statememory.db").is_file()
+for name in live_hashes_before:
+    assert (bundle / "rollback" / "systemd" / "user" / name).is_file(), name
+
+activation = (bundle / "ACTIVATION_PLAN.sh").read_text(encoding="utf-8")
+rollback = (bundle / "ROLLBACK_PLAN.sh").read_text(encoding="utf-8")
+assert "First live reconciliation" in activation
+assert "Arm timer after successful first reconciliation" in activation
+assert "First restored scan" in rollback
+assert "Re-arm restored timer" in rollback
+
+live_hashes_after = {path.name: sha(path) for path in (observer, scan, timer)}
+assert live_hashes_after == live_hashes_before, (live_hashes_before, live_hashes_after)
+assert sha(deployment) == deployment_before
+
+connection = sqlite3.connect(database)
+assert connection.execute("select value from fixture").fetchone()[0] == "preserve-me"
+connection.close()
+
+print("cutover bundle prepared; live fixture unchanged")
+PY
 else
   skip_step "scan dry-run smoke" "debug binary was not built"
   skip_step "scan dry-run leaves database absent" "debug binary was not built"
@@ -2701,6 +2853,7 @@ else
   skip_step "systemd install dry-run" "debug binary was not built"
   skip_step "Reconcile promotion evidence tool help" "debug binary was not built"
   skip_step "Reconcile cutover bundle tool help" "debug binary was not built"
+  skip_step "Reconcile cutover bundle stages without activation" "debug binary was not built"
 fi
 
 if python3 -c 'import pytest' >/dev/null 2>&1; then
