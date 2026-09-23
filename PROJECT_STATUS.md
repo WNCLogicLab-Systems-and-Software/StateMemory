@@ -10,8 +10,8 @@ github_default_branch_migration: complete
 accepted_rust_head: ef820b391f52d17ad0d9668a5058effe7de302f5
 live_implementation: rust-v2
 live_periodic_command: statememoryd-reconcile
-current_milestone: core-architecture-stable-phase-f-evidence-domains
-active_issue: none
+current_milestone: phase-f-local-ai-ollama-evidence-v1
+active_issue: 24
 python_v1_archive_branch: archive/python-v1-final
 python_v1_archive_commit: 946073e11bf55e92364f4a4ec54ab42a81d10388
 frozen_context_ingest_donor: 0b22f6592587e9942ad5edb52c5a5bda71c5f6fe
@@ -34,7 +34,7 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Core architecture stable; select the next evidence domain only from a demonstrated gap |
+| Current work | Issue #24 — Local AI / Ollama evidence v1 |
 
 ## Production acceptance
 
@@ -140,6 +140,8 @@ The StateMemory core architecture is now considered stable:
 - BEAR/BJARKI/Allied Memory authority boundaries unchanged.
 
 The next phase is not another migration. Add upstream evidence domains one at a time only when a concrete historical or diagnostic question cannot be answered with existing evidence.
+
+Issue #24 is the first Phase F slice: bounded Ollama installed/running model evidence from Ollama's local read-only API. It must remain optional, V2-only, privacy-allowlisted, independently coverage-gated per endpoint, and consumed through the existing Computer Map AI domain rather than a second inventory.
 
 ## Verification
 
