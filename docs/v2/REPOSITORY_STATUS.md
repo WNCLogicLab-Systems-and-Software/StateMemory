@@ -2,155 +2,116 @@
 
 Status date: 2026-09-22
 
-## Primary line
+## Canonical line
 
-- Default branch: `development`
-- Accepted `development` head for live reconcile cutover: `a661a4d746d7fa40bdf1810d677a2deb8dcb96ca`
-- Active implementation: promoted Rust V2 under `v2/`
-- Live binary path: `~/.local/libexec/logiclab-statememory/statememoryd`
-- Current live periodic command: `statememoryd reconcile`
-- Stable periodic service name remains `logiclab-statememory-scan.service` for compatibility
-- Python V1 remains preserved as regression/reference and historical rollback-era implementation.
-- StateMemory remains observation/provenance/history only; BEAR remains capability/approval/execution authority.
+- Canonical branch: `main`
+- Accepted Rust/live-reconcile baseline before repository cleanup: `72a8dd1b8eeb6fc92059c3f82d2da24b2b60c5ec`
+- Active implementation: Rust V2 under `v2/`
+- Live binary: `~/.local/libexec/logiclab-statememory/statememoryd`
+- Live resident command: `statememoryd observe`
+- Live periodic command: `statememoryd reconcile`
+- Stable periodic unit name: `logiclab-statememory-scan.service`
+- Python V1: archive/regression/reference only
+- Current milestone: Issue #8 semantic Obsidian/Base and normalized AI OS projections
 
-## Accepted migration and integration evidence
+GitHub's repository setting was still observed with `development` as the default branch when `main` was created. The repository owner should switch the GitHub default to `main`; until then, `development` and `main` must not be allowed to become competing development lines.
 
-The original Rust migration remains accepted:
+## Accepted production evidence
 
-- 13/13 real-machine Python/Rust equal shadow runs;
-- guarded Rust promotion;
-- successful live observer and scheduled Rust scans.
+Rust migration and reconciliation promotion are complete.
 
-Post-promotion AI OS slices now accepted on `development`:
+Key accepted evidence:
 
-- PR #9 — bounded BEAR application/game-launch provenance;
-- PR #10 — unified non-live V1/Core/Developer reconciliation;
-- PR #11 — manager-native session/toolchain observation;
-- PR #12 — bounded BJARKI Context history adapter;
-- PR #14 — optional-source independence regression gates and current status repair;
-- PR #15 — non-mutating live reconcile promotion evidence tool/runbook.
-- PR #16 — reversible live reconcile cutover tooling and promoted periodic unit template.
+- Python/Rust parity and repeated real-machine shadow comparison passed before Rust promotion;
+- live Rust observer and scheduled observation were accepted;
+- optional-source independence was verified;
+- isolated `scan` versus `reconcile` comparison produced equal V1 snapshots and equal generated trees;
+- pre-cutover verifier: `PASS=60 FAIL=0 SKIP=0`;
+- PR #16 merged reversible live-reconcile cutover tooling;
+- deployed binary SHA-256: `a8867ea5dd719dd252ef294706737dcbb6faa7601ea4ee6a51df78ce92250c2e`;
+- activation-triggered reconciliation succeeded;
+- later timer-triggered reconciliation independently returned `Result=success` / `ExecMainStatus=0`;
+- timer remained `active/waiting`;
+- both V1 and V2 snapshots refreshed;
+- compatibility/Core/Developer/Toolchain/Context/snapshot adapters were healthy.
 
-Latest completed repository gate:
+The accepted timer-fired run started at 21:25:44 EDT and exited at 21:26:28 EDT, comfortably inside the 15-minute cadence.
+
+Rollback evidence is preserved at:
 
 ```text
-SUMMARY PASS=58 FAIL=0 SKIP=0
-Artifacts: v2/verification/20260923T003926Z
+v2/verification/reconcile-cutover-20260923T011701Z
 ```
 
-Accepted real-workstation reconcile comparison:
+Normal scheduling rollback restores the exact pre-cutover binary and units without automatically restoring the database.
+
+## Python V1 archive
+
+The exact complete pre-Rust repository is preserved at:
 
 ```text
-Evidence: v2/verification/reconcile-promotion-20260923T005020Z/report.json
-safe_to_consider_cutover = true
-scan = 45.076905s
-reconcile = 46.520912s
-ratio = 1.032
-V1 snapshots = equal
-generated trees = equal (131 files each)
-all six reconcile adapters = healthy
-Context coverage = healthy
+archive/python-v1-final
+commit 946073e11bf55e92364f4a4ec54ab42a81d10388
 ```
 
-The comparison commands targeted only isolated database copies. The live database mtime advanced concurrently because the existing live timer remained active; that is not attributed to the evidence tool.
+The original archive pointer `archive/python-v1-pre-rust-promotion` remains as a second stable reference to the same checkpoint.
+
+The Python package and tests still present on the Rust line are retained only because they remain useful as a compatibility/regression oracle. They are not the production implementation.
+
+See `docs/PYTHON_V1_ARCHIVE.md`.
 
 ## Optional dependency result
 
-StateMemory does not require BJARKI to run.
+StateMemory does not require BJARKI, BEAR, or a specific tool manager to start and perform unrelated observation.
 
-Whole-reconciliation tests now permanently verify:
+Whole-reconciliation tests verify:
 
-- missing Context reports `unavailable`, retains prior Context evidence, and does not break unrelated adapters;
-- privacy-invalid Context reports `degraded`, retains prior Context evidence, and does not leak the rejected private value;
-- generated user-systemd units contain no BJARKI dependency.
+- missing Context reports `unavailable` and preserves prior Context state;
+- privacy-invalid Context reports `degraded` and preserves prior Context state;
+- rejected private values do not leak into `current-v2.json`;
+- generated StateMemory systemd units contain no BJARKI dependency;
+- optional-source failure does not prevent unrelated adapter/snapshot success.
 
-BEAR and tool managers remain optional bounded evidence providers rather than StateMemory startup/runtime prerequisites.
-
-## Live reconcile promotion accepted
-
-Issue #13's live promotion is accepted.
-
-Repository verifier before merge:
-
-```text
-SUMMARY PASS=60 FAIL=0 SKIP=0
-Artifacts: v2/verification/20260923T010809Z
-```
-
-Merged cutover implementation:
-
-```text
-PR #16 merge: a661a4d746d7fa40bdf1810d677a2deb8dcb96ca
-deployed binary SHA-256:
-a8867ea5dd719dd252ef294706737dcbb6faa7601ea4ee6a51df78ce92250c2e
-```
-
-Live accepted periodic unit:
-
-```text
-logiclab-statememory-scan.service
-ExecStart="/home/dad/.local/libexec/logiclab-statememory/statememoryd" reconcile
-```
-
-Activation acceptance:
-
-- observer active;
-- timer active;
-- first explicit reconciliation returned `Result=success`, `ExecMainStatus=0`;
-- both V1 and V2 snapshots published;
-- all reported V2 coverage domains healthy.
-
-Timer-fired acceptance:
-
-```text
-LastTriggerUSec = Tue 2026-09-22 21:25:44 EDT
-ExecMainStartTimestamp = Tue 2026-09-22 21:25:44 EDT
-ExecMainExitTimestamp = Tue 2026-09-22 21:26:28 EDT
-Result = success
-ExecMainStatus = 0
-timer = active/waiting
-```
-
-The timer-fired reconciliation reported `overall_status=healthy`; compatibility-v1, core-v2, developer-v2, toolchain-v2, context-v2, and snapshot-v2 were all healthy. It refreshed `current-v1.json` and `current-v2.json` at 21:26:28 EDT.
-
-Rollback evidence is retained at `v2/verification/reconcile-cutover-20260923T011701Z`. Normal rollback restores the exact pre-cutover binary and units without automatically restoring the database.
-
-Rollback is independently verified from staged/hash-pinned evidence and the isolated verifier fixture rather than deliberately exercised against the healthy live service.
-
-## Current work
-
-Issue #8 — semantic Obsidian/Base presentation and normalized AI OS projections — is now the next implementation milestone. Generated views remain rebuildable presentation only, never a second source of truth.
+StateMemory remains observation/provenance/history authority only. BEAR remains capability/approval/execution authority.
 
 ## Branch classification
 
-### Primary / archive
+### Canonical
 
-- `development` — source of truth.
-- `archive/python-v1-pre-rust-promotion` — exact pre-Rust recovery/reference line.
+- `main` — new work and accepted current repository truth.
 
-### Frozen donors
+### Permanent Python archives
+
+- `archive/python-v1-final`
+- `archive/python-v1-pre-rust-promotion`
+
+### Frozen donor/history branches with unique commits
 
 - `integration/stage0-statememory-v1`
 - `feature/context-provenance-ingest-v0.1`
 - `feature/obsidian-semantic-views-v1`
 
-Do not merge donors wholesale. Issue #8 may selectively port semantic-view behavior.
+These must not be deleted or merged wholesale until their remaining donor value is explicitly exhausted.
 
-### Merged feature branches
+### Merged cleanup candidates
 
-BEAR repair, unified reconciliation, session/toolchain, BJARKI Context, optional-source hardening, and reconcile-promotion tooling are already represented in `development`; they are not runtime dependencies.
+Branches proven to have no unique commits relative to the accepted Rust line are listed in `docs/BRANCH_POLICY.md`. They may be deleted after GitHub's default branch is changed to `main`.
 
-## Next order
+The former `development` branch should not remain a second long-lived source of truth after the default-branch transition.
 
-1. Issue #8 semantic Obsidian/Base and normalized AI OS projections;
-2. then small upstream-first adapters only where a demonstrated historical gap exists.
+## Current work
 
-Computer Map remains a derived read-only projection, not a second source of truth.
+Issue #8 — semantic Obsidian/Base presentation and normalized AI OS projections.
 
-## Verification rule
+The implementation must consume normalized durable StateMemory evidence and produce rebuildable presentation only.
+
+Computer Map remains a derived read-only projection, not a second database or authority.
+
+## Verification
 
 ```bash
+cargo build --manifest-path v2/Cargo.toml --locked
 bash v2/tools/verify_local.sh
 ```
 
-Service-affecting changes additionally require explicit rollout and rollback evidence.
+Service-affecting changes additionally require explicit live rollout and rollback evidence.

@@ -622,12 +622,12 @@ A skip is acceptable only when the report explains an optional missing tool such
 ## Suggested command on Austin's Kubuntu workstation
 
 ```bash
-git switch development
+git switch main
 git pull --ff-only
 bash v2/tools/verify_local.sh
 ```
 
-If Cargo is unavailable, install/activate the existing Rust toolchain first and rerun the same command. Do not switch the systemd service to V2 as part of this verification.
+If Cargo is unavailable, install/activate the existing Rust toolchain first and rerun the same command. The live implementation is already Rust. Do not mutate the installed service as part of an ordinary repository verification run.
 
 ## Restoring GitHub Actions later
 

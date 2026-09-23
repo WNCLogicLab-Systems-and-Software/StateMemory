@@ -1,4 +1,4 @@
-name: StateMemory V2 Rust
+name: StateMemory Rust
 
 # Hosted Actions are intentionally manual-only while the project is operating
 # in offline-verification mode. See docs/v2/TESTING_DEBT.md.
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust parity foundation
+    name: Rust production verification
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -28,7 +28,7 @@ jobs:
           rustup default stable
           rustup component add rustfmt
 
-      - name: Format migration checkout
+      - name: Format Rust workspace
         run: cargo fmt --manifest-path v2/Cargo.toml
 
       - name: Check locked dependencies
@@ -43,7 +43,7 @@ jobs:
       - name: Daemon identity smoke
         run: cargo run --manifest-path v2/Cargo.toml --locked --quiet
 
-      - name: V1 to V2 shadow snapshot parity
+      - name: Legacy Python V1 compatibility shadow
         run: |
           python3 v2/tools/shadow_compare.py \
             --v2-binary "$GITHUB_WORKSPACE/v2/target/debug/statememoryd" \
