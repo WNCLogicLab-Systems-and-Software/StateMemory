@@ -678,8 +678,8 @@ Issue #13 owns these gates. They are intentionally separate from the already-com
 - [x] real-workstation live-equivalent `scan` versus isolated `reconcile` comparison recorded — `reconcile-promotion-20260923T005020Z`
 - [x] periodic reconcile runtime measured and accepted for the configured cadence — scan 45.076905s; reconcile 46.520912s; ratio 1.032 under a 15-minute cadence
 - [x] rollback scan unit captured before cutover; PR #16 additionally stages the exact deployed binary plus all three units before activation
-- [ ] explicit reversible live timer cutover completed
-- [ ] post-cutover observer/timer/scan health and V1/V2 snapshots verified
-- [ ] rollback exercised or independently verified from staged evidence
+- [x] explicit reversible live timer cutover completed — PR #16; deployed binary `a8867ea5...50c2e`, periodic `ExecStart=... statememoryd reconcile`
+- [x] post-cutover observer/timer/service health and V1/V2 snapshots verified — activation-triggered and timer-triggered reconciliations both exited 0; timer remained active/waiting
+- [x] rollback independently verified from staged evidence — exact pre-cutover binary/units/database hash-pinned in `reconcile-cutover-20260923T011701Z`; isolated verifier fixture proved preparation preserves live inputs
 
-Until these are complete, `statememoryd reconcile` remains a verified non-live composition surface and the installed periodic unit remains on `statememoryd scan`.
+Issue #13 is accepted. `statememoryd reconcile` is the normal live periodic composition path; the legacy `scan` path remains available as a rollback/reference behavior rather than the scheduled default.
