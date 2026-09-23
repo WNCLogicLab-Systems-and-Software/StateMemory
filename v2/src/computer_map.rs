@@ -327,7 +327,10 @@ fn table_exists(database_path: &Path, table: &str) -> Result<bool, StorageError>
 mod tests {
     use super::*;
     use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
-    use crate::storage::{initialize_database, put_collector_coverage, put_observed_state};
+    use crate::storage::{
+        initialize_database, put_collector_coverage, put_observed_state, record_external_event,
+        NewExternalEvent,
+    };
     use crate::v2_storage::{initialize_v2_extension, put_v2_coverage, put_v2_state};
     use serde_json::json;
     use tempfile::tempdir;
@@ -418,6 +421,126 @@ mod tests {
     }
 
     #[test]
+    fn computer_map_ai_domain_uses_bounded_durable_summaries() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_state(
+            &database,
+            "context-bjarki",
+            "bjarki-context",
+            "2026-09-22T22:00:00Z",
+            &json!({
+                "machine": {
+                    "id": "gaming-pc",
+                    "recognition": "automatic",
+                    "enrollment_status": "enrolled"
+                },
+                "profile": {"profile_id": "development"},
+                "active_project": {
+                    "project_id": "logiclab-statememory",
+                    "source": "explicit",
+                    "confidence": "authoritative"
+                },
+                "detected_project": {
+                    "project_id": "logiclab-statememory",
+                    "confidence": "high",
+                    "ambiguous": false
+                },
+                "health": {"status": "current"}
+            }),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            "context-bjarki",
+            "healthy",
+            "2026-09-22T22:00:00Z",
+            None,
+        )
+        .unwrap();
+
+        put_v2_state(
+            &database,
+            "developer-toolchain-mise",
+            "mise:node",
+            "2026-09-22T22:00:00Z",
+            &json!({
+                "tool": "node",
+                "version": "22.14.0"
+            }),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            "developer-toolchains",
+            "degraded",
+            "2026-09-22T22:00:00Z",
+            Some("mise-partial"),
+        )
+        .unwrap();
+
+        let bear_details = json!({
+            "previous_profile": "balanced",
+            "profile": "performance",
+            "activation": "manual"
+        });
+        record_external_event(
+            &database,
+            NewExternalEvent {
+                occurred_at: "2026-09-22T22:00:01Z",
+                recorded_at: "2026-09-22T22:00:01Z",
+                event_type: "profile.activated",
+                category: "operating-profile",
+                subject: "BEAR",
+                source: "bear",
+                observation_type: "reported",
+                confidence: "direct",
+                source_event_id: "computer-map-ai-bear-profile",
+                before_state: None,
+                after_state: None,
+                details: Some(&bear_details),
+            },
+        )
+        .unwrap();
+
+        let map = build_computer_map(&database).unwrap();
+        let ai = &map["domains"]["ai"];
+
+        assert_eq!(ai["implemented"], true);
+        assert_eq!(ai["coverage_status"], "degraded");
+        assert_eq!(
+            ai["collections"]["context"][0]["profile_id"],
+            "development"
+        );
+        assert_eq!(
+            ai["collections"]["context"][0]["active_project_id"],
+            "logiclab-statememory"
+        );
+        assert_eq!(
+            ai["collections"]["toolchain-summary"][0]["state_type_counts"]
+                ["developer-toolchain-mise"],
+            1
+        );
+        assert_eq!(
+            ai["collections"]["bear-provenance-summary"][0]["active_profile"],
+            "performance"
+        );
+        assert_eq!(
+            ai["collections"]["bear-provenance-summary"][0]["recent_event_count"],
+            1
+        );
+
+        let serialized = serde_json::to_string(ai).unwrap();
+        assert!(!serialized.contains("gaming-pc"));
+        assert!(!serialized.contains("22.14.0"));
+        assert!(!serialized.contains("previous_profile"));
+        assert!(!serialized.contains("/private/"));
+    }
+
+    #[test]
     fn computer_map_does_not_require_v2_namespace() {
         let root = tempdir().unwrap();
         let database = root.path().join("state/statememory.db");
@@ -439,6 +562,12 @@ mod tests {
 
         assert_eq!(map["domains"]["core"]["coverage_status"], "unavailable");
         assert_eq!(map["domains"]["development"]["coverage_status"], "healthy");
+        assert_eq!(map["domains"]["ai"]["implemented"], true);
+        assert_eq!(map["domains"]["ai"]["coverage_status"], "unavailable");
+        assert_eq!(
+            map["domains"]["ai"]["collections"],
+            json!({})
+        );
         assert!(!table_exists(&database, "v2_states").unwrap());
     }
 }
