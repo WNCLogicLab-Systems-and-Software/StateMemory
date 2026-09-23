@@ -1055,11 +1055,11 @@ mod tests {
         let disabled = CollectorResult::disabled("rustup");
 
         assert!(runtime_view_cleanup_is_authoritative(
-            &[healthy.clone()],
+            std::slice::from_ref(&healthy),
             true
         ));
         assert!(!runtime_view_cleanup_is_authoritative(
-            &[healthy.clone()],
+            std::slice::from_ref(&healthy),
             false
         ));
         assert!(!runtime_view_cleanup_is_authoritative(
