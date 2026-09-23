@@ -25,6 +25,7 @@ pub mod incidents;
 pub mod ipc;
 pub mod lifecycle;
 pub mod linux_inotify;
+pub mod local_ai_scan;
 pub mod live_server;
 pub mod observation;
 pub mod obsidian_semantics;
@@ -61,6 +62,7 @@ pub enum Profile {
     PersonalDesktop,
     Developer,
     Gaming,
+    Ai,
 }
 
 impl Profile {
@@ -70,6 +72,7 @@ impl Profile {
             Self::PersonalDesktop => "personal-desktop",
             Self::Developer => "developer",
             Self::Gaming => "gaming",
+            Self::Ai => "ai",
         }
     }
 }
@@ -114,5 +117,6 @@ mod tests {
         assert_eq!(Profile::PersonalDesktop.as_str(), "personal-desktop");
         assert_eq!(Profile::Developer.as_str(), "developer");
         assert_eq!(Profile::Gaming.as_str(), "gaming");
+        assert_eq!(Profile::Ai.as_str(), "ai");
     }
 }
