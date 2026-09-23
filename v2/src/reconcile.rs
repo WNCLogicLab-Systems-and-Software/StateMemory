@@ -101,6 +101,13 @@ impl std::fmt::Display for ReconcileError {
 
 impl std::error::Error for ReconcileError {}
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ReconcileSourceOverrides<'a> {
+    mise_executable: Option<&'a Path>,
+    context_snapshot_path: Option<&'a Path>,
+    curl_executable: Option<&'a Path>,
+}
+
 pub fn run_reconciliation(
     database_path: &Path,
     config: &ObserverConfig,
@@ -147,9 +154,11 @@ pub fn run_reconciliation_with_overrides(
         config,
         observed_at,
         runtime_search_path,
-        mise_executable,
-        context_snapshot_path,
-        None,
+        ReconcileSourceOverrides {
+            mise_executable,
+            context_snapshot_path,
+            curl_executable: None,
+        },
         run_core_scan_deferred_snapshot,
     )
 }
@@ -159,9 +168,7 @@ fn run_reconciliation_with_core<F>(
     config: &ObserverConfig,
     observed_at: &str,
     runtime_search_path: Option<&str>,
-    mise_executable: Option<&Path>,
-    context_snapshot_path: Option<&Path>,
-    curl_executable: Option<&Path>,
+    overrides: ReconcileSourceOverrides<'_>,
     core_runner: F,
 ) -> Result<ReconciliationResult, ReconcileError>
 where
@@ -192,12 +199,17 @@ where
     };
 
     let toolchain =
-        match run_toolchain_scan_deferred_snapshot(database_path, observed_at, mise_executable) {
+        match run_toolchain_scan_deferred_snapshot(
+            database_path,
+            observed_at,
+            overrides.mise_executable,
+        ) {
             Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
             Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
         };
 
-    let context_snapshot = context_snapshot_path
+    let context_snapshot = overrides
+        .context_snapshot_path
         .map(PathBuf::from)
         .unwrap_or_else(default_context_snapshot_path);
     let context =
@@ -207,7 +219,11 @@ where
         };
 
     let local_ai =
-        match run_local_ai_scan_deferred_snapshot(database_path, observed_at, curl_executable) {
+        match run_local_ai_scan_deferred_snapshot(
+            database_path,
+            observed_at,
+            overrides.curl_executable,
+        ) {
             Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
             Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
         };
@@ -300,18 +316,14 @@ fn run_reconciliation_with_core_paths(
     observed_at: &str,
     runtime_search_path: Option<&str>,
     core_paths: &CorePaths,
-    mise_executable: Option<&Path>,
-    context_snapshot_path: Option<&Path>,
-    curl_executable: Option<&Path>,
+    overrides: ReconcileSourceOverrides<'_>,
 ) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
         config,
         observed_at,
         runtime_search_path,
-        mise_executable,
-        context_snapshot_path,
-        curl_executable,
+        overrides,
         |database_path, observed_at| {
             run_core_scan_with_paths_deferred_snapshot(database_path, observed_at, core_paths)
         },
@@ -482,7 +494,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(
             path,
-            "#!/bin/sh\nprintf '{\\\"models\\\":[]}\\n'\n",
+            "#!/bin/sh\nprintf '%s\\n' '{\"models\":[]}'\n",
         )
         .unwrap();
         let mut permissions = std::fs::metadata(path).unwrap().permissions();
@@ -550,9 +562,11 @@ mod tests {
             "2026-09-21T20:00:00Z",
             Some(""),
             &paths,
-            Some(&mise),
-            None,
-            Some(&curl),
+            ReconcileSourceOverrides {
+                mise_executable: Some(&mise),
+                context_snapshot_path: None,
+                curl_executable: Some(&curl),
+            },
         )
         .unwrap();
 
