@@ -715,17 +715,22 @@ Issue #8 owns these presentation-only gates. Semantic views must remain rebuilda
 
 ### Slice 3 — Computer Map as the model-facing projection
 
-- [ ] implement the existing Computer Map `ai` domain instead of creating a second model inventory
-- [ ] AI domain reads only durable StateMemory Context/Toolchain state plus curated BEAR provenance
-- [ ] Context is reduced again to bounded project/profile/health relationships; machine identity is not copied into the AI domain
-- [ ] Toolchain data is represented as state-type counts rather than raw payload/path copies
-- [ ] BEAR data is represented as bounded profile/service/event summaries rather than authority internals or event details
-- [ ] AI domain is implemented-but-unavailable when no relevant durable V2 coverage exists
-- [ ] Computer Map remains read-only and mutation-free
+- [x] implement the existing Computer Map `ai` domain instead of creating a second model inventory — PR #21
+- [x] AI domain reads only durable StateMemory Context/Toolchain state plus curated BEAR provenance — PR #21
+- [x] Context is reduced again to bounded project/profile/health relationships; machine identity is not copied into the AI domain — PR #21
+- [x] Toolchain data is represented as state-type counts rather than raw payload/path copies — PR #21
+- [x] BEAR data is represented as bounded profile/service/event summaries rather than authority internals or event details — PR #21
+- [x] AI domain is implemented-but-unavailable when no relevant durable V2 coverage exists — PR #21
+- [x] Computer Map remains read-only and mutation-free — PR #21
+- [x] full behavioral verifier passed all 60 substantive gates; sole rustfmt failure was corrected by formatting-only follow-up and targeted `cargo fmt --check` passed — PR #21
+
+### Slice 4 — authoritative cleanup and regeneration
+
+- [ ] runtime semantic cleanup occurs only when every runtime-producing manager source and project-environment source is authoritative for the cycle
+- [ ] incomplete or disabled runtime sources preserve stale runtime notes
+- [ ] cleanup removes only exact StateMemory-owned semantic Markdown and does not delete foreign/human or legacy-unowned notes
+- [ ] project stale category/detail cleanup remains gated by complete project coverage and existing metadata-render path
+- [ ] deleting `Generated/Systems/AI OS Evidence.md` and `Generated/Views/StateMemory.base` followed by reconciliation reconstructs byte-identical projections
+- [ ] regeneration uses the existing durable StateMemory store and normal reconciliation path; no second persistence layer or repair command is added
 - [ ] full local verifier passes with zero failures
-
-### Later Issue #8 slices
-
-- [ ] stale semantic artifacts clean up only under authoritative source coverage
-- [ ] deleting generated semantic views and regenerating reconstructs them from durable StateMemory evidence
 

@@ -12,10 +12,31 @@ pub fn render_runtime_views(
     runtimes: &[Value],
     daily_events: &[HistoryEvent],
 ) -> std::io::Result<Vec<PathBuf>> {
+    render_runtime_views_with_cleanup(generated_root, observed_at, runtimes, daily_events, false)
+}
+
+pub fn render_runtime_views_with_cleanup(
+    generated_root: &Path,
+    observed_at: &str,
+    runtimes: &[Value],
+    daily_events: &[HistoryEvent],
+    prune_stale: bool,
+) -> std::io::Result<Vec<PathBuf>> {
     let duplicate_names = duplicate_runtime_names(runtimes);
     let workstation_path = generated_root
         .join("Systems")
         .join("Kubuntu Workstation.md");
+
+    if prune_stale {
+        let expected = runtimes
+            .iter()
+            .map(|runtime| runtime_detail_path(generated_root, runtime, &duplicate_names))
+            .collect::<HashSet<_>>();
+        prune_stale_owned_runtime_markdown(
+            &generated_root.join("Systems").join("Runtimes"),
+            &expected,
+        )?;
+    }
 
     let mut generated = Vec::with_capacity(runtimes.len() + 1);
     atomic_write(
@@ -403,6 +424,49 @@ fn title_case_event(value: &str) -> String {
         .join(" ")
 }
 
+fn prune_stale_owned_runtime_markdown(
+    directory: &Path,
+    expected_paths: &HashSet<PathBuf>,
+) -> std::io::Result<()> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_file()
+            || path.extension().and_then(|value| value.to_str()) != Some("md")
+            || expected_paths.contains(&path)
+        {
+            continue;
+        }
+
+        let content = fs::read_to_string(&path)?;
+        if is_statememory_owned_semantic_markdown(&content) {
+            fs::remove_file(path)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn is_statememory_owned_semantic_markdown(content: &str) -> bool {
+    if !content.starts_with("---\n") {
+        return false;
+    }
+    let Some(closing) = content[4..].find("\n---\n").map(|offset| offset + 4) else {
+        return false;
+    };
+    let header = &content[4..closing];
+    let lines = header.lines().collect::<HashSet<_>>();
+    lines.contains("sm_schema: \"statememory.obsidian.v1\"")
+        && lines.contains("sm_source: \"statememory\"")
+        && lines.contains("sm_generated: true")
+        && lines.contains("sm_type: \"runtime\"")
+}
+
 fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -508,6 +572,88 @@ mod tests {
             fs::read_to_string(runtime_detail_path(root.path(), &runtimes[1], &counts)).unwrap();
         assert!(project_detail.contains("| Project | demo |"));
         assert!(project_detail.contains("| Active on PATH | no |"));
+    }
+
+    #[test]
+    fn authoritative_cleanup_prunes_only_statememory_owned_stale_runtime_notes() {
+        let root = tempdir().unwrap();
+        let generated = root.path().join("Generated");
+        let runtime_dir = generated.join("Systems/Runtimes");
+        fs::create_dir_all(&runtime_dir).unwrap();
+
+        let stale_owned = runtime_dir.join("stale-owned.md");
+        fs::write(
+            &stale_owned,
+            concat!(
+                "---\n",
+                "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
+                "sm_generated: true\n",
+                "sm_type: \"runtime\"\n",
+                "---\n",
+                "# stale\n"
+            ),
+        )
+        .unwrap();
+
+        let foreign = runtime_dir.join("human-note.md");
+        fs::write(&foreign, "---\nhuman: true\n---\n# keep me\n").unwrap();
+
+        let legacy_unowned = runtime_dir.join("legacy.md");
+        fs::write(
+            &legacy_unowned,
+            "# old generated-looking note without ownership\n",
+        )
+        .unwrap();
+
+        let misplaced_owned = runtime_dir.join("misplaced-project.md");
+        fs::write(
+            &misplaced_owned,
+            concat!(
+                "---\n",
+                "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
+                "sm_generated: true\n",
+                "sm_type: \"project\"\n",
+                "---\n",
+                "# wrong semantic type for this directory\n"
+            ),
+        )
+        .unwrap();
+
+        render_runtime_views_with_cleanup(&generated, "2026-09-22T23:15:00-04:00", &[], &[], true)
+            .unwrap();
+
+        assert!(!stale_owned.exists());
+        assert!(foreign.exists());
+        assert!(legacy_unowned.exists());
+        assert!(misplaced_owned.exists());
+    }
+
+    #[test]
+    fn non_authoritative_cleanup_preserves_owned_stale_runtime_notes() {
+        let root = tempdir().unwrap();
+        let generated = root.path().join("Generated");
+        let stale_owned = generated.join("Systems/Runtimes/stale-owned.md");
+        fs::create_dir_all(stale_owned.parent().unwrap()).unwrap();
+        fs::write(
+            &stale_owned,
+            concat!(
+                "---\n",
+                "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
+                "sm_generated: true\n",
+                "sm_type: \"runtime\"\n",
+                "---\n",
+                "# stale\n"
+            ),
+        )
+        .unwrap();
+
+        render_runtime_views_with_cleanup(&generated, "2026-09-22T23:15:00-04:00", &[], &[], false)
+            .unwrap();
+
+        assert!(stale_owned.exists());
     }
 
     #[test]
