@@ -1,7 +1,9 @@
 use crate::collectors::local_ai::{
-    collect_ollama, collect_ollama_from, LocalAiCollectorResult, LocalAiEvidence,
-    OLLAMA_INSTALLED_STATE_TYPE, OLLAMA_RUNNING_STATE_TYPE,
+    collect_ollama, LocalAiCollectorResult, LocalAiEvidence, OLLAMA_INSTALLED_STATE_TYPE,
+    OLLAMA_RUNNING_STATE_TYPE,
 };
+#[cfg(test)]
+use crate::collectors::local_ai::collect_ollama_from;
 use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_observation::{record_v2_observation, remove_v2_observation, RemoveV2Observation};
 use crate::v2_protocol::validate_v2_timestamp_text;
