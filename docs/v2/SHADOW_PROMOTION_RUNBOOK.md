@@ -398,3 +398,103 @@ If post-cutover reconciliation fails operationally, restore that exact unit,
 reload the user systemd manager, and return the existing timer to the known-good
 `statememoryd scan` path. Do not change BJARKI, BEAR, or the resident observer
 as part of this rollback.
+
+
+### Accepted reconcile promotion evidence — September 22, 2026
+
+The Issue #13 pre-cutover evidence is accepted:
+
+```text
+repository verifier: PASS=58 FAIL=0 SKIP=0
+artifact: v2/verification/20260923T003926Z
+
+promotion report:
+v2/verification/reconcile-promotion-20260923T005020Z/report.json
+
+safe_to_consider_cutover = true
+scan_seconds = 45.076905
+reconcile_seconds = 46.520912
+reconcile_to_scan_ratio = 1.032
+v1_snapshot_equal = true
+generated_tree_equal = true
+Context coverage = healthy
+all six adapters = healthy
+```
+
+The scan and reconcile commands operated only on isolated SQLite copies. The
+live database mtime changed during the comparison while the existing 15-minute
+timer was still active; this is recorded as concurrent live-service activity,
+not as mutation by the evidence tool.
+
+### Prepare the reversible cutover bundle
+
+PR #16 changes the repository-generated periodic service command to
+`statememoryd reconcile` while keeping the existing unit/timer names stable.
+
+After the PR #16 repository verifier passes, build the exact release binary and
+prepare a bundle:
+
+```bash
+cd ~/Projects/logiclab-statememory
+
+cargo build --manifest-path v2/Cargo.toml --release --locked
+
+REPORT="$PWD/v2/verification/reconcile-promotion-20260923T005020Z/report.json"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BUNDLE="$PWD/v2/verification/reconcile-cutover-$STAMP"
+
+python3 v2/tools/reconcile_cutover_bundle.py \
+  --candidate-binary v2/target/release/statememoryd \
+  --promotion-report "$REPORT" \
+  --output-dir "$BUNDLE"
+```
+
+Bundle preparation must show:
+
+- current live `ExecStart` = `statememoryd scan`;
+- proposed `ExecStart` = `statememoryd reconcile`;
+- candidate release binary supports `reconcile`;
+- current deployed binary captured for rollback;
+- all three installed units captured for rollback;
+- consistent SQLite backup captured;
+- `activation_performed = false`.
+
+Preparation does not change the live workstation.
+
+### Explicit activation
+
+Only after reviewing `manifest.json`:
+
+```bash
+"$BUNDLE/ACTIVATION_PLAN.sh"
+```
+
+The generated plan verifies the exact live and staged hashes before stopping
+anything. It then stops the timer/oneshot/observer, installs the staged binary
+and proposed units, reloads user systemd, starts the observer/timer, and runs one
+explicit first reconciliation through the existing scan service unit name.
+
+Do not delete the bundle after activation.
+
+### Post-cutover acceptance
+
+Accept the live cutover only when:
+
+- installed scan-service `ExecStart` says `reconcile`;
+- observer is active/running;
+- timer is active/waiting;
+- first oneshot reports `Result=success` and `ExecMainStatus=0`;
+- `current-v1.json` remains valid;
+- `current-v2.json` exists and exposes honest adapter coverage;
+- a later timer-fired reconciliation also succeeds.
+
+If these fail, run:
+
+```bash
+"$BUNDLE/ROLLBACK_PLAN.sh"
+```
+
+The rollback restores the exact prior deployed binary and unit files. It does
+not automatically restore the database, because ordinary scheduling rollback
+must not discard newer observation history. The bundle's SQLite backup remains
+available for separately justified emergency recovery.
