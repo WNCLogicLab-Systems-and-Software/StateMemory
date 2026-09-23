@@ -198,15 +198,14 @@ where
         Err(_) => AdapterOutcome::failed("developer_v2_scan_failed"),
     };
 
-    let toolchain =
-        match run_toolchain_scan_deferred_snapshot(
-            database_path,
-            observed_at,
-            overrides.mise_executable,
-        ) {
-            Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
-            Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
-        };
+    let toolchain = match run_toolchain_scan_deferred_snapshot(
+        database_path,
+        observed_at,
+        overrides.mise_executable,
+    ) {
+        Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
+        Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
+    };
 
     let context_snapshot = overrides
         .context_snapshot_path
@@ -218,15 +217,14 @@ where
             Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
         };
 
-    let local_ai =
-        match run_local_ai_scan_deferred_snapshot(
-            database_path,
-            observed_at,
-            overrides.curl_executable,
-        ) {
-            Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
-            Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
-        };
+    let local_ai = match run_local_ai_scan_deferred_snapshot(
+        database_path,
+        observed_at,
+        overrides.curl_executable,
+    ) {
+        Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
+        Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
+    };
 
     let semantic = render_reconciliation_semantic_views_safely(
         &config.generated_root,
@@ -492,11 +490,7 @@ mod tests {
 
     fn fake_curl(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(
-            path,
-            "#!/bin/sh\nprintf '%s\\n' '{\"models\":[]}'\n",
-        )
-        .unwrap();
+        std::fs::write(path, "#!/bin/sh\nprintf '%s\\n' '{\"models\":[]}'\n").unwrap();
         let mut permissions = std::fs::metadata(path).unwrap().permissions();
         permissions.set_mode(0o700);
         std::fs::set_permissions(path, permissions).unwrap();
