@@ -373,10 +373,8 @@ pub fn run_scan_with_specs(
         && project_result.complete
         && project_environment_result.complete
         && project_environment_result.status.as_deref() != Some("disabled");
-    let runtime_view_cleanup_authoritative = project_environment_complete
-        && manager_results.iter().all(|result| {
-            result.complete && result.status.as_deref() != Some("disabled")
-        });
+    let runtime_view_cleanup_authoritative =
+        runtime_view_cleanup_is_authoritative(&manager_results, project_environment_complete);
     let project_venv_subjects = current_by_source
         .get("project-venv")
         .cloned()
@@ -558,6 +556,16 @@ fn build_coverage(
     );
 
     result
+}
+
+fn runtime_view_cleanup_is_authoritative(
+    manager_results: &[CollectorResult],
+    project_environment_complete: bool,
+) -> bool {
+    project_environment_complete
+        && manager_results
+            .iter()
+            .all(|result| result.complete && result.status.as_deref() != Some("disabled"))
 }
 
 fn runtime_subjects_by_source(runtimes: &[Value]) -> HashMap<String, HashSet<String>> {
@@ -1028,6 +1036,40 @@ mod tests {
             fs::read_to_string(stale_detail).unwrap(),
             "prior runtime detail"
         );
+    }
+
+    #[test]
+    fn runtime_view_cleanup_requires_all_runtime_sources_to_be_authoritative() {
+        let healthy = CollectorResult {
+            collector_id: "nvm".to_owned(),
+            complete: true,
+            states: Vec::new(),
+            status: None,
+        };
+        let incomplete = CollectorResult {
+            collector_id: "uv".to_owned(),
+            complete: false,
+            states: Vec::new(),
+            status: Some("root-unavailable".to_owned()),
+        };
+        let disabled = CollectorResult::disabled("rustup");
+
+        assert!(runtime_view_cleanup_is_authoritative(
+            &[healthy.clone()],
+            true
+        ));
+        assert!(!runtime_view_cleanup_is_authoritative(
+            &[healthy.clone()],
+            false
+        ));
+        assert!(!runtime_view_cleanup_is_authoritative(
+            &[healthy.clone(), incomplete],
+            true
+        ));
+        assert!(!runtime_view_cleanup_is_authoritative(
+            &[healthy, disabled],
+            true
+        ));
     }
 
     #[test]
