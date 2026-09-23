@@ -117,7 +117,8 @@ mod tests {
         assert!(observer.contains("statememoryd\" observe"));
         assert!(observer.contains("UMask=0077"));
         assert!(observer.contains("Restart=on-failure"));
-        assert!(scan.contains("statememoryd\" scan"));
+        assert!(scan.contains("statememoryd\" reconcile"));
+        assert!(!scan.contains("statememoryd\" scan"));
         assert!(timer.contains("OnUnitInactiveSec=15min"));
         assert!(!observer.contains("systemctl"));
         assert!(!scan.contains("systemctl"));
