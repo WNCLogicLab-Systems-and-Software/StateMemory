@@ -8,6 +8,7 @@ use crate::context_scan::{run_context_scan_deferred_snapshot, ContextScanResult}
 use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
+use crate::local_ai_scan::{run_local_ai_scan_deferred_snapshot, LocalAiScanResult};
 use crate::obsidian_semantics::render_reconciliation_semantic_views_safely;
 use crate::scan::{run_scan, ScanResult};
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
@@ -62,6 +63,7 @@ pub struct ReconciliationResult {
     pub developer: AdapterOutcome,
     pub toolchain: AdapterOutcome,
     pub context: AdapterOutcome,
+    pub local_ai: AdapterOutcome,
     pub v2_snapshot: AdapterOutcome,
     pub snapshot_path: PathBuf,
 }
@@ -78,6 +80,7 @@ impl ReconciliationResult {
                 "developer-v2": self.developer.to_json(),
                 "toolchain-v2": self.toolchain.to_json(),
                 "context-v2": self.context.to_json(),
+                "local-ai-v2": self.local_ai.to_json(),
                 "snapshot-v2": self.v2_snapshot.to_json(),
             },
             "snapshot_path": self.snapshot_path.to_string_lossy(),
@@ -138,6 +141,7 @@ pub fn run_reconciliation_with_overrides(
     runtime_search_path: Option<&str>,
     mise_executable: Option<&Path>,
     context_snapshot_path: Option<&Path>,
+    curl_executable: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
@@ -146,6 +150,7 @@ pub fn run_reconciliation_with_overrides(
         runtime_search_path,
         mise_executable,
         context_snapshot_path,
+        None,
         run_core_scan_deferred_snapshot,
     )
 }
@@ -157,6 +162,7 @@ fn run_reconciliation_with_core<F>(
     runtime_search_path: Option<&str>,
     mise_executable: Option<&Path>,
     context_snapshot_path: Option<&Path>,
+    curl_executable: Option<&Path>,
     core_runner: F,
 ) -> Result<ReconciliationResult, ReconcileError>
 where
@@ -201,6 +207,12 @@ where
             Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
         };
 
+    let local_ai =
+        match run_local_ai_scan_deferred_snapshot(database_path, observed_at, curl_executable) {
+            Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
+        };
+
     let semantic = render_reconciliation_semantic_views_safely(
         &config.generated_root,
         database_path,
@@ -238,6 +250,7 @@ where
         || developer.is_healthy()
         || toolchain.is_healthy()
         || context.is_healthy()
+        || local_ai.is_healthy()
     {
         match publish_v2_snapshot(database_path, &snapshot_path, observed_at) {
             Ok(path) => AdapterOutcome::healthy(json!({
@@ -256,6 +269,7 @@ where
         developer.is_healthy(),
         toolchain.is_healthy(),
         context.is_healthy(),
+        local_ai.is_healthy(),
         v2_snapshot.is_healthy(),
     ];
     let healthy_count = adapter_health.iter().filter(|healthy| **healthy).count();
@@ -274,6 +288,7 @@ where
         developer,
         toolchain,
         context,
+        local_ai,
         v2_snapshot,
         snapshot_path,
     })
@@ -296,6 +311,7 @@ fn run_reconciliation_with_core_paths(
         runtime_search_path,
         mise_executable,
         context_snapshot_path,
+        curl_executable,
         |database_path, observed_at| {
             run_core_scan_with_paths_deferred_snapshot(database_path, observed_at, core_paths)
         },
@@ -356,6 +372,21 @@ fn toolchain_metrics(result: &ToolchainScanResult) -> Value {
         "evidence": result.evidence,
         "changes": result.changes,
         "removals": result.removals,
+        "v1_revision_before": result.v1_revision_before,
+        "v1_revision_after": result.v1_revision_after,
+        "v2_revision": result.v2_revision,
+    })
+}
+
+fn local_ai_metrics(result: &LocalAiScanResult) -> Value {
+    json!({
+        "evidence": result.evidence,
+        "changes": result.changes,
+        "removals": result.removals,
+        "installed_coverage_status": result.installed_coverage_status,
+        "installed_reason_code": result.installed_reason_code,
+        "running_coverage_status": result.running_coverage_status,
+        "running_reason_code": result.running_reason_code,
         "v1_revision_before": result.v1_revision_before,
         "v1_revision_after": result.v1_revision_after,
         "v2_revision": result.v2_revision,
@@ -447,6 +478,18 @@ mod tests {
         std::fs::set_permissions(path, permissions).unwrap();
     }
 
+    fn fake_curl(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            path,
+            "#!/bin/sh\nprintf '{\\\"models\\\":[]}\\n'\n",
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
     fn seed_minimal_core(paths: &CorePaths) {
         write(&paths.os_release, "ID=kubuntu\nVERSION_ID=26.04\n");
         write(&paths.kernel_release, "7.0.0-31-generic\n");
@@ -498,6 +541,8 @@ mod tests {
 
         let mise = root.path().join("mise");
         fake_mise(&mise);
+        let curl = root.path().join("curl");
+        fake_curl(&curl);
 
         let result = run_reconciliation_with_core_paths(
             &database,
@@ -507,6 +552,7 @@ mod tests {
             &paths,
             Some(&mise),
             None,
+            Some(&curl),
         )
         .unwrap();
 
@@ -516,6 +562,7 @@ mod tests {
         assert!(result.developer.is_healthy());
         assert!(result.toolchain.is_healthy());
         assert!(result.context.is_healthy());
+        assert!(result.local_ai.is_healthy());
         assert!(result.v2_snapshot.is_healthy());
 
         let v1_path = database.parent().unwrap().join("export/current-v1.json");
@@ -527,7 +574,15 @@ mod tests {
         assert_eq!(v2["protocol"], "logiclab-statememory-v2");
         assert!(v2["states"]["core-os"].is_array());
         assert!(v2["states"]["developer-descriptors"].is_array());
-        assert_eq!(v2["profiles"], json!(["core", "developer"]));
+        assert_eq!(v2["profiles"], json!(["ai", "core", "developer"]));
+        assert_eq!(
+            v2["coverage"]["ai-ollama-installed"]["coverage_status"],
+            "healthy"
+        );
+        assert_eq!(
+            v2["coverage"]["ai-ollama-running"]["coverage_status"],
+            "healthy"
+        );
     }
 
     #[test]
@@ -539,6 +594,7 @@ mod tests {
             developer: AdapterOutcome::healthy(json!({"evidence": 1})),
             toolchain: AdapterOutcome::healthy(json!({"evidence": 2})),
             context: AdapterOutcome::healthy(json!({"evidence": 1})),
+            local_ai: AdapterOutcome::healthy(json!({"evidence": 0})),
             v2_snapshot: AdapterOutcome::healthy(json!({"v2_revision": 4})),
             snapshot_path: PathBuf::from("/tmp/current-v2.json"),
         };
@@ -550,6 +606,7 @@ mod tests {
         assert_eq!(value["adapters"]["developer-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["toolchain-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["context-v2"]["status"], "healthy");
+        assert_eq!(value["adapters"]["local-ai-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["snapshot-v2"]["status"], "healthy");
         assert_eq!(value["authority"], "observation-only");
     }
