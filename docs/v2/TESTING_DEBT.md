@@ -622,8 +622,8 @@ A skip is acceptable only when the report explains an optional missing tool such
 ## Suggested command on Austin's Kubuntu workstation
 
 ```bash
-git checkout v2/rust-foundation
-git pull
+git switch development
+git pull --ff-only
 bash v2/tools/verify_local.sh
 ```
 
@@ -646,7 +646,7 @@ Then trigger a run against the current V2 head and require:
 3. V1↔V2 shadow snapshot parity;
 4. zero uncommitted rustfmt diff.
 
-Only after a current-head green run plus successful local/real-workstation shadow comparison should PR #3 move out of draft.
+Current Rust promotion is complete. For new service-affecting work, require a current-head green run plus task-specific real-workstation rollout/rollback evidence.
 
 ## Promotion rule
 
@@ -672,12 +672,12 @@ It is promoted only when:
 
 Issue #13 owns these gates. They are intentionally separate from the already-completed implementation of the non-live `reconcile` command.
 
-- [ ] repository-level full reconciliation with BJARKI Context absent reports Context coverage `unavailable`, preserves prior Context state, and leaves unrelated adapters/snapshot healthy
-- [ ] repository-level full reconciliation with malformed/private Context reports `degraded`, preserves prior Context state, and leaves unrelated adapters/snapshot healthy
-- [ ] generated StateMemory systemd units are regression-tested to contain no BJARKI service/runtime dependency
-- [ ] real-workstation live-equivalent `scan` versus isolated `reconcile` comparison recorded
-- [ ] periodic reconcile runtime measured and accepted for the configured cadence
-- [ ] rollback unit/binary path back to `statememoryd scan` captured before cutover
+- [x] repository-level full reconciliation with BJARKI Context absent reports Context coverage `unavailable`, preserves prior Context state, and leaves unrelated adapters/snapshot healthy — PR #14; verified in `20260923T003926Z`
+- [x] repository-level full reconciliation with malformed/private Context reports `degraded`, preserves prior Context state, and leaves unrelated adapters/snapshot healthy — PR #14; verified in `20260923T003926Z`
+- [x] generated StateMemory systemd units are regression-tested to contain no BJARKI service/runtime dependency — PR #14
+- [x] real-workstation live-equivalent `scan` versus isolated `reconcile` comparison recorded — `reconcile-promotion-20260923T005020Z`
+- [x] periodic reconcile runtime measured and accepted for the configured cadence — scan 45.076905s; reconcile 46.520912s; ratio 1.032 under a 15-minute cadence
+- [x] rollback scan unit captured before cutover; PR #16 additionally stages the exact deployed binary plus all three units before activation
 - [ ] explicit reversible live timer cutover completed
 - [ ] post-cutover observer/timer/scan health and V1/V2 snapshots verified
 - [ ] rollback exercised or independently verified from staged evidence

@@ -5,117 +5,122 @@ Status date: 2026-09-22
 ## Primary line
 
 - Default branch: `development`
-- Accepted development head before current follow-up: `0a4b8ef8ad2d4ff425bdb2fda641ec35bcaac75c`
+- Accepted head before current cutover branch: `a7d0f672e87fd7cf7b8d55eb99ab4420454d0175`
 - Active implementation: promoted Rust V2 under `v2/`
-- Live binary: `~/.local/libexec/logiclab-statememory/statememoryd`
-- Python V1 under `src/statememory/`: preserved regression/reference and rollback-era implementation
-- Authority boundary: StateMemory remains observation/provenance/history only; BEAR remains permissions, approvals, deterministic action, containment, and execution authority.
+- Live binary path: `~/.local/libexec/logiclab-statememory/statememoryd`
+- Current live periodic command: `statememoryd scan`
+- Verified target composition command: `statememoryd reconcile`
+- Python V1 remains preserved as regression/reference and historical rollback-era implementation.
+- StateMemory remains observation/provenance/history only; BEAR remains capability/approval/execution authority.
 
-## Accepted migration evidence
+## Accepted migration and integration evidence
 
-- Rust promotion verifier: `PASS=56 FAIL=0 SKIP=0`
-- Real-workstation shadow campaign: 13/13 equal, 0 mismatches, 0 errors, 7,552-second span
-- Guarded promotion bundle: `promotion-bundle-003`
-- Post-promotion observer: active/running
-- Post-promotion scheduled scans: successful
-- Stable deployed Rust binary matched the accepted shadow-tested SHA-256
+The original Rust migration remains accepted:
 
-## Accepted AI OS integration evidence
+- 13/13 real-machine Python/Rust equal shadow runs;
+- guarded Rust promotion;
+- successful live observer and scheduled Rust scans.
 
-- PR #9 merged at `43883aa`: bounded BEAR `application.launch` / `game.launch` provenance.
-- PR #10 merged at `29cf2aa`: non-live unified `reconcile` path composes V1 compatibility + Core V2 + Developer V2.
-- PR #11 merged at `78cf5f6`: manager-native session/toolchain observation with bounded mise evidence and reused V1 nvm/uv/rustup/project/PATH evidence.
-- PR #12 merged at `0a4b8ef`: read-only BJARKI Context history adapter using the public `current-v1.json` snapshot as durable correctness source.
+Post-promotion AI OS slices now accepted on `development`:
 
-Latest accepted PR #12 repository gate:
+- PR #9 — bounded BEAR application/game-launch provenance;
+- PR #10 — unified non-live V1/Core/Developer reconciliation;
+- PR #11 — manager-native session/toolchain observation;
+- PR #12 — bounded BJARKI Context history adapter;
+- PR #14 — optional-source independence regression gates and current status repair;
+- PR #15 — non-mutating live reconcile promotion evidence tool/runbook.
 
-```text
-SUMMARY PASS=57 FAIL=0 SKIP=0
-Artifacts: v2/verification/20260922T233739Z
-```
-
-Final isolated real-workstation Context acceptance:
+Latest completed repository gate:
 
 ```text
-overall_status = healthy
-context_status = healthy
-coverage_status = healthy
-baselines = 1
-transitions = 0
-v2_revision = 96
+SUMMARY PASS=58 FAIL=0 SKIP=0
+Artifacts: v2/verification/20260923T003926Z
 ```
 
-The obsolete Stage-0 Python `statememory.context_ingest` user service was subsequently stopped, disabled, removed from installed systemd state, and archived. Its Stage-0 donor worktree remains preserved at `ee71812`.
+Accepted real-workstation reconcile comparison:
+
+```text
+Evidence: v2/verification/reconcile-promotion-20260923T005020Z/report.json
+safe_to_consider_cutover = true
+scan = 45.076905s
+reconcile = 46.520912s
+ratio = 1.032
+V1 snapshots = equal
+generated trees = equal (131 files each)
+all six reconcile adapters = healthy
+Context coverage = healthy
+```
+
+The comparison commands targeted only isolated database copies. The live database mtime advanced concurrently because the existing live timer remained active; that is not attributed to the evidence tool.
 
 ## Optional dependency result
 
-StateMemory does **not** require BJARKI to run.
+StateMemory does not require BJARKI to run.
 
-- BJARKI is absent from Rust package dependencies.
-- live StateMemory systemd units do not require BJARKI.
-- the live `scan` path is independent of BJARKI Context.
-- missing Context is represented as `unavailable` coverage.
-- invalid/private Context is represented as `degraded` coverage.
-- unavailable/degraded Context preserves prior Context evidence rather than fabricating removal.
-- StateMemory never uses Context `control.sock`.
-- `live.sock` is not a durable-correctness dependency.
+Whole-reconciliation tests now permanently verify:
 
-BEAR and manager-native toolchain sources likewise remain optional inputs to their evidence domains rather than prerequisites for ordinary workstation observation.
+- missing Context reports `unavailable`, retains prior Context evidence, and does not break unrelated adapters;
+- privacy-invalid Context reports `degraded`, retains prior Context evidence, and does not leak the rejected private value;
+- generated user-systemd units contain no BJARKI dependency.
+
+BEAR and tool managers remain optional bounded evidence providers rather than StateMemory startup/runtime prerequisites.
+
+## Current work — Issue #13 / draft PR #16
+
+PR #16 is the explicit live cutover slice.
+
+Repository unit generation keeps the existing compatibility service name
+`logiclab-statememory-scan.service` but changes its generated command to:
+
+```text
+statememoryd reconcile
+```
+
+The timer name and observer remain stable.
+
+The branch adds `v2/tools/reconcile_cutover_bundle.py`, which prepares exact binary/unit/database rollback evidence and separate human-executed activation/rollback plans. Preparing the bundle does not mutate the live binary, database, unit files, or service state.
+
+Required sequence:
+
+1. full repository verifier on PR #16;
+2. exact release build;
+3. prepare/inspect cutover bundle against the accepted promotion report;
+4. explicit activation;
+5. first live reconciliation;
+6. observer/timer/V1/V2 verification;
+7. preserve rollback bundle until Issue #13 is accepted.
 
 ## Branch classification
 
-### Primary / archival lines
+### Primary / archive
 
-- `development` — source of truth for new work.
-- `archive/python-v1-pre-rust-promotion` — exact pre-Rust-promotion recovery/reference line.
+- `development` — source of truth.
+- `archive/python-v1-pre-rust-promotion` — exact pre-Rust recovery/reference line.
 
-### Frozen donor lines
-
-Do not merge these wholesale merely for cleanup:
+### Frozen donors
 
 - `integration/stage0-statememory-v1`
 - `feature/context-provenance-ingest-v0.1`
 - `feature/obsidian-semantic-views-v1`
 
-The semantic-view donor is still intentionally available for Issue #8.
+Do not merge donors wholesale. Issue #8 may selectively port semantic-view behavior.
 
-### Absorbed / cleanup candidates
+### Merged feature branches
 
-The recent BEAR repair, unified reconciliation, session/toolchain, and BJARKI Context feature branches have been merged into `development` and are not runtime dependencies. They may be deleted after branch-history housekeeping.
+BEAR repair, unified reconciliation, session/toolchain, BJARKI Context, optional-source hardening, and reconcile-promotion tooling are already represented in `development`; they are not runtime dependencies.
 
-## Current work: Issue #13 / draft PR #14
+## Next order
 
-Draft PR #14 contains the documentation refresh and optional-source independence regression gates. It does not change the live timer.
+1. finish Issue #13 live reconcile cutover and acceptance;
+2. Issue #8 semantic Obsidian/Base and normalized AI OS projections;
+3. then small upstream-first adapters only where a demonstrated historical gap exists.
 
-`statememoryd reconcile` is the verified composition surface, but the installed periodic service still executes `statememoryd scan`.
-
-Issue #13 owns the separate live-promotion gate:
-
-1. repository-level optional-source independence tests;
-2. explicit proof that generated systemd units do not depend on BJARKI;
-3. real-workstation `scan` versus isolated `reconcile` comparison;
-4. runtime/cadence measurement;
-5. rollback preservation;
-6. explicit reversible timer cutover only after the evidence passes.
-
-Do **not** silently change the timer while implementing the gate.
-
-## Next development order
-
-1. Issue #13 — live unified reconciliation promotion evidence and rollback gate.
-2. Issue #8 — semantic Obsidian/Base presentation and normalized AI OS projections.
-3. Only then add small upstream-first Development, AI, Gaming, Desktop, Artifact, Security, or remote-device adapters where a historical gap is demonstrated.
-
-Work/Development/Personal/Gaming/Education are profile/view concepts, not duplicate storage authorities.
-
-Computer Map remains an experimental read-only projection, not a second source of truth.
+Computer Map remains a derived read-only projection, not a second source of truth.
 
 ## Verification rule
-
-For substantial Rust changes:
 
 ```bash
 bash v2/tools/verify_local.sh
 ```
 
-For service-affecting changes, add explicit live rollout and rollback evidence. A successful build or unit suite alone is not promotion evidence.
+Service-affecting changes additionally require explicit rollout and rollback evidence.

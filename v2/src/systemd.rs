@@ -60,7 +60,7 @@ pub fn render_user_units(
         "[Unit]\nDescription=LogicLab StateMemory V2 resident observer\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart={executable} observe\nUMask=0077\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
     );
     let scan = format!(
-        "[Unit]\nDescription=LogicLab StateMemory V2 workstation observation scan\n\n[Service]\nType=oneshot\nExecStart={executable} scan\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=LogicLab StateMemory V2 workstation reconciliation\n\n[Service]\nType=oneshot\nExecStart={executable} reconcile\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
     );
     let timer = format!(
         "[Unit]\nDescription=Run LogicLab StateMemory V2 every {interval_minutes} minutes\n\n[Timer]\nOnActiveSec=1min\nOnUnitInactiveSec={interval_minutes}min\nUnit={SCAN_SERVICE_NAME}\n\n[Install]\nWantedBy=timers.target\n"
@@ -117,7 +117,8 @@ mod tests {
         assert!(observer.contains("statememoryd\" observe"));
         assert!(observer.contains("UMask=0077"));
         assert!(observer.contains("Restart=on-failure"));
-        assert!(scan.contains("statememoryd\" scan"));
+        assert!(scan.contains("statememoryd\" reconcile"));
+        assert!(!scan.contains("statememoryd\" scan"));
         assert!(timer.contains("OnUnitInactiveSec=15min"));
         assert!(!observer.contains("systemctl"));
         assert!(!scan.contains("systemctl"));
