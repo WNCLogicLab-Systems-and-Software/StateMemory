@@ -26,6 +26,7 @@ use crate::incidents::{
     incident_index_to_json, list_project_incidents, IncidentError, DEFAULT_INCIDENT_LIMIT,
     MAX_INCIDENT_LIMIT,
 };
+use crate::local_ai_scan::preview_local_ai_scan;
 use crate::project_metadata::load_project_metadata;
 use crate::project_outcome::{
     record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
@@ -959,6 +960,13 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             "metrics": crate::collectors::context::context_preview_to_json(&context_result),
         });
 
+        let local_ai_result = preview_local_ai_scan(None);
+        let local_ai = json!({
+            "status": "preview",
+            "reason_code": null,
+            "metrics": crate::collectors::local_ai::local_ai_preview_to_json(&local_ai_result),
+        });
+
         let coverage = compatibility
             .coverage
             .iter()
@@ -1002,6 +1010,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
                     "developer-v2": developer,
                     "toolchain-v2": toolchain,
                     "context-v2": context,
+                    "local-ai-v2": local_ai,
                     "snapshot-v2": {
                         "status": "skipped",
                         "reason_code": "dry_run",
