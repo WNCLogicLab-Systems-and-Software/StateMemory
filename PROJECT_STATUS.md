@@ -11,6 +11,7 @@ live_periodic_command: statememoryd-scan
 current_milestone: live-unified-reconciliation-promotion-gate-v1
 milestone_state: independence-shadow-and-rollback-gate
 active_issue: 13
+active_pull_request: 14
 active_branch: feature/live-reconcile-promotion-gate-v1
 queued_issue: 8
 frozen_context_ingest_donor: 0b22f6592587e9942ad5edb52c5a5bda71c5f6fe
@@ -36,7 +37,7 @@ This is the compact current-state contract for humans and coding workers. It sum
 | Unified composition path | `statememoryd reconcile` — verified but not yet promoted to the live timer |
 | Current work | Issue #13 — live unified reconciliation promotion gate |
 | Next feature after #13 | Issue #8 — semantic Obsidian / AI OS projections |
-| Open implementation PR at this snapshot | None yet; work is on `feature/live-reconcile-promotion-gate-v1` |
+| Active implementation PR | Draft PR #14 — `feature/live-reconcile-promotion-gate-v1` → `development` |
 
 ## Authority boundary
 
