@@ -36,7 +36,7 @@ impl SemanticType {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Frontmatter<'a> {
     semantic_type: Option<SemanticType>,
     observed_at: &'a str,
@@ -50,25 +50,6 @@ struct Frontmatter<'a> {
     manager: Option<&'a str>,
     scope: Option<&'a str>,
     active_on_path: Option<bool>,
-}
-
-impl<'a> Default for Frontmatter<'a> {
-    fn default() -> Self {
-        Self {
-            semantic_type: None,
-            observed_at: "",
-            date: None,
-            project: None,
-            category: None,
-            status: None,
-            project_types: None,
-            runtime: None,
-            runtime_kind: None,
-            manager: None,
-            scope: None,
-            active_on_path: None,
-        }
-    }
 }
 
 pub fn render_obsidian_semantic_views(
@@ -153,7 +134,9 @@ pub fn render_obsidian_semantic_views(
     }
 
     annotate(
-        &generated_root.join("Systems").join("Kubuntu Workstation.md"),
+        &generated_root
+            .join("Systems")
+            .join("Kubuntu Workstation.md"),
         Frontmatter {
             semantic_type: Some(SemanticType::Workstation),
             observed_at,
@@ -186,10 +169,8 @@ pub fn render_obsidian_semantic_views(
     }
     for runtime in runtimes {
         let name = runtime_name(runtime);
-        let filename = runtime_detail_filename(
-            runtime,
-            duplicate_names.get(&name).copied().unwrap_or(1),
-        );
+        let filename =
+            runtime_detail_filename(runtime, duplicate_names.get(&name).copied().unwrap_or(1));
         annotate(
             &generated_root
                 .join("Systems")
@@ -595,14 +576,8 @@ sm_active_on_path: true\n\
         write(&graph, "{\"human\":true}\n");
         write(&generated.join("Projects/Dashboard.md"), "# Projects\n");
 
-        render_obsidian_semantic_views(
-            &generated,
-            "2026-09-22T21:26:28-04:00",
-            &[],
-            &[],
-            None,
-        )
-        .unwrap();
+        render_obsidian_semantic_views(&generated, "2026-09-22T21:26:28-04:00", &[], &[], None)
+            .unwrap();
 
         assert_eq!(fs::read_to_string(human).unwrap(), "human home\n");
         assert_eq!(fs::read_to_string(graph).unwrap(), "{\"human\":true}\n");
