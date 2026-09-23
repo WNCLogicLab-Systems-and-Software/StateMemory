@@ -328,3 +328,73 @@ Python V1 = preserved rollback/reference implementation
 
 Keep `promotion-bundle-003` available until the Rust live deployment has had a
 reasonable operational acceptance period.
+
+
+## Unified reconcile periodic-promotion gate — Issue #13
+
+The Rust service is already promoted. This is a narrower scheduling/composition
+promotion: decide whether the existing periodic user timer should call
+`statememoryd reconcile` instead of `statememoryd scan`.
+
+Do not reuse the original Python-to-Rust promotion as implicit approval. The
+reconcile path has additional optional adapters and needs its own evidence.
+
+### Non-mutating real-workstation check
+
+After the repository verifier is green, run:
+
+```bash
+cd ~/Projects/logiclab-statememory
+python3 v2/tools/reconcile_promotion_check.py
+```
+
+The tool:
+
+- opens the live StateMemory database read-only and clones it with SQLite's
+  online backup API into two isolated workspaces;
+- runs `scan` and `reconcile` from the same database baseline and observation
+  timestamp;
+- writes generated output only inside the evidence workspace;
+- requires exact `current-v1.json` compatibility between the two paths;
+- compares the generated presentation trees;
+- records each reconcile adapter's health and Context coverage;
+- measures scan and reconcile elapsed time;
+- reads current user-systemd state without changing it;
+- copies the exact installed scan service unit into the evidence directory as a
+  rollback artifact;
+- verifies the exercised commands target only the isolated database copies.
+
+The report is written under:
+
+```text
+v2/verification/reconcile-promotion-<UTC>/report.json
+```
+
+A successful report may set `safe_to_consider_cutover=true`. That wording is
+deliberate: it is evidence for the human promotion decision, not permission to
+change systemd.
+
+### Review before cutover
+
+Before changing the timer, review at least:
+
+- `comparison.v1_snapshot_equal == true`;
+- generated-tree equality or a fully explained intentional difference;
+- all adapter statuses healthy;
+- Context coverage honest for the machine's current BJARKI state;
+- reconcile runtime comfortably below the periodic cadence;
+- `rollback_scan_execstart` still points to `statememoryd scan`;
+- the captured rollback unit hash/path;
+- no live database/systemd mutation reported by the tool.
+
+Only after those checks are accepted should a separate explicit step modify the
+installed scan service to call `reconcile`. The observer service remains
+unchanged.
+
+### Rollback rule
+
+The pre-cutover scan unit captured by the promotion check is the rollback target.
+If post-cutover reconciliation fails operationally, restore that exact unit,
+reload the user systemd manager, and return the existing timer to the known-good
+`statememoryd scan` path. Do not change BJARKI, BEAR, or the resident observer
+as part of this rollback.
