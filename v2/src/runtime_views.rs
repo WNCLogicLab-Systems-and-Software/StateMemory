@@ -460,10 +460,11 @@ fn is_statememory_owned_semantic_markdown(content: &str) -> bool {
         return false;
     };
     let header = &content[4..closing];
-    header
-        .lines()
-        .any(|line| line == "sm_schema: \"statememory.obsidian.v1\"")
-        && header.lines().any(|line| line == "sm_generated: true")
+    let lines = header.lines().collect::<HashSet<_>>();
+    lines.contains("sm_schema: \"statememory.obsidian.v1\"")
+        && lines.contains("sm_source: \"statememory\"")
+        && lines.contains("sm_generated: true")
+        && lines.contains("sm_type: \"runtime\"")
 }
 
 fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
@@ -586,6 +587,7 @@ mod tests {
             concat!(
                 "---\n",
                 "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
                 "sm_generated: true\n",
                 "sm_type: \"runtime\"\n",
                 "---\n",
@@ -604,12 +606,28 @@ mod tests {
         )
         .unwrap();
 
+        let misplaced_owned = runtime_dir.join("misplaced-project.md");
+        fs::write(
+            &misplaced_owned,
+            concat!(
+                "---\n",
+                "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
+                "sm_generated: true\n",
+                "sm_type: \"project\"\n",
+                "---\n",
+                "# wrong semantic type for this directory\n"
+            ),
+        )
+        .unwrap();
+
         render_runtime_views_with_cleanup(&generated, "2026-09-22T23:15:00-04:00", &[], &[], true)
             .unwrap();
 
         assert!(!stale_owned.exists());
         assert!(foreign.exists());
         assert!(legacy_unowned.exists());
+        assert!(misplaced_owned.exists());
     }
 
     #[test]
@@ -623,6 +641,7 @@ mod tests {
             concat!(
                 "---\n",
                 "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
                 "sm_generated: true\n",
                 "sm_type: \"runtime\"\n",
                 "---\n",
