@@ -704,19 +704,28 @@ Issue #8 owns these presentation-only gates. Semantic views must remain rebuilda
 
 ### Slice 2 — durable evidence relationships
 
-- [ ] annotate/link bounded BEAR-generated presentations after BEAR rendering without copying BEAR authority state
-- [ ] expose Context coverage plus retained bounded Context projection from StateMemory V2 only
-- [ ] expose Toolchain coverage plus aggregate durable state counts without copying source paths/payloads
-- [ ] generate one bounded `Generated/Systems/AI OS Evidence.md` view from persisted StateMemory evidence
-- [ ] missing/degraded Context remains visibly unavailable/degraded while retained projection is labeled as retained evidence
-- [ ] rejected/private Context values never appear in semantic output
-- [ ] semantic rendering remains presentation-only and cannot turn reconciliation data health into execution authority
+- [x] annotate/link bounded BEAR-generated presentations after BEAR rendering without copying BEAR authority state — PR #20
+- [x] expose Context coverage plus retained bounded Context projection from StateMemory V2 only — PR #20
+- [x] expose Toolchain coverage plus aggregate durable state counts without copying source paths/payloads — PR #20
+- [x] generate one bounded `Generated/Systems/AI OS Evidence.md` view from persisted StateMemory evidence — PR #20
+- [x] missing/degraded Context remains visibly unavailable/degraded while retained projection is labeled as retained evidence — PR #20
+- [x] rejected/private Context values never appear in semantic output — PR #20
+- [x] semantic rendering remains presentation-only and cannot turn reconciliation data health into execution authority — PR #20
+- [x] full behavioral verifier passed all 60 substantive gates; sole rustfmt failure was corrected by formatting-only follow-up and targeted `cargo fmt --check` passed — PR #20
+
+### Slice 3 — Computer Map as the model-facing projection
+
+- [ ] implement the existing Computer Map `ai` domain instead of creating a second model inventory
+- [ ] AI domain reads only durable StateMemory Context/Toolchain state plus curated BEAR provenance
+- [ ] Context is reduced again to bounded project/profile/health relationships; machine identity is not copied into the AI domain
+- [ ] Toolchain data is represented as state-type counts rather than raw payload/path copies
+- [ ] BEAR data is represented as bounded profile/service/event summaries rather than authority internals or event details
+- [ ] AI domain is implemented-but-unavailable when no relevant durable V2 coverage exists
+- [ ] Computer Map remains read-only and mutation-free
 - [ ] full local verifier passes with zero failures
 
 ### Later Issue #8 slices
 
-- [ ] extend Computer Map only from normalized StateMemory domains already persisted with explicit coverage
-- [ ] add model-facing projection(s) over the same normalized evidence rather than a separate AI inventory
 - [ ] stale semantic artifacts clean up only under authoritative source coverage
 - [ ] deleting generated semantic views and regenerating reconstructs them from durable StateMemory evidence
 
