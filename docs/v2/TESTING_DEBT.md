@@ -1,6 +1,6 @@
 # StateMemory V2 — Offline Verification Ledger
 
-Status: **Rust V2 promoted and accepted live. Canonical pre-promotion code checkpoint `0af273a` passed `PASS=56 FAIL=0 SKIP=0`; campaign-002 completed 13/13 equal runs over 7,552 seconds; guarded live promotion and post-promotion scans succeeded.**
+Status: **Rust V2 is promoted and accepted live. The latest completed integration checkpoint is PR #12 at development merge `0a4b8ef`, verified with `PASS=57 FAIL=0 SKIP=0` and an isolated healthy real-workstation BJARKI Context reconciliation. Current work is the separate Issue #13 live-reconcile promotion gate; the installed timer still runs `statememoryd scan`.**
 
 StateMemory development may continue without GitHub-hosted CI, but no unverified Rust slice is called green silently. This ledger remains the authoritative local verification record until runner-backed CI is restored. Remaining unchecked items are post-promotion hardening/test-coverage debt unless explicitly identified as blockers.
 
@@ -665,4 +665,21 @@ It is promoted only when:
 
 ## Post-migration environment fidelity
 
-- [ ] Session toolchain environment observation — live user-systemd services inherit the user manager environment, which may intentionally differ from an interactive shell. Add an observation-only, deterministic way to represent user/session toolchain context (including mise and shell PATH provenance) without making StateMemory service execution depend on volatile shell startup state or hard-coded manager version directories.
+- [x] Session toolchain environment observation — completed by Issue #4 / PR #11 using manager-native bounded mise evidence plus existing nvm/uv/rustup/project/PATH observations; no shell RC sourcing or systemd PATH copying.
+
+
+## Unified reconciliation live-promotion debt
+
+Issue #13 owns these gates. They are intentionally separate from the already-completed implementation of the non-live `reconcile` command.
+
+- [ ] repository-level full reconciliation with BJARKI Context absent reports Context coverage `unavailable`, preserves prior Context state, and leaves unrelated adapters/snapshot healthy
+- [ ] repository-level full reconciliation with malformed/private Context reports `degraded`, preserves prior Context state, and leaves unrelated adapters/snapshot healthy
+- [ ] generated StateMemory systemd units are regression-tested to contain no BJARKI service/runtime dependency
+- [ ] real-workstation live-equivalent `scan` versus isolated `reconcile` comparison recorded
+- [ ] periodic reconcile runtime measured and accepted for the configured cadence
+- [ ] rollback unit/binary path back to `statememoryd scan` captured before cutover
+- [ ] explicit reversible live timer cutover completed
+- [ ] post-cutover observer/timer/scan health and V1/V2 snapshots verified
+- [ ] rollback exercised or independently verified from staged evidence
+
+Until these are complete, `statememoryd reconcile` remains a verified non-live composition surface and the installed periodic unit remains on `statememoryd scan`.

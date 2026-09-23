@@ -122,6 +122,12 @@ mod tests {
         assert!(!observer.contains("systemctl"));
         assert!(!scan.contains("systemctl"));
         assert!(!timer.contains("systemctl"));
+
+        for unit in [observer, scan, timer] {
+            let lower = unit.to_ascii_lowercase();
+            assert!(!lower.contains("bjarki"));
+            assert!(!lower.contains("bjarki-context"));
+        }
     }
 
     #[test]
