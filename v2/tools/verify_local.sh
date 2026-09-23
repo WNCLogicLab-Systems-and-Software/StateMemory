@@ -182,7 +182,7 @@ if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
     --generated-root "$TMP/scan/Generated" \
     --observed-at "2026-09-20T18:00:00Z" || true
 
-  run_step "Unified reconcile remains non-live and publishes V1 plus V2" \
+  run_step "Unified reconcile publishes V1 plus V2 and unit template targets reconcile" \
     python3 - "$BIN" "$TMP/reconcile" <<'PY'
 import json
 import subprocess
@@ -468,8 +468,9 @@ subprocess.check_call(
     ]
 )
 scan_unit = (unit_dir / "logiclab-statememory-scan.service").read_text(encoding="utf-8")
-assert " reconcile" not in scan_unit
-assert " scan" in scan_unit
+assert " reconcile" in scan_unit
+assert "ExecStart=" in scan_unit
+assert " statememoryd\" scan" not in scan_unit
 print(
     "reconcile",
     result["overall_status"],
@@ -477,8 +478,8 @@ print(
     v1.name,
     "v2",
     v2.name,
-    "live-unit-command",
-    "scan",
+    "periodic-unit-command",
+    "reconcile",
 )
 PY
 
