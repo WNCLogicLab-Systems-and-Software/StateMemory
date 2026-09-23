@@ -233,7 +233,8 @@ def compare_generated_trees(
 
         left_bytes = left.read_bytes()
         right_bytes = right.read_bytes()
-        if left_bytes == right_bytes:
+        normalized_right = strip_statememory_semantic_frontmatter(right_bytes)
+        if left_bytes == normalized_right:
             continue
 
         differences.append(
@@ -242,7 +243,7 @@ def compare_generated_trees(
                 "kind": "content",
                 "v1_sha256": hashlib.sha256(left_bytes).hexdigest(),
                 "v2_sha256": hashlib.sha256(right_bytes).hexdigest(),
-                "first_different_line": first_different_line(left_bytes, right_bytes),
+                "first_different_line": first_different_line(left_bytes, normalized_right),
             }
         )
 
@@ -262,6 +263,21 @@ def generated_markdown_files(root: Path) -> dict[Path, Path]:
 def count_generated_markdown(root: Path) -> int:
     return len(generated_markdown_files(root))
 
+
+
+def strip_statememory_semantic_frontmatter(data: bytes) -> bytes:
+    marker = b'---\n'
+    if not data.startswith(marker):
+        return data
+    closing = data.find(b'\n---\n', len(marker))
+    if closing < 0:
+        return data
+    header = data[len(marker):closing].splitlines()
+    if b'sm_schema: "statememory.obsidian.v1"' not in header:
+        return data
+    if b"sm_generated: true" not in header:
+        return data
+    return data[closing + 5 :]
 
 def first_different_line(left: bytes, right: bytes) -> int | None:
     left_lines = left.decode("utf-8", errors="replace").splitlines()
