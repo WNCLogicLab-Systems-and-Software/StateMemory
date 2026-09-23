@@ -114,7 +114,7 @@ Accepted presentation/read-model behavior now includes:
 - authority-gated stale runtime semantic cleanup;
 - byte-identical delete/regenerate reconstruction of StateMemory-owned semantic views.
 
-Future work belongs to Phase F: add one upstream evidence domain at a time only where a documented evidence gap exists, then deepen bounded cross-domain historical diagnostics.
+Phase F is now active through Issue #24, the first bounded upstream evidence slice: Ollama Local-AI installed/running model metadata from Ollama's loopback read-only API. The adapter remains optional and V2-only; Ollama absence is coverage, not reconciliation failure. After Issue #24, add further domains one at a time only where a documented evidence gap exists, then deepen bounded cross-domain historical diagnostics.
 
 ## Verification
 
