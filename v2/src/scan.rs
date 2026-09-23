@@ -9,6 +9,7 @@ use crate::daily_views::render_daily_views;
 use crate::history::{list_events_by_types, list_events_for_date, summarize_history};
 use crate::lifecycle::{reconcile_removals, record_removal};
 use crate::observation::record_observation;
+use crate::obsidian_semantics::render_obsidian_semantic_views;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
 use crate::project_views::{render_project_base_views, render_project_metadata_views};
 use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
@@ -459,6 +460,13 @@ pub fn run_scan_with_specs(
         &coverage,
         &recent_provenance_events,
     )?);
+    generated_paths.extend(render_obsidian_semantic_views(
+        &config.generated_root,
+        observed_at,
+        &projects,
+        &runtimes,
+        project_metadata.as_ref(),
+    )?);
     let generated_files = generated_paths.len();
 
     persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
@@ -871,7 +879,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(first.generated_files, 8);
+        assert_eq!(first.generated_files, 9);
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let category = config
@@ -895,7 +903,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(degraded.generated_files, 6);
+        assert_eq!(degraded.generated_files, 7);
         assert_eq!(
             degraded.coverage["projects"].status.as_deref(),
             Some("root-unavailable")
@@ -922,7 +930,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.generated_files, 7);
+        assert_eq!(result.generated_files, 8);
         let dashboard = config.generated_root.join("Projects/Dashboard.md");
         let detail = config.generated_root.join("Projects/Details/demo.md");
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
@@ -971,7 +979,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.runtimes, 1);
-        assert_eq!(result.generated_files, 7);
+        assert_eq!(result.generated_files, 8);
         let workstation = config.generated_root.join("Systems/Kubuntu Workstation.md");
         let detail = config.generated_root.join("Systems/Runtimes/demo.md");
         assert!(workstation.exists());

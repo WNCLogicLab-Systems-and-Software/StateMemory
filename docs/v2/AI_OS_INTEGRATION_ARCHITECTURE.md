@@ -373,19 +373,19 @@ Accepted evidence:
 - artifact: `v2/verification/20260922T042215Z`;
 - isolated real-workstation reconcile: healthy across compatibility-v1, Core V2, Developer V2, Toolchain V2, and snapshot-v2;
 - real toolchain evidence: 33 rows, including 2 mise manager rows under a deliberately stripped interactive PATH;
-- live systemd unit remained on `statememoryd scan`.
+- at the time of the Toolchain V2 acceptance, live systemd still remained on `statememoryd scan`; Issue #13 later completed the separate `reconcile` promotion.
 
 ## 8. Periodic reconciliation architecture
 
-PR #10 implemented the orchestration layer without adding another daemon.
+PR #10 implemented the orchestration layer without adding another daemon, and Issue #13 later promoted it through an explicit rollback-capable real-workstation gate.
 
-Current non-live command:
+Current live periodic command:
 
 ```text
 statememoryd reconcile
 ```
 
-It should run independent adapter groups and persist coverage per group.
+It runs independent adapter groups and persists coverage per group.
 
 ```text
 reconcile
@@ -406,7 +406,7 @@ Requirements:
 - `current-v2.json` is rebuilt after V2 groups;
 - one final summarized result describes each adapter's coverage;
 - systemd continues to use one user timer and one resident observer;
-- switching the live timer from `scan` to `reconcile` requires its own verified rollout/rollback gate.
+- the live `scan` → `reconcile` promotion is complete; future service-affecting changes still require their own verified rollout/rollback evidence.
 
 Resident/live adapters should be added only where they materially improve latency. Periodic reconciliation remains the backstop.
 
@@ -529,7 +529,7 @@ Completed through PR #9 / merge `43883aa`.
 - full local verifier passed;
 - no service architecture or authority change.
 
-### Phase B — unified reconciliation — IMPLEMENTATION COMPLETE, LIVE CUTOVER DEFERRED
+### Phase B — unified reconciliation — COMPLETE AND LIVE
 
 Completed through PR #10 / merge `29cf2aa`.
 
@@ -539,9 +539,9 @@ Completed through PR #10 / merge `29cf2aa`.
 - healthy-empty covered profiles remain represented in `profiles`;
 - branch verifier passed `57/57`;
 - isolated real-workstation reconciliation passed;
-- live systemd deliberately remains on `scan`.
+- the original implementation was intentionally kept off the live timer until a separate rollout gate.
 
-Promoting the timer from `scan` to `reconcile` remains a separate future rollout/rollback task and is not required before Phase C.
+Issue #13 later completed that gate. The normal periodic service now invokes `statememoryd reconcile`, with the historical `scan.service` unit name retained for compatibility.
 
 ### Phase C — session/toolchain context — COMPLETE
 
@@ -555,22 +555,27 @@ Completed through Issue #4 / PR #11 / merge `78cf5f6`.
 - per-source removal authority prevents disabled/degraded collectors from manufacturing absence;
 - full verifier passed 57/57;
 - isolated real-workstation reconciliation passed with real mise discovery under system-only PATH;
-- live systemd remains on `scan`.
+- this phase was accepted before the later Issue #13 live `reconcile` promotion.
 
-### Phase D — BJARKI Context history
+### Phase D — BJARKI Context history — COMPLETE
 
-1. Add snapshot validation/reduction.
-2. Add durable checkpoint/projection state.
-3. Add meaningful transition history.
-4. Add optional live.sock acceleration.
-5. Verify Context can stop/restart without StateMemory failure and vice versa.
+Completed through Issue #7 / PR #12.
 
-### Phase E — semantic presentation
+- public Context snapshot validation/reduction is implemented;
+- durable bounded Context projection/history is implemented;
+- semantic changes create bounded transitions while producer restart IDs do not create fake history;
+- missing Context reports unavailable coverage and retains prior evidence;
+- malformed/private Context reports degraded coverage and retains prior evidence;
+- StateMemory does not depend on Context control/live sockets for correctness;
+- optional-source independence is covered by whole-reconciliation regression gates.
 
-1. Port semantic StateMemory frontmatter.
-2. Generate `StateMemory.base`.
-3. Extend Computer Map from real normalized V2 domains.
-4. Add context/toolchain/BEAR cross-links without turning presentation into authority.
+### Phase E — semantic presentation — ACTIVE (Issue #8)
+
+1. Port semantic StateMemory frontmatter into Rust with owned-frontmatter hardening.
+2. Generate `StateMemory.base` from StateMemory-owned generated notes.
+3. Preserve legacy presentation-body parity while allowing the Rust semantic layer.
+4. Extend Computer Map only from real normalized durable domains.
+5. Add Context/Toolchain/BEAR cross-links without turning presentation into authority.
 
 ### Phase F — additional upstream domains
 
@@ -580,13 +585,12 @@ Add Development, AI, Gaming, Desktop, Artifact, Security, Phone/remote adapters 
 
 The current work order is:
 
-1. Issue #7 — BJARKI Context history adapter;
-2. Issue #8 — semantic Obsidian/Base projection;
-3. additional upstream adapters;
-4. broader cross-domain historical diagnostics;
-5. separately, when evidence justifies it, promote the live timer from `scan` to `reconcile` through an explicit rollback-capable gate.
+1. Issue #8 — semantic Obsidian/Base and normalized AI OS projections;
+2. extend Computer Map/model-facing views only from normalized durable evidence;
+3. add additional upstream adapters only where a concrete evidence gap remains;
+4. broaden cross-domain historical diagnostics when source coverage supports it.
 
-The BEAR launch-provenance repair, unified reconciliation implementation, and session/toolchain observation slice are complete.
+The BEAR launch-provenance repair, unified reconciliation, Toolchain V2, BJARKI Context V2, and live periodic `reconcile` promotion are complete.
 
 ## 15. Explicit non-goals
 

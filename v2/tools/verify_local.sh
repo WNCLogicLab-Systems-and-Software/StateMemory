@@ -544,7 +544,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:20:00Z")
-assert first["generated_files"] == first["runtimes"] + 16, first
+assert first["generated_files"] == first["runtimes"] + 17, first
 dashboard = generated / "Projects" / "Dashboard.md"
 category = generated / "Projects" / "Categories" / "Development - Tools.md"
 detail = generated / "Projects" / "Details" / "demo.md"
@@ -560,7 +560,7 @@ assert "> Status: **active**" in detail_text
 
 projects.rename(root / "Projects.offline")
 degraded = scan("2026-09-20T20:30:00Z")
-assert degraded["generated_files"] == degraded["runtimes"] + 14, degraded
+assert degraded["generated_files"] == degraded["runtimes"] + 15, degraded
 assert degraded["coverage"]["projects"]["complete"] is False
 assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
 assert detail.read_text(encoding="utf-8") == detail_text
@@ -625,7 +625,7 @@ detail = generated / "Projects" / "Details" / "demo.md"
 assert not metadata.exists(), metadata
 assert dashboard.exists(), dashboard
 assert detail.exists(), detail
-assert result["generated_files"] == result["runtimes"] + 15, result
+assert result["generated_files"] == result["runtimes"] + 16, result
 
 dashboard_text = dashboard.read_text(encoding="utf-8")
 detail_text = detail.read_text(encoding="utf-8")
@@ -712,7 +712,7 @@ details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
 
 assert not metadata.exists(), metadata
 assert workstation.exists(), workstation
-assert result["generated_files"] == result["runtimes"] + 14, result
+assert result["generated_files"] == result["runtimes"] + 15, result
 assert len(details) == result["runtimes"], (len(details), result["runtimes"])
 assert stale.exists(), stale
 
@@ -943,7 +943,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:42:00-04:00")
-assert first["generated_files"] == first["runtimes"] + 14, first
+assert first["generated_files"] == first["runtimes"] + 15, first
 
 connection = sqlite3.connect(database)
 connection.execute(
@@ -969,7 +969,7 @@ connection.commit()
 connection.close()
 
 second = scan("2026-09-20T20:43:00-04:00")
-assert second["generated_files"] == second["runtimes"] + 14, second
+assert second["generated_files"] == second["runtimes"] + 15, second
 
 expected = [
     generated / "Dashboard.md",
@@ -1068,6 +1068,32 @@ after = {
 assert before == after, (before, after)
 assert generated.is_dir(), generated
 print("human files unchanged", len(human_files))
+PY
+
+  run_step "Semantic Obsidian generated projection integration" \
+    python3 - "$TMP/generated-path-safety/Vault/Generated" <<'PY'
+import sys
+from pathlib import Path
+
+generated = Path(sys.argv[1])
+dashboard = generated / "Projects" / "Dashboard.md"
+base = generated / "Views" / "StateMemory.base"
+
+dashboard_text = dashboard.read_text(encoding="utf-8")
+assert dashboard_text.startswith("---\n"), dashboard_text[:80]
+assert 'sm_schema: "statememory.obsidian.v1"' in dashboard_text
+assert "sm_generated: true" in dashboard_text
+assert 'sm_type: "project-dashboard"' in dashboard_text
+
+base_text = base.read_text(encoding="utf-8")
+assert 'sm_schema == "statememory.obsidian.v1"' in base_text
+assert 'sm_generated == true' in base_text
+assert 'name: "Projects"' in base_text
+assert 'name: "Runtimes"' in base_text
+assert 'name: "Systems"' in base_text
+assert 'name: "Daily"' in base_text
+
+print("semantic frontmatter and StateMemory.base verified")
 PY
 
   run_step "Python V1 Rust V2 presentation parity" \
@@ -2818,6 +2844,7 @@ else
   skip_step "System Provenance generated view integration" "debug binary was not built"
   skip_step "BEAR generated views integration" "debug binary was not built"
   skip_step "Generated view human-owned path safety" "debug binary was not built"
+  skip_step "Semantic Obsidian generated projection integration" "debug binary was not built"
   skip_step "Python V1 Rust V2 presentation parity" "debug binary was not built"
   skip_step "snapshot V1 protocol validation" "debug binary was not built"
   skip_step "Developer preview smoke" "debug binary was not built"
