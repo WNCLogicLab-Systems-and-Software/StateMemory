@@ -1,7 +1,6 @@
 use crate::collectors::local_ai::{
     collect_ollama, collect_ollama_from, LocalAiCollectorResult, LocalAiEvidence,
-    OLLAMA_INSTALLED_COLLECTOR_ID, OLLAMA_INSTALLED_STATE_TYPE, OLLAMA_RUNNING_COLLECTOR_ID,
-    OLLAMA_RUNNING_STATE_TYPE,
+    OLLAMA_INSTALLED_STATE_TYPE, OLLAMA_RUNNING_STATE_TYPE,
 };
 use crate::storage::{current_revision, initialize_database, StorageError};
 use crate::v2_observation::{record_v2_observation, remove_v2_observation, RemoveV2Observation};
@@ -118,7 +117,9 @@ fn persist_local_ai_result(
             .entry(evidence.state_type.clone())
             .or_default()
             .insert(evidence.subject.clone());
-        changes += usize::from(persist_evidence(database_path, observed_at, evidence)?);
+        if persist_evidence(database_path, observed_at, evidence)? {
+            changes += 1;
+        }
     }
 
     for (state_type, authoritative) in [
@@ -206,6 +207,7 @@ fn persist_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collectors::local_ai::OLLAMA_INSTALLED_COLLECTOR_ID;
     use crate::v2_storage::{get_v2_state, list_v2_coverage, put_v2_state};
     use serde_json::json;
     use std::fs;
@@ -213,20 +215,29 @@ mod tests {
     use tempfile::tempdir;
 
     fn write_fake_curl(path: &Path, tags: &str, ps: &str, fail_ps: bool) {
-        let ps_case = if fail_ps {
+        let tags_path = path.with_extension("tags.json");
+        let ps_path = path.with_extension("ps.json");
+        fs::write(&tags_path, tags).unwrap();
+        fs::write(&ps_path, ps).unwrap();
+
+        let ps_command = if fail_ps {
             "exit 22".to_owned()
         } else {
-            format!("printf '%s\\n' '{}'", ps.replace(''', "'\\''"))
+            format!("cat {}", shell_quote_path(&ps_path))
         };
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *\"/api/tags\") printf '%s\\n' '{}' ;;\n  *\"/api/ps\") {} ;;\n  *) exit 22 ;;\nesac\n",
-            tags.replace(''', "'\\''"),
-            ps_case
+            "#!/bin/sh\ncase \"$*\" in\n  *\"/api/tags\") cat {} ;;\n  *\"/api/ps\") {} ;;\n  *) exit 22 ;;\nesac\n",
+            shell_quote_path(&tags_path),
+            ps_command
         );
         fs::write(path, script).unwrap();
         let mut permissions = fs::metadata(path).unwrap().permissions();
         permissions.set_mode(0o700);
         fs::set_permissions(path, permissions).unwrap();
+    }
+
+    fn shell_quote_path(path: &Path) -> String {
+        format!("'{}'", path.to_string_lossy().replace('\\'', "'\\''"))
     }
 
     fn tags(model: &str) -> String {
