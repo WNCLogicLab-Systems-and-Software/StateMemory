@@ -7,7 +7,7 @@ system_role: durable-observational-provenance-and-history
 canonical_branch: main
 github_default_branch_observed: development
 github_default_branch_migration: pending-owner-setting-switch
-accepted_rust_head: 72a8dd1b8eeb6fc92059c3f82d2da24b2b60c5ec
+accepted_rust_head: 6bdc3414e6d0354892b1735cc364fab12a6a6086
 live_implementation: rust-v2
 live_periodic_command: statememoryd-reconcile
 current_milestone: semantic-obsidian-ai-os-projections-v1
@@ -34,7 +34,7 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Issue #8 — semantic Obsidian/Base and normalized AI OS projections |
+| Current work | Issue #8 Slice 2 — durable Context/Toolchain/BEAR semantic relationships |
 
 ## Production acceptance
 
@@ -112,7 +112,26 @@ Merged migration/feature branches should be deleted after GitHub's default branc
 
 ## Current milestone
 
-Issue #8 is next:
+Issue #8 is active.
+
+Slice 1 was accepted in PR #19 (merge `6bdc3414e6d0354892b1735cc364fab12a6a6086`) after full local verification:
+
+```text
+PASS=61 FAIL=0 SKIP=0
+Artifacts: v2/verification/20260923T021048Z
+```
+
+Accepted Slice 1 behavior:
+
+- deterministic StateMemory-owned semantic frontmatter on existing generated project/runtime/system/daily notes;
+- foreign frontmatter is not claimed;
+- human files and `.obsidian/` remain untouched;
+- `Generated/Views/StateMemory.base` is generated;
+- Python V1 compatibility still compares legacy Markdown bodies exactly after removing only exact StateMemory-owned semantic headers.
+
+Slice 2 is now active: derive bounded Context/Toolchain/BEAR relationships from already-persisted StateMemory evidence and expose them as rebuildable presentation only.
+
+Issue #8 direction:
 
 ```text
 normalized StateMemory truth
