@@ -141,7 +141,6 @@ pub fn run_reconciliation_with_overrides(
     runtime_search_path: Option<&str>,
     mise_executable: Option<&Path>,
     context_snapshot_path: Option<&Path>,
-    curl_executable: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
@@ -303,6 +302,7 @@ fn run_reconciliation_with_core_paths(
     core_paths: &CorePaths,
     mise_executable: Option<&Path>,
     context_snapshot_path: Option<&Path>,
+    curl_executable: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
