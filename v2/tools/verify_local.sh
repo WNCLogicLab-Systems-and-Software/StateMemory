@@ -544,7 +544,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:20:00Z")
-assert first["generated_files"] == first["runtimes"] + 16, first
+assert first["generated_files"] == first["runtimes"] + 17, first
 dashboard = generated / "Projects" / "Dashboard.md"
 category = generated / "Projects" / "Categories" / "Development - Tools.md"
 detail = generated / "Projects" / "Details" / "demo.md"
@@ -560,7 +560,7 @@ assert "> Status: **active**" in detail_text
 
 projects.rename(root / "Projects.offline")
 degraded = scan("2026-09-20T20:30:00Z")
-assert degraded["generated_files"] == degraded["runtimes"] + 14, degraded
+assert degraded["generated_files"] == degraded["runtimes"] + 15, degraded
 assert degraded["coverage"]["projects"]["complete"] is False
 assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
 assert detail.read_text(encoding="utf-8") == detail_text
@@ -625,7 +625,7 @@ detail = generated / "Projects" / "Details" / "demo.md"
 assert not metadata.exists(), metadata
 assert dashboard.exists(), dashboard
 assert detail.exists(), detail
-assert result["generated_files"] == result["runtimes"] + 15, result
+assert result["generated_files"] == result["runtimes"] + 16, result
 
 dashboard_text = dashboard.read_text(encoding="utf-8")
 detail_text = detail.read_text(encoding="utf-8")
@@ -712,7 +712,7 @@ details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
 
 assert not metadata.exists(), metadata
 assert workstation.exists(), workstation
-assert result["generated_files"] == result["runtimes"] + 14, result
+assert result["generated_files"] == result["runtimes"] + 15, result
 assert len(details) == result["runtimes"], (len(details), result["runtimes"])
 assert stale.exists(), stale
 
@@ -943,7 +943,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:42:00-04:00")
-assert first["generated_files"] == first["runtimes"] + 14, first
+assert first["generated_files"] == first["runtimes"] + 15, first
 
 connection = sqlite3.connect(database)
 connection.execute(
@@ -969,7 +969,7 @@ connection.commit()
 connection.close()
 
 second = scan("2026-09-20T20:43:00-04:00")
-assert second["generated_files"] == second["runtimes"] + 14, second
+assert second["generated_files"] == second["runtimes"] + 15, second
 
 expected = [
     generated / "Dashboard.md",
