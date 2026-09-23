@@ -683,3 +683,31 @@ Issue #13 owns these gates. They are intentionally separate from the already-com
 - [x] rollback independently verified from staged evidence — exact pre-cutover binary/units/database hash-pinned in `reconcile-cutover-20260923T011701Z`; isolated verifier fixture proved preparation preserves live inputs
 
 Issue #13 is accepted. `statememoryd reconcile` is the normal live periodic composition path; the legacy `scan` path remains available as a rollback/reference behavior rather than the scheduled default.
+
+## Issue #8 semantic Obsidian / AI OS projection gates
+
+Issue #8 owns these presentation-only gates. Semantic views must remain rebuildable from durable StateMemory truth and must not become another source of truth.
+
+### Slice 1 — owned semantic frontmatter and StateMemory Base
+
+- [ ] Rust unit tests verify the StateMemory frontmatter schema is deterministic and narrow
+- [ ] existing StateMemory-owned Markdown bodies are preserved when semantic frontmatter is added/refreshed
+- [ ] foreign/human frontmatter is never replaced by the semantic annotation pass
+- [ ] files outside the configured `Generated/` tree remain byte-for-byte unchanged
+- [ ] `.obsidian/` configuration remains untouched
+- [ ] `Generated/Views/StateMemory.base` is generated deterministically
+- [ ] project semantic metadata reuses existing human-owned project category/status metadata
+- [ ] runtime semantic metadata reuses existing normalized runtime identity/manager/scope facts
+- [ ] Python V1 compatibility parity still compares legacy Markdown bodies exactly after stripping only exact StateMemory-owned Rust frontmatter
+- [ ] shadow presentation parity strips only exact StateMemory-owned Rust frontmatter and still detects all other Markdown differences
+- [ ] full local verifier passes with zero failures
+
+### Later Issue #8 slices
+
+- [ ] annotate/link bounded BEAR-generated presentations after BEAR rendering without copying BEAR authority state
+- [ ] expose bounded Context and Toolchain relationships from normalized durable V2 evidence
+- [ ] extend Computer Map only from normalized StateMemory domains already persisted with explicit coverage
+- [ ] add model-facing projection(s) over the same normalized evidence rather than a separate AI inventory
+- [ ] stale semantic artifacts clean up only under authoritative source coverage
+- [ ] deleting generated semantic views and regenerating reconstructs them from durable StateMemory evidence
+
