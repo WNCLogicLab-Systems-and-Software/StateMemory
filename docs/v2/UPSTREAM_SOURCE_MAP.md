@@ -1,8 +1,8 @@
 # StateMemory V2 — Upstream Source Map
 
-Status: design source map
-Baseline: canonical verified checkpoint `5d0ada0` — `PASS=39 FAIL=0 SKIP=0`
-Rule: **finish stable Python V1 parity first; then adapt upstream state and invent collectors only for missing historical relationships.**
+Status: accepted source-selection policy
+Baseline: core-stable `main` after Issue #8 consolidation `eb0a9522b2aecec7fff454efc75331c1003a25d7`; final Phase E verifier `PASS=61 FAIL=0 SKIP=0`
+Rule: **adapt upstream state first and invent collectors only for missing historical relationships; keep the accepted Rust/V1 compatibility boundary intact.**
 
 ## 1. Purpose
 
@@ -291,12 +291,15 @@ If these questions are unanswered, the collector is not ready to implement.
 
 ## 13. Immediate implementation order
 
-The original parity/promotion sequence is complete. Current order is:
+The parity, Rust promotion, live reconciliation, Context/Toolchain integration, and semantic/model-facing projection foundations are complete.
 
-1. finish Issue #13: prove optional-source independence at the whole-reconciliation boundary, compare `scan` and isolated `reconcile` on the real workstation, preserve rollback, and make any live timer cutover explicit;
-2. complete Issue #8 by selectively porting only the still-useful semantic Obsidian/Base donor behavior into rebuildable projections over normalized StateMemory truth;
-3. keep Computer Map and model-facing views as derived consumers of the same normalized state rather than separate inventories;
-4. only after those foundations are stable, add small upstream-first adapters for demonstrated gaps under Development, AI, Gaming, Desktop, Artifact, Security, remote-device, or Work/Personal/Education profile views;
-5. for every new adapter, apply the build-vs-adapt gate above and require an explicit coverage rule for when absence is authoritative.
+Current order:
+
+1. Issue #24 — add bounded Ollama Local-AI evidence as the first Phase F upstream adapter;
+2. keep installed-model and running-model coverage/removal authority independent;
+3. expose the durable result through the existing V2 snapshot and Computer Map AI domain, never a second inventory;
+4. verify optional-source behavior on the real workstation: Ollama available => bounded evidence, Ollama absent => honest unavailable coverage with no whole-reconcile failure;
+5. after Issue #24, choose the next adapter only from a demonstrated evidence gap (containers/dev environments are a likely candidate, not an automatic commitment);
+6. deepen cross-domain historical correlation as trustworthy evidence domains accumulate.
 
 The goal is not to make StateMemory collect more. The goal is to preserve a small provenance/history core and let it understand additional bounded facts by reusing what the computer already knows.
