@@ -12,13 +12,7 @@ pub fn render_runtime_views(
     runtimes: &[Value],
     daily_events: &[HistoryEvent],
 ) -> std::io::Result<Vec<PathBuf>> {
-    render_runtime_views_with_cleanup(
-        generated_root,
-        observed_at,
-        runtimes,
-        daily_events,
-        false,
-    )
+    render_runtime_views_with_cleanup(generated_root, observed_at, runtimes, daily_events, false)
 }
 
 pub fn render_runtime_views_with_cleanup(
@@ -604,16 +598,14 @@ mod tests {
         fs::write(&foreign, "---\nhuman: true\n---\n# keep me\n").unwrap();
 
         let legacy_unowned = runtime_dir.join("legacy.md");
-        fs::write(&legacy_unowned, "# old generated-looking note without ownership\n").unwrap();
-
-        render_runtime_views_with_cleanup(
-            &generated,
-            "2026-09-22T23:15:00-04:00",
-            &[],
-            &[],
-            true,
+        fs::write(
+            &legacy_unowned,
+            "# old generated-looking note without ownership\n",
         )
         .unwrap();
+
+        render_runtime_views_with_cleanup(&generated, "2026-09-22T23:15:00-04:00", &[], &[], true)
+            .unwrap();
 
         assert!(!stale_owned.exists());
         assert!(foreign.exists());
@@ -639,14 +631,8 @@ mod tests {
         )
         .unwrap();
 
-        render_runtime_views_with_cleanup(
-            &generated,
-            "2026-09-22T23:15:00-04:00",
-            &[],
-            &[],
-            false,
-        )
-        .unwrap();
+        render_runtime_views_with_cleanup(&generated, "2026-09-22T23:15:00-04:00", &[], &[], false)
+            .unwrap();
 
         assert!(stale_owned.exists());
     }
