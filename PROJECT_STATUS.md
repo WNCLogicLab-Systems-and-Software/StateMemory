@@ -5,15 +5,15 @@ repository: KurtusCobain/logiclab-statememory
 lifecycle: active-development
 system_role: durable-observational-provenance-and-history
 default_branch: development
-default_branch_head_observed: a7d0f672e87fd7cf7b8d55eb99ab4420454d0175
+default_branch_head_observed: a661a4d746d7fa40bdf1810d677a2deb8dcb96ca
 live_implementation: rust-v2
-live_periodic_command: statememoryd-scan
-current_milestone: live-unified-reconciliation-promotion-gate-v1
-milestone_state: cutover-staging-and-live-acceptance
-active_issue: 13
-active_pull_request: 16
-active_branch: feature/live-reconcile-cutover-v1
-queued_issue: 8
+live_periodic_command: statememoryd-reconcile
+current_milestone: semantic-obsidian-ai-os-projections-v1
+milestone_state: queued-after-live-reconcile-acceptance
+active_issue: 8
+active_pull_request: none
+active_branch: none
+queued_issue: none
 frozen_context_ingest_donor: 0b22f6592587e9942ad5edb52c5a5bda71c5f6fe
 frozen_obsidian_semantic_views_donor: 2ec13873309b54f32db7d0b34e6267d358351582
 python_v1_archive_branch: archive/python-v1-pre-rust-promotion
@@ -30,13 +30,13 @@ This is the compact current-state contract for humans and coding workers. Fresh 
 | --- | --- |
 | Primary role | Local-first durable observational provenance/history plus rebuildable projections |
 | Default branch | `development` |
-| Accepted development head | `a7d0f672e87fd7cf7b8d55eb99ab4420454d0175` |
+| Accepted development head | `a661a4d746d7fa40bdf1810d677a2deb8dcb96ca` |
 | Live implementation | Promoted Rust V2 |
 | Live resident path | `statememoryd observe` |
-| Live periodic path | **still** `statememoryd scan` until PR #16 activation |
+| Live periodic path | `statememoryd reconcile` — accepted live path |
 | Verified composition path | `statememoryd reconcile` |
-| Current work | Issue #13 / draft PR #16 — reversible live reconcile cutover |
-| Next feature after #13 | Issue #8 — semantic Obsidian / AI OS projections |
+| Current work | Issue #8 — semantic Obsidian / AI OS projections |
+| Next feature | Issue #8 — semantic Obsidian / AI OS projections |
 
 ## Authority boundary
 
@@ -63,6 +63,7 @@ The current `development` line includes:
 4. PR #12 — read-only BJARKI Context history adapter.
 5. PR #14 — optional-source independence hardening and post-Stage-0 documentation repair.
 6. PR #15 — non-mutating real-workstation reconcile promotion evidence tooling.
+7. PR #16 — reversible periodic `scan` → `reconcile` cutover tooling and promoted unit template.
 
 ## Accepted Issue #13 evidence
 
@@ -102,45 +103,57 @@ BJARKI is an optional bounded evidence producer, not a StateMemory runtime/packa
 
 BEAR provenance and manager-native toolchain sources are likewise optional evidence inputs to their domains rather than prerequisites for ordinary machine observation.
 
-## Current cutover boundary
+## Accepted live reconciliation promotion
 
-Draft PR #16 intentionally changes the **generated periodic unit template** from:
+Issue #13 is complete.
 
-```text
-logiclab-statememory-scan.service
-ExecStart=.../statememoryd scan
-```
-
-to:
+The guarded cutover deployed release binary:
 
 ```text
-logiclab-statememory-scan.service
-ExecStart=.../statememoryd reconcile
+a8867ea5dd719dd252ef294706737dcbb6faa7601ea4ee6a51df78ce92250c2e
 ```
 
-The unit name stays stable to avoid needless service/timer churn.
+The stable periodic unit name remains `logiclab-statememory-scan.service`, but its accepted live command is now:
 
-PR #16 also adds a preparation-only cutover bundle that:
+```text
+ExecStart="/home/dad/.local/libexec/logiclab-statememory/statememoryd" reconcile
+```
 
-- validates the accepted promotion report;
-- stages an exact candidate release binary;
-- captures the current deployed binary and all three user units;
-- backs up the live SQLite database and snapshots;
-- stages proposed reconcile units;
-- generates separate human-executed activation and rollback scripts;
-- does not mutate systemd or live StateMemory during preparation.
+The first activation-triggered live reconciliation completed successfully with `Result=success` and `ExecMainStatus=0`, while the resident observer and timer remained active.
 
-The live workstation remains on `scan` until the generated activation plan is explicitly executed.
+The first **timer-triggered** reconciliation then started at 2026-09-22 21:25:44 EDT and exited successfully at 21:26:28 EDT:
 
-## Remaining Issue #13 gates
+- timer state: `active/waiting`;
+- service result: `success`;
+- exit status: `0`;
+- wall time: about 44.1 seconds;
+- `current-v1.json` refreshed at 21:26:28 EDT;
+- `current-v2.json` refreshed at 21:26:28 EDT;
+- overall reconciliation status: `healthy`;
+- compatibility-v1, Core V2, Developer V2, Toolchain V2, Context V2, and snapshot-v2 all healthy;
+- Context coverage healthy with no invented transition;
+- unchanged evidence produced zero unnecessary Core/toolchain/developer transitions on the timer-fired pass.
 
-1. full local verifier on PR #16;
-2. build the exact PR #16 release binary;
-3. prepare and inspect the cutover bundle;
-4. execute the explicit reversible activation;
-5. verify first live reconciliation, observer/timer health, and V1/V2 snapshots;
-6. preserve/verify rollback evidence;
-7. close Issue #13 only after post-cutover acceptance.
+Rollback evidence remains preserved under:
+
+```text
+v2/verification/reconcile-cutover-20260923T011701Z
+```
+
+It contains the exact pre-cutover deployed binary, all three prior user units, a consistent SQLite backup, and hash-guarded activation/rollback plans. The rollback database is intentionally not auto-restored during a normal scheduling rollback so newer observation history is not discarded.
+
+Rollback was not deliberately exercised on the healthy live service. It is accepted as independently verified from the hash-pinned staged evidence plus the repository's isolated cutover-bundle verifier.
+
+## Next development sequence
+
+```text
+Issue #8
+  semantic Obsidian / Bases
+  normalized human/model projections
+        |
+        v
+small upstream-first adapters only when justified
+```
 
 ## Preserved donor / archive branches
 
