@@ -291,7 +291,7 @@ fn without_owned_frontmatter(content: &str) -> Option<&str> {
         return Some(content);
     }
 
-    let closing = content.find("\n---\n", 4)?;
+    let closing = content[4..].find("\n---\n").map(|offset| offset + 4)?;
     let header = &content[4..closing];
     if !header.lines().any(|line| line == SCHEMA_MARKER)
         || !header.lines().any(|line| line == GENERATED_MARKER)
@@ -586,15 +586,19 @@ sm_active_on_path: true\n\
         .unwrap();
 
         assert_eq!(fs::read_to_string(human).unwrap(), "human home\n");
-        assert_eq!(
-            fs::read_to_string(graph).unwrap(),
-            "{\"human\":true}\n"
-        );
+        assert_eq!(fs::read_to_string(graph).unwrap(), "{\"human\":true}\n");
     }
 
     #[test]
     fn owned_frontmatter_can_be_refreshed_without_duplication() {
-        let original = "---\nsm_schema: \"statememory.obsidian.v1\"\nsm_generated: true\nsm_type: \"project\"\n---\n# Demo\n";
+        let original = concat!(
+            "---\n",
+            "sm_schema: \"statememory.obsidian.v1\"\n",
+            "sm_generated: true\n",
+            "sm_type: \"project\"\n",
+            "---\n",
+            "# Demo\n"
+        );
         assert_eq!(without_owned_frontmatter(original), Some("# Demo\n"));
 
         let foreign = "---\nsm_generated: true\n---\n# Demo\n";
