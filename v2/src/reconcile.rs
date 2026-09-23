@@ -166,7 +166,8 @@ where
         code: "invalid_observed_at",
     })?;
 
-    let mut compatibility = match run_scan(database_path, config, observed_at, runtime_search_path) {
+    let mut compatibility = match run_scan(database_path, config, observed_at, runtime_search_path)
+    {
         Ok(result) => {
             let bear_generated_files =
                 render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
@@ -205,7 +206,11 @@ where
         database_path,
         observed_at,
     );
-    if let Some(metrics) = compatibility.metrics.as_mut().and_then(Value::as_object_mut) {
+    if let Some(metrics) = compatibility
+        .metrics
+        .as_mut()
+        .and_then(Value::as_object_mut)
+    {
         let generated_files = metrics
             .get("generated_files")
             .and_then(Value::as_u64)
