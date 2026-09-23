@@ -2,16 +2,17 @@
 status_schema: 1
 project: LogicLab StateMemory
 repository: KurtusCobain/logiclab-statememory
-lifecycle: active-development
+lifecycle: stable-maintenance
 system_role: durable-observational-provenance-and-history
 canonical_branch: main
 github_default_branch_observed: main
 github_default_branch_migration: complete
-accepted_rust_head: ef820b391f52d17ad0d9668a5058effe7de302f5
+accepted_rust_head: 6c8c4afd17660feb58fdefb937f9e7bcae3155fb
+accepted_merge_baseline: 143830634969c266beaf4c8db23952f12be47d6f
 live_implementation: rust-v2
 live_periodic_command: statememoryd-reconcile
-current_milestone: phase-f-local-ai-ollama-evidence-v1
-active_issue: 24
+current_milestone: stable-maintenance
+active_issue: null
 python_v1_archive_branch: archive/python-v1-final
 python_v1_archive_commit: 946073e11bf55e92364f4a4ec54ab42a81d10388
 frozen_context_ingest_donor: 0b22f6592587e9942ad5edb52c5a5bda71c5f6fe
@@ -34,7 +35,7 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Issue #24 — Local AI / Ollama Evidence v1 accepted candidate at `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`; pending merge review |
+| Current work | Stable/maintenance posture; no active feature milestone or Phase-F adapter |
 
 ## Production acceptance
 
@@ -141,7 +142,7 @@ The StateMemory core architecture is now considered stable:
 
 The next phase is not another migration. Add upstream evidence domains one at a time only when a concrete historical or diagnostic question cannot be answered with existing evidence.
 
-Issue #24 / Local AI / Ollama Evidence v1 is an accepted merge-review candidate. The verified source SHA is `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`, with canonical verifier evidence `v2/verification/20260923T054953Z` (`PASS=61 FAIL=0 SKIP=0`) plus real-workstation Ollama acceptance. It remains a bounded optional-source, V2-only evidence adapter; Ollama remains live runtime/model authority, StateMemory remains observation/provenance/history only, and Computer Map consumes persisted StateMemory evidence. Acceptance of this slice does not authorize another Phase F adapter; future evidence domains still require a concrete historical or diagnostic need.
+Issue #24 / Local AI / Ollama Evidence v1 is complete. The verified implementation source remains `6c8c4afd17660feb58fdefb937f9e7bcae3155fb`; PR #25 merged the documentation-complete candidate through merge commit `143830634969c266beaf4c8db23952f12be47d6f`. Canonical verifier evidence is `v2/verification/20260923T054953Z` (`PASS=61 FAIL=0 SKIP=0`) plus the recorded real-workstation Ollama acceptance in `docs/v2/LOCAL_AI_OLLAMA_EVIDENCE_V1_ACCEPTANCE.md`. StateMemory is now in stable/maintenance posture: bug fixes, security fixes, verification, compatibility repairs, and maintenance of accepted contracts remain valid work. There is no active Phase F adapter. A new evidence domain requires a concrete historical or diagnostic question that existing StateMemory cannot answer; observability alone is not sufficient justification.
 
 ## Verification
 

@@ -4,7 +4,7 @@ StateMemory uses a small set of branch roles so historical experiments do not co
 
 ## Canonical line
 
-`main` is the canonical source for new StateMemory work.
+`main` is the canonical repository truth. StateMemory is currently in stable/maintenance posture; this is not a freeze and does not prohibit justified bug, security, compatibility, verification, or maintenance work.
 
 The former `development` line was the migration/integration branch used while Rust V2 and unified reconciliation were being proven. GitHub now uses `main` as the default branch, so `development` is no longer a canonical development line.
 
@@ -29,28 +29,20 @@ Do not merge these wholesale. Port only justified behavior into current code wit
 
 ## Merged branch cleanup candidates
 
-The following branches contain no commits that are not already reachable from the accepted Rust line and may be deleted after `main` becomes the GitHub default branch:
+Merged feature branches are temporary. After an accepted merge, delete the branch once a final comparison proves it has zero commits outside `main`, unless it has deliberate archive or donor/history value.
+
+As of 2026-09-23, the following remaining merged branches were reconfirmed with `ahead_by=0` relative to current `main` and are safe cleanup candidates:
 
 ```text
-design/bear-provenance-integration
-docs/accept-live-reconcile-v1
-feature/bear-user-action-provenance-v1
-feature/bjarki-context-history-v1
-feature/live-reconcile-cutover-v1
-feature/live-reconcile-promotion-gate-v1
-feature/live-reconcile-shadow-gate-v1
-feature/session-toolchain-observation-v1
-feature/typed-obsidian-metadata-v0.1
-feature/unified-v2-reconciliation-v1
+chore/post-issue8-consolidation
+feature/computer-map-ai-projection-v1
+feature/local-ai-ollama-evidence-v1
 feature/semantic-ai-os-projections-v1
 feature/semantic-evidence-relationships-v1
-feature/computer-map-ai-projection-v1
 feature/semantic-regeneration-cleanup-v1
-v2/rust-foundation
-master
 ```
 
-`development` may also be removed after local checkouts have switched to `main`, no open PR targets `development`, and a final comparison confirms it has no unique unclassified commits. The GitHub default branch is already `main`.
+They are not long-lived lines of authority. Remove them when remote branch deletion is available.
 
 ## Cleanup rule
 
@@ -58,9 +50,12 @@ Before deleting any branch, compare it against `main`.
 
 A branch with unique commits must be preserved or explicitly classified before deletion. Never infer "merged" from its name alone.
 
-## Current development order
+## Maintenance posture
 
-1. Core migration/integration through Issue #8 is complete.
-2. Add small upstream-first evidence adapters only where a demonstrated historical/diagnostic gap remains.
-3. Strengthen bounded cross-domain historical correlation as source coverage supports it.
-4. Any service-affecting change requires repository verification plus explicit real-machine rollout/rollback evidence.
+StateMemory is not abandoned or frozen forever. Current policy is:
+
+1. Preserve the accepted Rust V2, reconciliation, semantic projection, Computer Map, and Local-AI contracts.
+2. Permit bugs, security fixes, verification, compatibility repairs, and required maintenance.
+3. Open feature development only when a concrete historical or diagnostic question cannot be answered with existing evidence.
+4. Do not add an evidence adapter merely because another subsystem can be observed.
+5. Any service-affecting change still requires repository verification plus explicit real-machine rollout/rollback evidence.
