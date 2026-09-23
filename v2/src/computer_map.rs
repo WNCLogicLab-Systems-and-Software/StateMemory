@@ -1,3 +1,4 @@
+use crate::bear_views::build_bear_presentation;
 use crate::storage::{
     list_collector_coverage, list_observed_state_records, open_database_read_only, StorageError,
 };
@@ -6,6 +7,8 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+const AI_V2_COVERAGE: &[&str] = &["context-bjarki", "developer-toolchains"];
 
 const DEVELOPMENT_V1_COVERAGE: &[&str] = &[
     "projects",
@@ -37,6 +40,8 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
 
     let mut core_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut development_collections = BTreeMap::<String, Vec<Value>>::new();
+    let mut ai_collections = BTreeMap::<String, Vec<Value>>::new();
+    let mut toolchain_counts = BTreeMap::<String, usize>::new();
 
     for record in v2_states {
         let item = json!({
@@ -44,6 +49,17 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
             "observed_at": record.observed_at,
             "state": record.state,
         });
+
+        if record.state_type == "context-bjarki" {
+            ai_collections
+                .entry("context".to_owned())
+                .or_default()
+                .push(context_map_summary(&item));
+        }
+
+        if record.state_type.starts_with("developer-toolchain-") {
+            *toolchain_counts.entry(record.state_type.clone()).or_default() += 1;
+        }
 
         if record.state_type.starts_with("core-") {
             core_collections
@@ -56,6 +72,31 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
                 .or_default()
                 .push(item);
         }
+    }
+
+    if !toolchain_counts.is_empty() {
+        ai_collections.insert(
+            "toolchain-summary".to_owned(),
+            vec![json!({
+                "state_type_counts": toolchain_counts,
+            })],
+        );
+    }
+
+    let bear = build_bear_presentation(database_path, 50)?;
+    if bear.active_profile.is_some()
+        || !bear.service_health.is_empty()
+        || !bear.recent_events.is_empty()
+    {
+        ai_collections.insert(
+            "bear-provenance-summary".to_owned(),
+            vec![json!({
+                "active_profile": bear.active_profile,
+                "profile_activation": bear.profile_activation,
+                "service_health": bear.service_health,
+                "recent_event_count": bear.recent_events.len(),
+            })],
+        );
     }
 
     for record in v1_states {
@@ -76,6 +117,7 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
 
     sort_collections(&mut core_collections);
     sort_collections(&mut development_collections);
+    sort_collections(&mut ai_collections);
 
     let core_coverage = v2_coverage
         .iter()
@@ -126,6 +168,20 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
             .to_owned()
     });
 
+    let ai_coverage = v2_coverage
+        .iter()
+        .filter(|record| AI_V2_COVERAGE.contains(&record.collector_id.as_str()))
+        .map(|record| {
+            json!({
+                "collector_id": record.collector_id,
+                "source_namespace": "v2",
+                "coverage_status": record.coverage_status,
+                "observed_at": record.observed_at,
+                "reason_code": record.reason_code,
+            })
+        })
+        .collect::<Vec<_>>();
+
     let core_status = aggregate_status(
         v2_coverage
             .iter()
@@ -144,6 +200,12 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
                     .map(|record| record.coverage_status.as_str()),
             ),
     );
+    let ai_status = aggregate_status(
+        v2_coverage
+            .iter()
+            .filter(|record| AI_V2_COVERAGE.contains(&record.collector_id.as_str()))
+            .map(|record| record.coverage_status.as_str()),
+    );
 
     Ok(json!({
         "protocol": "logiclab-statememory-computer-map",
@@ -159,9 +221,23 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
                 development_collections,
             ),
             "gaming": unavailable_domain("adapter-not-implemented"),
-            "ai": unavailable_domain("adapter-not-implemented"),
+            "ai": implemented_domain(ai_status, ai_coverage, ai_collections),
         }
     }))
+}
+
+fn context_map_summary(item: &Value) -> Value {
+    let state = item.get("state").unwrap_or(&Value::Null);
+    json!({
+        "observed_at": item.get("observed_at").cloned().unwrap_or(Value::Null),
+        "profile_id": state.pointer("/profile/profile_id").cloned().unwrap_or(Value::Null),
+        "active_project_id": state.pointer("/active_project/project_id").cloned().unwrap_or(Value::Null),
+        "active_project_source": state.pointer("/active_project/source").cloned().unwrap_or(Value::Null),
+        "detected_project_id": state.pointer("/detected_project/project_id").cloned().unwrap_or(Value::Null),
+        "detected_project_confidence": state.pointer("/detected_project/confidence").cloned().unwrap_or(Value::Null),
+        "detected_project_ambiguous": state.pointer("/detected_project/ambiguous").cloned().unwrap_or(Value::Null),
+        "context_health": state.pointer("/health/status").cloned().unwrap_or(Value::Null),
+    })
 }
 
 fn implemented_domain(
