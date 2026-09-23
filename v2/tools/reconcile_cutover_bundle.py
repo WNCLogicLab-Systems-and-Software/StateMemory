@@ -82,6 +82,9 @@ def main() -> int:
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     report_checks = validate_promotion_report(report, args.interval_minutes)
+    if report.get("live_mutation_performed") is not False:
+        fail(output, "promotion report does not explicitly prove live_mutation_performed=false")
+        return 1
 
     command_probe = subprocess.run(
         [str(candidate), "help"],
@@ -380,19 +383,19 @@ install -m 0644 {proposed}/{TIMER} {live}/{TIMER}
 
 systemctl --user daemon-reload
 systemctl --user start {shlex.quote(OBSERVER)}
-systemctl --user start {shlex.quote(TIMER)}
 
 echo "== Installed periodic command =="
 systemctl --user cat {shlex.quote(SCAN)} | grep '^ExecStart='
 
 echo "== Observer =="
 systemctl --user is-active {shlex.quote(OBSERVER)}
-echo "== Timer =="
-systemctl --user is-active {shlex.quote(TIMER)}
 
 echo "== First live reconciliation =="
 systemctl --user start {shlex.quote(SCAN)}
 systemctl --user show {shlex.quote(SCAN)} -p Result -p ExecMainStatus --no-pager
+
+echo "== Arm timer after successful first reconciliation =="
+systemctl --user start {shlex.quote(TIMER)}
 systemctl --user is-active {shlex.quote(TIMER)}
 """
 
@@ -443,16 +446,18 @@ install -m 0644 {rollback}/{TIMER} {live}/{TIMER}
 
 systemctl --user daemon-reload
 systemctl --user start {shlex.quote(OBSERVER)}
-systemctl --user start {shlex.quote(TIMER)}
 
 echo "== Restored periodic command =="
 systemctl --user cat {shlex.quote(SCAN)} | grep '^ExecStart='
 systemctl --user is-active {shlex.quote(OBSERVER)}
-systemctl --user is-active {shlex.quote(TIMER)}
 
 echo "== First restored scan =="
 systemctl --user start {shlex.quote(SCAN)}
 systemctl --user show {shlex.quote(SCAN)} -p Result -p ExecMainStatus --no-pager
+
+echo "== Re-arm restored timer =="
+systemctl --user start {shlex.quote(TIMER)}
+systemctl --user is-active {shlex.quote(TIMER)}
 """
 
 
