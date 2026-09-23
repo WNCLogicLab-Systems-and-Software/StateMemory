@@ -7,7 +7,7 @@ system_role: durable-observational-provenance-and-history
 canonical_branch: main
 github_default_branch_observed: development
 github_default_branch_migration: pending-owner-setting-switch
-accepted_rust_head: 6bdc3414e6d0354892b1735cc364fab12a6a6086
+accepted_rust_head: 448b94b7a00d9ff1d73d39c27517357bc5232c1d
 live_implementation: rust-v2
 live_periodic_command: statememoryd-reconcile
 current_milestone: semantic-obsidian-ai-os-projections-v1
@@ -34,7 +34,7 @@ This is the compact current-state contract. Fresh Git state and direct workstati
 | Live periodic command | `statememoryd reconcile` |
 | Stable service names | `logiclab-statememory-observer.service`, `logiclab-statememory-scan.service`, `logiclab-statememory-scan.timer` |
 | Python V1 | archived/reference/regression only |
-| Current work | Issue #8 Slice 2 — durable Context/Toolchain/BEAR semantic relationships |
+| Current work | Issue #8 Slice 3 — Computer Map as the model-facing AI OS projection |
 
 ## Production acceptance
 
@@ -129,7 +129,9 @@ Accepted Slice 1 behavior:
 - `Generated/Views/StateMemory.base` is generated;
 - Python V1 compatibility still compares legacy Markdown bodies exactly after removing only exact StateMemory-owned semantic headers.
 
-Slice 2 is now active: derive bounded Context/Toolchain/BEAR relationships from already-persisted StateMemory evidence and expose them as rebuildable presentation only.
+Slice 2 was accepted in PR #20 (merge `448b94b7a00d9ff1d73d39c27517357bc5232c1d`). It adds bounded Context/Toolchain/BEAR semantic relationships derived only from persisted StateMemory evidence.
+
+Slice 3 is now active. Reuse decision: extend the existing read-only `computer-map` JSON projection as the model-facing AI OS view rather than create another inventory or command.
 
 Issue #8 direction:
 
