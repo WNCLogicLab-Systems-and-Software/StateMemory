@@ -1,7 +1,7 @@
-//! StateMemory V2.
+//! LogicLab StateMemory Rust implementation.
 //!
-//! The Rust implementation is developed alongside the Python V1 implementation.
-//! V1 remains the behavioral reference until explicit parity and promotion gates pass.
+//! Rust is the accepted production implementation. The preserved Python V1
+//! line remains a regression/reference oracle, not live service authority.
 
 pub mod apt_history;
 pub mod apt_logs;
@@ -27,6 +27,7 @@ pub mod lifecycle;
 pub mod linux_inotify;
 pub mod live_server;
 pub mod observation;
+pub mod obsidian_semantics;
 pub mod project_metadata;
 pub mod project_outcome;
 pub mod project_views;
