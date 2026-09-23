@@ -498,3 +498,64 @@ The rollback restores the exact prior deployed binary and unit files. It does
 not automatically restore the database, because ordinary scheduling rollback
 must not discard newer observation history. The bundle's SQLite backup remains
 available for separately justified emergency recovery.
+
+
+### Live reconcile promotion accepted — September 22, 2026
+
+The guarded activation from `reconcile-cutover-20260923T011701Z` succeeded.
+
+Accepted deployed binary:
+
+```text
+a8867ea5dd719dd252ef294706737dcbb6faa7601ea4ee6a51df78ce92250c2e
+```
+
+Accepted periodic command:
+
+```text
+ExecStart="/home/dad/.local/libexec/logiclab-statememory/statememoryd" reconcile
+```
+
+The activation-triggered first reconciliation returned:
+
+```text
+Result=success
+ExecMainStatus=0
+observer=active
+timer=active
+```
+
+A later timer-triggered reconciliation independently proved normal scheduled
+operation:
+
+```text
+timer LastTriggerUSec:      2026-09-22 21:25:44 EDT
+service start:              2026-09-22 21:25:44 EDT
+service exit:               2026-09-22 21:26:28 EDT
+Result:                     success
+ExecMainStatus:             0
+timer state after run:      active/waiting
+```
+
+Both `current-v1.json` and `current-v2.json` were refreshed at 21:26:28 EDT.
+The emitted reconciliation result was `overall_status=healthy`, with healthy
+compatibility-v1, core-v2, developer-v2, toolchain-v2, context-v2, and
+snapshot-v2 adapters.
+
+The timer-fired pass also demonstrated stable/idempotent behavior: unchanged Core,
+Developer, Toolchain, and Context observations produced no unnecessary
+transitions while the bounded evidence rows remained available.
+
+The rollback bundle remains preserved. Do not delete it during the immediate
+post-promotion period. Normal scheduling rollback restores the exact prior
+binary and unit files but does not automatically replace the database.
+
+Rollback was not deliberately invoked against the healthy live deployment. Its
+safety is accepted from exact hash-pinned rollback artifacts plus the isolated
+repository verifier fixture. If future operational evidence requires a rollback,
+use the preserved generated `ROLLBACK_PLAN.sh` rather than reconstructing one
+by hand.
+
+Issue #13 is complete. Future service-affecting changes must repeat the same
+principle: repository verification plus explicit real-machine rollout and
+rollback evidence.
