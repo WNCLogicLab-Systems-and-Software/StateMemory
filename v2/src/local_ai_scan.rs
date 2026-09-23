@@ -445,9 +445,11 @@ mod tests {
 
         assert_eq!(result.installed_coverage_status, "unavailable");
         assert_eq!(result.removals, 0);
-        assert!(get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
-            .unwrap()
-            .is_some());
+        assert!(
+            get_v2_state(&database, OLLAMA_INSTALLED_STATE_TYPE, "ollama:qwen:test")
+                .unwrap()
+                .is_some()
+        );
 
         let coverage = list_v2_coverage(&database).unwrap();
         assert!(coverage.iter().any(|record| {
