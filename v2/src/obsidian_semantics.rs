@@ -1,7 +1,5 @@
 use crate::bear_views::build_bear_presentation;
-use crate::collectors::context::{
-    CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE,
-};
+use crate::collectors::context::{CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE};
 use crate::collectors::toolchain::{TOOLCHAIN_COLLECTOR_ID, TOOLCHAIN_STATE_TYPES};
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
@@ -317,16 +315,16 @@ fn render_reconciliation_semantic_views(
     let mut generated_files = 0_usize;
 
     let evidence_path = generated_root.join("Systems").join("AI OS Evidence.md");
-    let evidence_body = ai_os_evidence_markdown(
+    let evidence_body = ai_os_evidence_markdown(&AiOsEvidenceInput {
         observed_at,
-        &context_coverage,
-        &toolchain_coverage,
-        context.as_ref(),
-        &toolchain_counts,
-        bear.active_profile.as_deref(),
-        bear.service_health.len(),
-        bear.recent_events.len(),
-    );
+        context_coverage: &context_coverage,
+        toolchain_coverage: &toolchain_coverage,
+        context: context.as_ref(),
+        toolchain_counts: &toolchain_counts,
+        bear_profile: bear.active_profile.as_deref(),
+        bear_service_health: bear.service_health.len(),
+        bear_events: bear.recent_events.len(),
+    });
     if write_owned_semantic_page(
         &evidence_path,
         Frontmatter {
@@ -352,10 +350,7 @@ fn render_reconciliation_semantic_views(
             SemanticType::BearPerformance,
         ),
         ("Provenance/Timeline.md", SemanticType::BearProvenance),
-        (
-            "Provenance/Recent Changes.md",
-            SemanticType::BearProvenance,
-        ),
+        ("Provenance/Recent Changes.md", SemanticType::BearProvenance),
         ("Provenance/BEAR Events.md", SemanticType::BearProvenance),
         (
             "Provenance/Configuration Changes.md",
@@ -407,10 +402,7 @@ fn write_owned_semantic_page(
     Ok(true)
 }
 
-fn coverage_status(
-    coverage: &[crate::v2_storage::V2CoverageRecord],
-    collector_id: &str,
-) -> String {
+fn coverage_status(coverage: &[crate::v2_storage::V2CoverageRecord], collector_id: &str) -> String {
     coverage
         .iter()
         .find(|record| record.collector_id == collector_id)
@@ -418,24 +410,27 @@ fn coverage_status(
         .unwrap_or_else(|| "not-recorded".to_owned())
 }
 
-fn ai_os_evidence_markdown(
-    observed_at: &str,
-    context_coverage: &str,
-    toolchain_coverage: &str,
-    context: Option<&Value>,
-    toolchain_counts: &BTreeMap<String, usize>,
-    bear_profile: Option<&str>,
+struct AiOsEvidenceInput<'a> {
+    observed_at: &'a str,
+    context_coverage: &'a str,
+    toolchain_coverage: &'a str,
+    context: Option<&'a Value>,
+    toolchain_counts: &'a BTreeMap<String, usize>,
+    bear_profile: Option<&'a str>,
     bear_service_health: usize,
     bear_events: usize,
-) -> String {
-    let profile = nested_string(context, &["profile", "profile_id"]).unwrap_or("—");
+}
+
+fn ai_os_evidence_markdown(input: &AiOsEvidenceInput<'_>) -> String {
+    let profile = nested_string(input.context, &["profile", "profile_id"]).unwrap_or("—");
     let active_project =
-        nested_string(context, &["active_project", "project_id"]).unwrap_or("—");
+        nested_string(input.context, &["active_project", "project_id"]).unwrap_or("—");
     let detected_project =
-        nested_string(context, &["detected_project", "project_id"]).unwrap_or("—");
+        nested_string(input.context, &["detected_project", "project_id"]).unwrap_or("—");
     let detected_confidence =
-        nested_string(context, &["detected_project", "confidence"]).unwrap_or("unknown");
-    let context_health = nested_string(context, &["health", "status"]).unwrap_or("unknown");
+        nested_string(input.context, &["detected_project", "confidence"]).unwrap_or("unknown");
+    let context_health =
+        nested_string(input.context, &["health", "status"]).unwrap_or("unknown");
 
     let mut lines = vec![
         "# 🧭 AI OS Evidence".to_owned(),
@@ -446,7 +441,10 @@ fn ai_os_evidence_markdown(
         String::new(),
         "## Current Context evidence".to_owned(),
         String::new(),
-        format!("- Coverage: **{}**", markdown_text(context_coverage)),
+        format!(
+            "- Coverage: **{}**",
+            markdown_text(input.context_coverage)
+        ),
         format!("- Retained profile evidence: {}", markdown_text(profile)),
         format!(
             "- Retained active-project evidence: {}",
@@ -461,13 +459,16 @@ fn ai_os_evidence_markdown(
         String::new(),
         "## Developer toolchain evidence".to_owned(),
         String::new(),
-        format!("- Coverage: **{}**", markdown_text(toolchain_coverage)),
+        format!(
+            "- Coverage: **{}**",
+            markdown_text(input.toolchain_coverage)
+        ),
         String::new(),
         "| Durable evidence type | Current records |".to_owned(),
         "|---|---:|".to_owned(),
     ];
 
-    for (state_type, count) in toolchain_counts {
+    for (state_type, count) in input.toolchain_counts {
         lines.push(format!("| {} | {} |", markdown_text(state_type), count));
     }
 
@@ -477,15 +478,21 @@ fn ai_os_evidence_markdown(
         String::new(),
         format!(
             "- Latest curated operating profile: **{}**",
-            markdown_text(bear_profile.unwrap_or("unknown"))
+            markdown_text(input.bear_profile.unwrap_or("unknown"))
         ),
-        format!("- Tracked service-health states: **{bear_service_health}**"),
-        format!("- Recent curated provenance events: **{bear_events}**"),
+        format!(
+            "- Tracked service-health states: **{}**",
+            input.bear_service_health
+        ),
+        format!(
+            "- Recent curated provenance events: **{}**",
+            input.bear_events
+        ),
         "- [[Generated/Systems/BEAR Runtime|BEAR Runtime]]".to_owned(),
         "- [[Generated/Systems/Resource Authority|Resource Authority]]".to_owned(),
         "- [[Generated/Provenance/BEAR Events|BEAR Events]]".to_owned(),
         String::new(),
-        format!("Generated: {}", markdown_text(observed_at)),
+        format!("Generated: {}", markdown_text(input.observed_at)),
         String::new(),
     ]);
 
@@ -562,7 +569,11 @@ fn render_frontmatter(input: &Frontmatter<'_>) -> String {
     }
     push_optional(&mut lines, "sm_domain", input.domain);
     push_optional(&mut lines, "sm_context_coverage", input.context_coverage);
-    push_optional(&mut lines, "sm_toolchain_coverage", input.toolchain_coverage);
+    push_optional(
+        &mut lines,
+        "sm_toolchain_coverage",
+        input.toolchain_coverage,
+    );
 
     lines.push("---".to_owned());
     lines.join("\n") + "\n"
@@ -748,12 +759,8 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{
-        initialize_database, record_external_event, NewExternalEvent,
-    };
-    use crate::v2_storage::{
-        initialize_v2_extension, put_v2_coverage, put_v2_state,
-    };
+    use crate::storage::{initialize_database, record_external_event, NewExternalEvent};
+    use crate::v2_storage::{initialize_v2_extension, put_v2_coverage, put_v2_state};
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -1023,8 +1030,7 @@ sm_active_on_path: true\n\
         assert_eq!(result.status, "healthy");
         assert_eq!(result.generated_files, 2);
 
-        let evidence =
-            fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
+        let evidence = fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
         assert!(evidence.contains("sm_type: \"ai-os-evidence\""));
         assert!(evidence.contains("sm_context_coverage: \"healthy\""));
         assert!(evidence.contains("sm_toolchain_coverage: \"healthy\""));
@@ -1043,10 +1049,7 @@ sm_active_on_path: true\n\
         assert!(bear_runtime_text.contains("sm_domain: \"bear\""));
         assert!(bear_runtime_text.contains("Body stays."));
 
-        assert_eq!(
-            fs::read_to_string(&foreign_authority).unwrap(),
-            foreign
-        );
+        assert_eq!(fs::read_to_string(&foreign_authority).unwrap(), foreign);
 
         let base = fs::read_to_string(generated.join("Views/StateMemory.base")).unwrap();
         assert!(base.contains("name: \"AI OS\""));
@@ -1100,12 +1103,8 @@ sm_active_on_path: true\n\
         )
         .unwrap();
 
-        render_reconciliation_semantic_views(
-            &generated,
-            &database,
-            "2026-09-22T21:31:00-04:00",
-        )
-        .unwrap();
+        render_reconciliation_semantic_views(&generated, &database, "2026-09-22T21:31:00-04:00")
+            .unwrap();
 
         let evidence =
             fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
