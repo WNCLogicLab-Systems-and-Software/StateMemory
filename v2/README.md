@@ -1,8 +1,8 @@
-# StateMemory V2 Rust workspace
+# StateMemory Rust workspace
 
-This directory contains the active Rust implementation of StateMemory V2.
+This directory contains the production Rust implementation of StateMemory.
 
-Rust V2 completed stable Python V1 parity, repeated real-machine shadow comparison, guarded promotion, and post-promotion operational acceptance on September 21, 2026. The live service now runs the promoted Rust binary. Python V1 remains preserved as regression/reference and rollback-era code, not as active authority.
+Rust V2 completed stable Python V1 parity, repeated real-machine shadow comparison, guarded service promotion, optional-source hardening, and a separate guarded periodic `scan` → `reconcile` promotion. The live service now runs the promoted Rust binary for both resident observation and scheduled unified reconciliation. Python V1 is preserved only as regression/reference and historical recovery code.
 
 ## Current foundation
 
@@ -170,7 +170,7 @@ That run verified the original V1-parity surface plus:
 - Clippy with warnings denied;
 - complete Python V1 regression and V1↔V2 shadow snapshot parity.
 
-Python V1 remains the active service. This checkpoint verifies the Core V2 batch; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified the Core V2 batch; it is not service-promotion evidence.
 
 ## Phase 4 Developer V2
 
@@ -219,7 +219,7 @@ That run verified the previous V1/Core surfaces plus:
 - full Rust format/check/test/build/Clippy;
 - original Core verification, Python V1 regression, and V1↔V2 shadow parity.
 
-Python V1 remains the active service. This checkpoint verifies the first Developer V2 slice; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified the first Developer V2 slice; it is not service-promotion evidence.
 
 ## Historical diagnostics
 
@@ -266,7 +266,7 @@ That run verified the previous V1/Core/Developer surfaces plus:
 - full Rust format/check/test/build/Clippy;
 - original V1 regression and V1↔V2 shadow parity.
 
-Python V1 remains the active service. This checkpoint verifies the first historical-correlation slice; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified the first historical-correlation slice; it is not service-promotion evidence.
 
 ## Grouped diagnostics
 
@@ -308,7 +308,7 @@ That run verified the historical diagnostic surface plus deterministic grouped e
 - no scoring, probability, likelihood, severity, ranking, or preferred-suspect output;
 - full Rust format/check/test/build/Clippy and the existing V1/Core/Developer regression gates.
 
-Python V1 remains the active service. This checkpoint verifies grouped diagnostics only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified grouped diagnostics only; it is not service-promotion evidence.
 
 ## First observed failure boundary
 
@@ -362,7 +362,7 @@ That run verified the previous diagnostic surfaces plus:
 - outcome payload privacy with no commands, stdout/stderr, logs, reasons, or arbitrary failure text;
 - full Rust format/check/test/build/Clippy and the existing V1/Core/Developer/historical/grouped regression gates.
 
-Python V1 remains the active service. This checkpoint verifies the first failure-boundary slice; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified the first failure-boundary slice; it is not service-promotion evidence.
 
 ## Pre-failure evidence windows
 
@@ -415,7 +415,7 @@ That run verified the previous diagnostic surfaces plus:
 - integration proof that a 1-minute window included the 20:24 V2 Developer event and excluded the older 20:23 V1 event before the 20:25 failure;
 - full Rust format/check/test/build/Clippy and all earlier regression gates.
 
-Python V1 remains the active service. This checkpoint verifies pre-failure windowing only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified pre-failure windowing only; it is not service-promotion evidence.
 
 ## Recovery correlation
 
@@ -462,7 +462,7 @@ That run verified the previous diagnostic surfaces plus:
 - end-to-end proof that historical replay retains the completed incident while ordinary diagnosis advances to the recovery checkpoint;
 - full Rust format/check/test/build/Clippy and all earlier regression gates.
 
-Python V1 remains the active service. This checkpoint verifies recovery correlation only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified recovery correlation only; it is not service-promotion evidence.
 
 ## Project incident index
 
@@ -521,7 +521,7 @@ That run verified the previous diagnostic surfaces plus:
 - integration proof of one recovered incident followed by one open incident;
 - full Rust format/check/test/build/Clippy and all earlier regression gates.
 
-Python V1 remains the active service. This checkpoint verifies project incident indexing only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified project incident indexing only; it is not service-promotion evidence.
 
 ## Read-only query hardening
 
@@ -571,7 +571,7 @@ That run verified the previous StateMemory V2 surface plus:
 - an end-to-end query-only CLI gate proving missing-path reads never manufacture a StateMemory database;
 - full Rust format/check/test/build/Clippy and all previous V1/Core/Developer/diagnostic regressions.
 
-Python V1 remains the active service. This checkpoint verifies query hardening only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified query hardening only; it is not service-promotion evidence.
 
 ## Invalid checkpoint non-mutation
 
@@ -610,7 +610,7 @@ That run verified the previous StateMemory V2 surface plus:
 - valid checkpoint persistence and idempotency remaining unchanged;
 - full Rust format/check/test/build/Clippy and all previous regression gates.
 
-Python V1 remains the active service. This checkpoint verifies mutation ordering only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified mutation ordering only; it is not service-promotion evidence.
 
 ## Developer authoritative-empty hardening
 
@@ -650,7 +650,7 @@ That run verified the previous StateMemory V2 surface plus:
 - Developer coverage reports the upstream project-coverage limitation rather than disguising it as descriptor absence;
 - full Rust format/check/test/build/Clippy and all previous regression gates.
 
-Python V1 remains the active service. This checkpoint verifies coverage-aware Developer reconciliation only; it is not service-promotion evidence.
+At this historical checkpoint, Python V1 was still the active service. This checkpoint verified coverage-aware Developer reconciliation only; it is not service-promotion evidence.
 
 ### Stable V1 parity work has started
 
@@ -724,7 +724,7 @@ Run the complete local bundle with:
 bash v2/tools/verify_local.sh
 ```
 
-The bundle continues across failures and writes timestamped reports under `v2/verification/`, which is ignored by Git. Python V1 remains active authority and PR #3 remains draft until current-head verification is completed.
+The bundle continues across failures and writes timestamped reports under `v2/verification/`, which is ignored by Git. The historical Python→Rust promotion gate is complete; Rust is now the accepted production authority for StateMemory observation.
 
 ## Local verification
 
@@ -759,9 +759,9 @@ Expected daemon identity includes `authority=observation-only` and `profiles=cor
 7. Personal Desktop and Developer V2 profiles — **DEVELOPER V2 FOUNDATION LOCALLY VERIFIED**
 8. Gaming profile — pending
 9. known-good checkpoints — **FOUNDATION LOCALLY VERIFIED**; historical correlation — **FIRST SLICE LOCALLY VERIFIED**
-10. shadow comparison and explicit service promotion — pending
+10. shadow comparison and explicit service promotion — **ACCEPTED**
 
-Do not switch the active StateMemory user service to Rust merely because the new binary builds. Promotion requires behavioral parity evidence and explicit acceptance.
+Rust promotion is complete. Future service-affecting changes still require behavioral evidence, explicit rollout, and preserved rollback material; a successful build alone is never sufficient.
 
 ### Generated runtime view parity
 
@@ -770,7 +770,7 @@ The standalone Rust Workstation/runtime-detail renderer is locally verified at `
 
 ## Unified reconciliation
 
-The merged post-promotion V2 integration line provides a non-live `reconcile` command that composes the existing V1 compatibility scan, Core V2 evidence, Developer V2 evidence, and bounded optional V2 adapters without changing the installed systemd timer.
+The accepted production line uses `reconcile` as the normal periodic composition command. It composes the V1 compatibility scan, Core V2 evidence, Developer V2 evidence, Toolchain V2 evidence, optional BJARKI Context V2 evidence, and final V2 snapshot publication.
 
 Preview only:
 
@@ -786,11 +786,11 @@ cargo run --manifest-path v2/Cargo.toml -- reconcile
 
 The command preserves `current-v1.json`, defers per-adapter V2 snapshot publication, and writes one final `current-v2.json` after V2 collection. Adapter results are independently reason-coded so a hard failure in one integration does not manufacture removals in another.
 
-**This command is not the live timer target yet.** The installed timer remains on the promoted `scan` path until a separate rollback-capable cutover gate passes.
+**This command is the accepted live timer target.** The stable unit name remains `logiclab-statememory-scan.service` for compatibility, while its `ExecStart` now invokes `statememoryd reconcile`.
 
 ## Session/toolchain observation v1 — merged
 
-Issue #4 / PR #11 / merge `78cf5f6` extends the non-live reconciliation path with manager-native toolchain context. It deliberately models different facts instead of collapsing them into one vague "installed version":
+Issue #4 / PR #11 / merge `78cf5f6` added manager-native toolchain context to the reconciliation path. It deliberately models different facts instead of collapsing them into one vague "installed version":
 
 ```text
 installed tool
@@ -830,13 +830,13 @@ Accepted verification:
 - V1 revision 121; V2 revision 92;
 - 33 toolchain evidence rows, including 2 real mise manager rows, 6 PATH-active rows, 4 manager-installed rows, 9 project environments, and 12 project requests;
 - real mise discovery succeeded with the interactive PATH intentionally reduced to system directories;
-- live systemd remained on `statememoryd scan`.
+- at the time of Issue #4 acceptance, live systemd still remained on `statememoryd scan`.
 
-The live systemd timer remains on `statememoryd scan`; Issue #4 does not promote `reconcile` into the live timer.
+That was a historical sequencing boundary. Issue #13 later completed the separate rollback-capable promotion, and the live timer now invokes `statememoryd reconcile`.
 
 ## BJARKI Context history adapter v1
 
-Issue #7 adds a read-only Context adapter to the non-live `reconcile` path.
+Issue #7 added a read-only Context adapter to the unified `reconcile` path. The adapter was later included in the accepted live periodic reconciliation promotion.
 
 Authority stays split:
 
