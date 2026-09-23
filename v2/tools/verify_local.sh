@@ -1443,11 +1443,16 @@ assert domains["development"]["coverage_status"] in {"healthy", "degraded"}
 assert "v1-project" in domains["development"]["collections"]
 assert "developer-descriptors" in domains["development"]["collections"]
 
-for name in ["desktop", "artifacts", "gaming", "ai"]:
+for name in ["desktop", "artifacts", "gaming"]:
     assert domains[name]["implemented"] is False
     assert domains[name]["coverage_status"] == "unavailable"
     assert domains[name]["reason_code"] == "adapter-not-implemented"
     assert domains[name]["collections"] == {}
+
+assert domains["ai"]["implemented"] is True
+assert domains["ai"]["coverage_status"] == "unavailable"
+assert domains["ai"]["reason_code"] is None
+assert domains["ai"]["collections"] == {}
 
 connection = sqlite3.connect(database)
 after_v1 = connection.execute("select coalesce(max(id),0) from events").fetchone()[0]
@@ -1456,7 +1461,7 @@ connection.close()
 
 assert before_v1 == after_v1
 assert before_v2 == after_v2
-print("computer map projected Core + Development without mutation")
+print("computer map projected Core + Development + bounded AI domain without mutation")
 PY
 
   run_step "Project checkpoint record latest idempotency" \
