@@ -748,6 +748,13 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::{
+        initialize_database, record_external_event, NewExternalEvent,
+    };
+    use crate::v2_storage::{
+        initialize_v2_extension, put_v2_coverage, put_v2_state,
+    };
+    use serde_json::json;
     use tempfile::tempdir;
 
     fn write(path: &Path, content: &str) {
@@ -908,5 +915,204 @@ sm_active_on_path: true\n\
 
         let foreign = "---\nsm_generated: true\n---\n# Demo\n";
         assert_eq!(without_owned_frontmatter(foreign), None);
+    }
+
+    #[test]
+    fn reconciliation_semantics_use_only_durable_bounded_evidence() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_coverage(
+            &database,
+            CONTEXT_COLLECTOR_ID,
+            "healthy",
+            "2026-09-22T21:30:00-04:00",
+            None,
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            TOOLCHAIN_COLLECTOR_ID,
+            "healthy",
+            "2026-09-22T21:30:00-04:00",
+            None,
+        )
+        .unwrap();
+
+        put_v2_state(
+            &database,
+            CONTEXT_STATE_TYPE,
+            CONTEXT_STATE_SUBJECT,
+            "2026-09-22T21:30:00-04:00",
+            &json!({
+                "machine": {
+                    "id": "gaming-pc",
+                    "recognition": "automatic",
+                    "enrollment_status": "enrolled"
+                },
+                "profile": {"profile_id": "development"},
+                "active_project": {
+                    "project_id": "demo",
+                    "source": "explicit",
+                    "confidence": "authoritative"
+                },
+                "detected_project": {
+                    "project_id": "demo",
+                    "confidence": "high",
+                    "ambiguous": false
+                },
+                "health": {"status": "current"}
+            }),
+        )
+        .unwrap();
+
+        put_v2_state(
+            &database,
+            "developer-toolchain-mise",
+            "mise:node",
+            "2026-09-22T21:30:00-04:00",
+            &json!({
+                "tool": "node",
+                "version": "22.14.0"
+            }),
+        )
+        .unwrap();
+
+        let bear_details = json!({
+            "previous_profile": "balanced",
+            "profile": "performance",
+            "activation": "manual"
+        });
+        record_external_event(
+            &database,
+            NewExternalEvent {
+                occurred_at: "2026-09-22T21:30:01-04:00",
+                recorded_at: "2026-09-22T21:30:01-04:00",
+                event_type: "profile.activated",
+                category: "operating-profile",
+                subject: "BEAR",
+                source: "bear",
+                observation_type: "reported",
+                confidence: "direct",
+                source_event_id: "semantic-test-bear-profile",
+                before_state: None,
+                after_state: None,
+                details: Some(&bear_details),
+            },
+        )
+        .unwrap();
+
+        let bear_runtime = generated.join("Systems/BEAR Runtime.md");
+        let dashboard = generated.join("Dashboard.md");
+        let foreign_authority = generated.join("Systems/Resource Authority.md");
+        write(&bear_runtime, "# BEAR Runtime\n\nBody stays.\n");
+        write(&dashboard, "# Dashboard\n");
+        let foreign = "---\nhuman: true\n---\n# Human authority note\n";
+        write(&foreign_authority, foreign);
+
+        let result = render_reconciliation_semantic_views(
+            &generated,
+            &database,
+            "2026-09-22T21:31:00-04:00",
+        )
+        .unwrap();
+
+        assert_eq!(result.status, "healthy");
+        assert_eq!(result.generated_files, 2);
+
+        let evidence =
+            fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
+        assert!(evidence.contains("sm_type: \"ai-os-evidence\""));
+        assert!(evidence.contains("sm_context_coverage: \"healthy\""));
+        assert!(evidence.contains("sm_toolchain_coverage: \"healthy\""));
+        assert!(evidence.contains("Retained profile evidence: development"));
+        assert!(evidence.contains("Retained active-project evidence: demo"));
+        assert!(evidence.contains("developer-toolchain-mise"));
+        assert!(evidence.contains("Latest curated operating profile: **performance**"));
+
+        // The semantic view summarizes durable state; it does not dump the
+        // underlying Context identity or toolchain state payload.
+        assert!(!evidence.contains("gaming-pc"));
+        assert!(!evidence.contains("22.14.0"));
+
+        let bear_runtime_text = fs::read_to_string(&bear_runtime).unwrap();
+        assert!(bear_runtime_text.contains("sm_type: \"bear-runtime\""));
+        assert!(bear_runtime_text.contains("sm_domain: \"bear\""));
+        assert!(bear_runtime_text.contains("Body stays."));
+
+        assert_eq!(
+            fs::read_to_string(&foreign_authority).unwrap(),
+            foreign
+        );
+
+        let base = fs::read_to_string(generated.join("Views/StateMemory.base")).unwrap();
+        assert!(base.contains("name: \"AI OS\""));
+        assert!(base.contains("sm_context_coverage"));
+        assert!(base.contains("sm_toolchain_coverage"));
+    }
+
+    #[test]
+    fn context_coverage_degrades_without_erasing_retained_projection() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let generated = root.path().join("Generated");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_state(
+            &database,
+            CONTEXT_STATE_TYPE,
+            CONTEXT_STATE_SUBJECT,
+            "2026-09-22T21:30:00-04:00",
+            &json!({
+                "profile": {"profile_id": "development"},
+                "active_project": {
+                    "project_id": "demo",
+                    "source": "explicit",
+                    "confidence": "authoritative"
+                },
+                "detected_project": {
+                    "project_id": "demo",
+                    "confidence": "high",
+                    "ambiguous": false
+                },
+                "health": {"status": "current"}
+            }),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            CONTEXT_COLLECTOR_ID,
+            "degraded",
+            "2026-09-22T21:31:00-04:00",
+            Some("context-snapshot-private-field"),
+        )
+        .unwrap();
+        put_v2_coverage(
+            &database,
+            TOOLCHAIN_COLLECTOR_ID,
+            "unavailable",
+            "2026-09-22T21:31:00-04:00",
+            Some("mise-not-installed"),
+        )
+        .unwrap();
+
+        render_reconciliation_semantic_views(
+            &generated,
+            &database,
+            "2026-09-22T21:31:00-04:00",
+        )
+        .unwrap();
+
+        let evidence =
+            fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
+        assert!(evidence.contains("sm_context_coverage: \"degraded\""));
+        assert!(evidence.contains("sm_toolchain_coverage: \"unavailable\""));
+        assert!(evidence.contains("Coverage: **degraded**"));
+        assert!(evidence.contains("Retained profile evidence: development"));
+        assert!(evidence.contains("Retained active-project evidence: demo"));
     }
 }
