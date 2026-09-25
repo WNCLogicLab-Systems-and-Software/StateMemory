@@ -382,6 +382,12 @@ mod tests {
         )
     }
 
+    fn window_focus_fixture_line() -> &'static [u8] {
+        include_bytes!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-window-focus-valid.ndjson"
+        )
+    }
+
     fn event_count(database_path: &Path) -> i64 {
         let connection = Connection::open(database_path).unwrap();
         connection
@@ -456,6 +462,95 @@ mod tests {
         assert_eq!(details["app_id"], 489830);
         assert!(details.get("appid").is_none());
         assert_eq!(event_count(&database), 2);
+    }
+
+    #[test]
+    fn window_focus_persists_idempotently_and_preserves_bounded_details() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+
+        let first = handle_bear_provenance_line(
+            &database,
+            window_focus_fixture_line(),
+            Some("2026-09-24T23:00:01Z"),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let duplicate = handle_bear_provenance_line(
+            &database,
+            window_focus_fixture_line(),
+            Some("2026-09-24T23:00:02Z"),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(first["status"], "persisted");
+        assert_eq!(duplicate["status"], "duplicate");
+        assert_eq!(first["event_id"], "bear-window-focus-fixture-1");
+        assert_eq!(duplicate["event_id"], first["event_id"]);
+        assert_eq!(event_count(&database), 1);
+
+        let connection = Connection::open(&database).unwrap();
+        let (
+            event_type,
+            category,
+            subject,
+            source,
+            observation_type,
+            confidence,
+            details,
+        ): (String, String, String, String, String, String, String) = connection
+            .query_row(
+                "SELECT event_type, category, subject, source, observation_type, confidence, details \
+                 FROM events WHERE source_event_id = ?",
+                ["bear-window-focus-fixture-1"],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+
+        assert_eq!(event_type, "window.focus");
+        assert_eq!(category, "user-action");
+        assert_eq!(subject, "org.kde.konsole");
+        assert_eq!(source, "bear");
+        assert_eq!(observation_type, "reported");
+        assert_eq!(confidence, "direct");
+
+        let details: Value = serde_json::from_str(&details).unwrap();
+        assert_eq!(
+            details,
+            json!({
+                "application": "org.kde.konsole",
+                "authority": "explicit-user-request",
+                "outcome": "succeeded",
+                "window_id": "12345678-1234-1234-1234-123456789abc"
+            })
+        );
+
+        let mut conflicting: Value =
+            serde_json::from_slice(window_focus_fixture_line()).unwrap();
+        conflicting["details"]["window_id"] =
+            Value::String("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned());
+        let mut line = canonical_json_bytes(&conflicting);
+        line.push(b'\n');
+
+        let error =
+            handle_bear_provenance_line(&database, &line, Some("2026-09-24T23:00:03Z"), false)
+                .unwrap_err();
+        assert!(matches!(error, BearIngestError::IdentityConflict));
+        assert_eq!(event_count(&database), 1);
     }
 
     #[test]
