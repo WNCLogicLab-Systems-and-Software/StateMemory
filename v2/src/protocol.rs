@@ -1147,24 +1147,23 @@ mod tests {
             assert_eq!(error.field.as_deref(), Some("window_id"));
         }
 
-        for application in [
-            "",
-            " org.kde.konsole",
-            "org.kde.konsole ",
-            "org/kde/konsole",
-            r"org\kde\konsole",
-            "https://org.kde.konsole",
-            "org.kde.konsole;echo",
-            "org.kde.konsole|echo",
-            "org.kde.konsole&echo",
-            "org.kde.konsole$HOME",
-            "org.kde.\nkonsole",
+        for (application, expected) in [
+            ("", "invalid_text"),
+            (" org.kde.konsole", "invalid_detail_value"),
+            ("org.kde.konsole ", "invalid_detail_value"),
+            ("org/kde/konsole", "invalid_detail_value"),
+            (r"org\kde\konsole", "invalid_detail_value"),
+            ("https://org.kde.konsole", "invalid_detail_value"),
+            ("org.kde.konsole;echo", "invalid_detail_value"),
+            ("org.kde.konsole|echo", "invalid_detail_value"),
+            ("org.kde.konsole&echo", "invalid_detail_value"),
+            ("org.kde.konsole$HOME", "invalid_detail_value"),
+            ("org.kde.\nkonsole", "invalid_text"),
         ] {
             let mut candidate = fixture.clone();
             candidate["details"]["application"] = json!(application);
-            candidate["subject"] = json!(application);
             let error = validate_bear_provenance(&candidate).unwrap_err();
-            assert_eq!(error.code, "invalid_detail_value", "{application:?}");
+            assert_eq!(error.code, expected, "{application:?}");
             assert_eq!(error.field.as_deref(), Some("application"));
         }
 
