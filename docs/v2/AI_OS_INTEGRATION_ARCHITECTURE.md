@@ -218,6 +218,26 @@ game.launch:
 
 Executable paths, command lines, shell material, arbitrary args/environment, prompts, responses, stdout/stderr, and credentials remain forbidden.
 
+### Task 4 `window.focus` provenance compatibility
+
+The Task 4 compatibility contract extends only the StateMemory receive-side BEAR allowlist. It does not grant focus authority and does not by itself mean Task 4 is merged or deployed.
+
+The accepted candidate wire shape is:
+
+```text
+event_type = window.focus
+category   = user-action
+subject    = details.application
+
+details:
+  application
+  window_id
+  outcome   = succeeded
+  authority = explicit-user-request
+```
+
+`application` must be a bounded canonical application/desktop-file identity. `window_id` must be an exact lowercase KWin UUID in 36-character hyphenated form. There are no optional detail fields. Caption/title, PID, paths, command material, geometry, Activity/desktop metadata, original user text, prompts/responses/transcripts, environment values, and credentials remain outside the allowlist.
+
 ### Preserve the boundary
 
 The Phase 2.4 authority/identity/containment work stays BEAR-owned.
