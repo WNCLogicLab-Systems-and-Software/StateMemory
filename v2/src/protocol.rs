@@ -288,6 +288,8 @@ pub fn validate_bear_provenance(
         }
     }
 
+    validate_bear_event_semantics(&event_type, &subject, details)?;
+
     Ok(ValidatedBearEvent {
         event_id,
         origin: "bear".to_owned(),
@@ -296,6 +298,91 @@ pub fn validate_bear_provenance(
         event_type,
         subject,
         details: details.clone(),
+    })
+}
+
+fn validate_bear_event_semantics(
+    event_type: &str,
+    subject: &str,
+    details: &Map<String, Value>,
+) -> Result<(), ProtocolValidationError> {
+    if event_type == "window.focus" {
+        validate_window_focus_provenance(subject, details)?;
+    }
+    Ok(())
+}
+
+fn validate_window_focus_provenance(
+    subject: &str,
+    details: &Map<String, Value>,
+) -> Result<(), ProtocolValidationError> {
+    let application = details
+        .get("application")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ProtocolValidationError::field("invalid_detail_value", "application"))?;
+    if !canonical_application_identity(application) {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "application",
+        ));
+    }
+
+    let window_id = details
+        .get("window_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ProtocolValidationError::field("invalid_detail_value", "window_id"))?;
+    if !canonical_kwin_window_id(window_id) {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "window_id",
+        ));
+    }
+
+    if details.get("outcome").and_then(Value::as_str) != Some("succeeded") {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "outcome",
+        ));
+    }
+    if details.get("authority").and_then(Value::as_str) != Some("explicit-user-request") {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "authority",
+        ));
+    }
+    if subject != application {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "subject",
+        ));
+    }
+
+    Ok(())
+}
+
+fn canonical_application_identity(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed == value
+        && trimmed.chars().count() <= 256
+        && !trimmed.chars().any(char::is_control)
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains("://")
+        && !trimmed.chars().any(|ch| {
+            matches!(ch, ';' | '|' | '&' | '<' | '>') || matches!(u32::from(ch), 0x24 | 0x60)
+        })
+}
+
+fn canonical_kwin_window_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+
+    bytes.iter().enumerate().all(|(index, byte)| match index {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(byte),
     })
 }
 
@@ -676,6 +763,16 @@ fn bear_schema(event_type: &str) -> Option<BearSchema> {
             ],
             optional: vec![],
         },
+        "window.focus" => BearSchema {
+            category: "user-action",
+            required: vec![
+                spec("application", Text),
+                spec("window_id", Text),
+                spec("outcome", Text),
+                spec("authority", Text),
+            ],
+            optional: vec![],
+        },
         _ => return None,
     };
     Some(schema)
@@ -850,6 +947,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn window_focus_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-window-focus-valid.ndjson"
+        ))
+        .unwrap()
+    }
+
     #[test]
     fn schema1_snapshot_fixture_is_accepted() {
         let fixture: Value = serde_json::from_str(include_str!(
@@ -926,6 +1030,165 @@ mod tests {
         assert_eq!(validated_game.event_type, "game.launch");
         assert_eq!(validated_game.details["app_id"], json!(489830));
         assert!(validated_game.details.get("appid").is_none());
+
+        let window = window_focus_fixture();
+        let validated_window = validate_bear_provenance(&window).unwrap();
+        assert_eq!(validated_window.category, "user-action");
+        assert_eq!(validated_window.event_type, "window.focus");
+        assert_eq!(validated_window.subject, "org.kde.konsole");
+        assert_eq!(
+            validated_window
+                .details
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["application", "authority", "outcome", "window_id",])
+        );
+        assert_eq!(validated_window.details["application"], "org.kde.konsole");
+        assert_eq!(
+            validated_window.details["window_id"],
+            "12345678-1234-1234-1234-123456789abc"
+        );
+        assert_eq!(validated_window.details["outcome"], "succeeded");
+        assert_eq!(
+            validated_window.details["authority"],
+            "explicit-user-request"
+        );
+    }
+
+    #[test]
+    fn window_focus_contract_rejects_missing_unknown_and_private_fields() {
+        let fixture = window_focus_fixture();
+
+        for field in ["application", "window_id", "outcome", "authority"] {
+            let mut candidate = fixture.clone();
+            candidate["details"].as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                validate_bear_provenance(&candidate).unwrap_err().code,
+                "missing_detail_field",
+                "missing {field} should fail"
+            );
+        }
+
+        for field in [
+            "caption",
+            "title",
+            "pid",
+            "path",
+            "executable",
+            "command",
+            "cmdline",
+            "argv",
+            "args",
+            "shell",
+            "geometry",
+            "x",
+            "y",
+            "activity",
+            "desktop",
+            "original_user_turn",
+            "unexpected",
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"][field] = json!("not-allowed");
+            assert_eq!(
+                validate_bear_provenance(&candidate).unwrap_err().code,
+                "unknown_detail_field",
+                "unexpected field {field} should fail"
+            );
+        }
+
+        for field in [
+            "prompt",
+            "response",
+            "transcript",
+            "env",
+            "environment",
+            "token",
+            "authorization",
+            "cookie",
+            "secret",
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"][field] = json!("private");
+            assert_eq!(
+                validate_bear_provenance(&candidate).unwrap_err().code,
+                "forbidden_field",
+                "private field {field} should fail"
+            );
+        }
+    }
+
+    #[test]
+    fn window_focus_contract_rejects_malformed_identity_and_fixed_values() {
+        let fixture = window_focus_fixture();
+
+        for window_id in [
+            "{12345678-1234-1234-1234-123456789abc}",
+            "12345678-1234-1234-1234-123456789ABC",
+            "12345678-1234-1234-1234-123456789ab",
+            "12345678-1234-1234-1234-123456789abcd",
+            "123456781234-1234-1234-123456789abc",
+            "12345678-1234-1234-1234-123456789abg",
+            " 12345678-1234-1234-1234-123456789abc",
+            "12345678-1234-1234-1234-123456789abc ",
+            "banana",
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"]["window_id"] = json!(window_id);
+            let error = validate_bear_provenance(&candidate).unwrap_err();
+            assert_eq!(error.code, "invalid_detail_value", "{window_id}");
+            assert_eq!(error.field.as_deref(), Some("window_id"));
+        }
+
+        for (application, expected) in [
+            ("", "invalid_text"),
+            (" org.kde.konsole", "invalid_detail_value"),
+            ("org.kde.konsole ", "invalid_detail_value"),
+            ("org/kde/konsole", "invalid_detail_value"),
+            (r"org\kde\konsole", "invalid_detail_value"),
+            ("https://org.kde.konsole", "invalid_detail_value"),
+            ("org.kde.konsole;echo", "invalid_detail_value"),
+            ("org.kde.konsole|echo", "invalid_detail_value"),
+            ("org.kde.konsole&echo", "invalid_detail_value"),
+            ("org.kde.konsole$HOME", "invalid_detail_value"),
+            ("org.kde.\nkonsole", "invalid_text"),
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"]["application"] = json!(application);
+            let error = validate_bear_provenance(&candidate).unwrap_err();
+            assert_eq!(error.code, expected, "{application:?}");
+            assert_eq!(error.field.as_deref(), Some("application"));
+        }
+
+        for outcome in ["ok", "failed", "unknown", "success", "focused", "attempted"] {
+            let mut candidate = fixture.clone();
+            candidate["details"]["outcome"] = json!(outcome);
+            let error = validate_bear_provenance(&candidate).unwrap_err();
+            assert_eq!(error.code, "invalid_detail_value", "{outcome}");
+            assert_eq!(error.field.as_deref(), Some("outcome"));
+        }
+
+        for authority in [
+            "model-approved",
+            "surface",
+            "automatic",
+            "trusted",
+            "krunner",
+            "admin",
+        ] {
+            let mut candidate = fixture.clone();
+            candidate["details"]["authority"] = json!(authority);
+            let error = validate_bear_provenance(&candidate).unwrap_err();
+            assert_eq!(error.code, "invalid_detail_value", "{authority}");
+            assert_eq!(error.field.as_deref(), Some("authority"));
+        }
+
+        let mut mismatch = fixture;
+        mismatch["subject"] = json!("org.kde.dolphin");
+        let error = validate_bear_provenance(&mismatch).unwrap_err();
+        assert_eq!(error.code, "invalid_detail_value");
+        assert_eq!(error.field.as_deref(), Some("subject"));
     }
 
     #[test]
