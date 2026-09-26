@@ -370,8 +370,7 @@ fn canonical_application_identity(value: &str) -> bool {
         && !trimmed.contains('\\')
         && !trimmed.contains("://")
         && !trimmed.chars().any(|ch| {
-            matches!(ch, ';' | '|' | '&' | '<' | '>')
-                || matches!(u32::from(ch), 0x24 | 0x60)
+            matches!(ch, ';' | '|' | '&' | '<' | '>') || matches!(u32::from(ch), 0x24 | 0x60)
         })
 }
 
@@ -1043,12 +1042,7 @@ mod tests {
                 .keys()
                 .map(String::as_str)
                 .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from([
-                "application",
-                "authority",
-                "outcome",
-                "window_id",
-            ])
+            std::collections::BTreeSet::from(["application", "authority", "outcome", "window_id",])
         );
         assert_eq!(validated_window.details["application"], "org.kde.konsole");
         assert_eq!(
