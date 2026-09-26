@@ -539,8 +539,7 @@ mod tests {
             })
         );
 
-        let mut conflicting: Value =
-            serde_json::from_slice(window_focus_fixture_line()).unwrap();
+        let mut conflicting: Value = serde_json::from_slice(window_focus_fixture_line()).unwrap();
         conflicting["details"]["window_id"] =
             Value::String("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned());
         let mut line = canonical_json_bytes(&conflicting);
