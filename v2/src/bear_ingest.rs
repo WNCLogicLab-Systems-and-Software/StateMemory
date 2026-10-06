@@ -399,6 +399,244 @@ mod tests {
             .unwrap()
     }
 
+    fn rejection_fixture() -> Value {
+        serde_json::from_slice(include_bytes!("../../docs/superpowers/fixtures/statememory-bear-v1/bear-provenance-user-action-rejected-valid.ndjson")).unwrap()
+    }
+
+    #[test]
+    fn user_action_rejection_persists_idempotently_with_exact_bounded_fields() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        for (index, action) in ["application.launch", "window.focus", "unsupported"]
+            .iter()
+            .enumerate()
+        {
+            let mut event = rejection_fixture();
+            event["event_id"] = json!(format!("bear-rejection-{index}"));
+            event["subject"] = json!(action);
+            event["details"]["action"] = json!(action);
+            let line = canonical_json_bytes(&event);
+            let first =
+                handle_bear_provenance_line(&database, &line, Some("2026-10-06T12:00:01Z"), false)
+                    .unwrap()
+                    .unwrap();
+            let duplicate =
+                handle_bear_provenance_line(&database, &line, Some("2026-10-06T12:00:02Z"), false)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(first["status"], "persisted");
+            assert_eq!(duplicate["status"], "duplicate");
+            assert_eq!(first["event_id"], event["event_id"]);
+            assert_eq!(duplicate["event_id"], first["event_id"]);
+            let stored = get_event_by_source_event_id(
+                &database,
+                "bear",
+                event["event_id"].as_str().unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(stored.category, "user-action");
+            assert_eq!(stored.event_type, "user_action.rejected");
+            assert_eq!(stored.subject, *action);
+            assert_eq!(
+                stored.details,
+                Some(
+                    json!({"action": action, "outcome": "rejected", "reason_code": "application_id_mismatch"})
+                )
+            );
+        }
+        assert_eq!(event_count(&database), 3);
+    }
+
+    #[test]
+    fn user_action_rejection_accepts_every_exact_pre_effect_reason() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        for reason in [
+            "boottime_unavailable",
+            "stale_request",
+            "future_request",
+            "request_predates_process",
+            "replayed_request",
+            "invalid_user_intent",
+            "requester_identity_unavailable",
+            "requester_policy_unconfigured",
+            "requester_not_trusted",
+            "application_adapter_unavailable",
+            "application_adapter_malformed",
+            "application_adapter_failed",
+            "application_id_mismatch",
+            "application_ineligible",
+            "stale_target",
+            "window_id_mismatch",
+            "window_ineligible",
+            "context_change_required",
+            "context_changed_unexpectedly",
+            "window_adapter_unavailable",
+            "window_adapter_malformed",
+            "window_adapter_failed",
+            "operation_invariant_failed",
+        ] {
+            let mut event = rejection_fixture();
+            event["event_id"] = json!(format!("bear-rejection-{reason}"));
+            event["details"]["reason_code"] = json!(reason);
+            assert_eq!(
+                handle_bear_provenance_line(
+                    &database,
+                    &canonical_json_bytes(&event),
+                    Some("2026-10-06T12:00:01Z"),
+                    false
+                )
+                .unwrap()
+                .unwrap()["status"],
+                "persisted"
+            );
+        }
+        assert_eq!(event_count(&database), 23);
+    }
+
+    #[test]
+    fn user_action_rejection_invalid_or_private_payloads_never_persist() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        let fixture = rejection_fixture();
+        let mut invalid = Vec::new();
+        for action in [
+            "",
+            "application.launch /private/program",
+            "game.launch",
+            "APPLICATION.LAUNCH",
+            "unsupported\nSECRET",
+            "/private/program",
+        ] {
+            let mut event = fixture.clone();
+            event["subject"] = json!(action);
+            event["details"]["action"] = json!(action);
+            invalid.push(event);
+        }
+        for reason in [
+            "",
+            "arbitrary_reason",
+            "SECRET=value",
+            "invalid_user_intent\nRAW_TURN",
+            "application_launch_failed",
+            "/private/program",
+        ] {
+            let mut event = fixture.clone();
+            event["details"]["reason_code"] = json!(reason);
+            invalid.push(event);
+        }
+        for outcome in ["", "succeeded", "failed", "rejected\nSECRET"] {
+            let mut event = fixture.clone();
+            event["details"]["outcome"] = json!(outcome);
+            invalid.push(event);
+        }
+        for field in ["action", "outcome", "reason_code"] {
+            for value in [
+                Value::Null,
+                json!(42),
+                json!(["SECRET"]),
+                json!({"raw_turn":"SECRET"}),
+            ] {
+                let mut event = fixture.clone();
+                event["details"][field] = value;
+                invalid.push(event);
+            }
+            let mut event = fixture.clone();
+            event["details"].as_object_mut().unwrap().remove(field);
+            invalid.push(event);
+        }
+        let mut mismatch = fixture.clone();
+        mismatch["subject"] = json!("window.focus");
+        invalid.push(mismatch);
+        let mut private_subject = fixture.clone();
+        private_subject["subject"] = json!("/private/program SECRET=hidden");
+        invalid.push(private_subject);
+        let mut category = fixture.clone();
+        category["category"] = json!("runtime");
+        invalid.push(category);
+        for key in [
+            "password",
+            "token",
+            "api_key",
+            "original_user_turn",
+            "raw_turn",
+            "path",
+            "executable",
+            "command",
+            "environment",
+            "argv",
+            "requester",
+            "requester_evidence",
+            "arbitrary",
+        ] {
+            for at_root in [false, true] {
+                let mut event = fixture.clone();
+                if at_root {
+                    event[key] = json!("PRIVATE_RAW_TURN /private/program SECRET=hidden");
+                } else {
+                    event["details"][key] =
+                        json!("PRIVATE_RAW_TURN /private/program SECRET=hidden");
+                }
+                invalid.push(event);
+            }
+        }
+        for event in invalid {
+            let ack = handle_bear_provenance_line(
+                &database,
+                &canonical_json_bytes(&event),
+                Some("2026-10-06T12:00:01Z"),
+                true,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(ack["status"], "rejected", "{event}");
+            assert_eq!(
+                event_count(&database),
+                0,
+                "invalid packet persisted: {event}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_action_rejection_changed_content_conflicts_without_overwriting() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        let mut event = rejection_fixture();
+        handle_bear_provenance_line(
+            &database,
+            &canonical_json_bytes(&event),
+            Some("2026-10-06T12:00:01Z"),
+            false,
+        )
+        .unwrap();
+        event["details"]["reason_code"] = json!("invalid_user_intent");
+        let ack = handle_bear_provenance_line(
+            &database,
+            &canonical_json_bytes(&event),
+            Some("2026-10-06T12:00:02Z"),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ack["status"], "rejected");
+        assert_eq!(ack["reason_code"], "source_event_id_conflict");
+        assert_eq!(event_count(&database), 1);
+        let stored =
+            get_event_by_source_event_id(&database, "bear", event["event_id"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            stored.details.unwrap()["reason_code"],
+            "application_id_mismatch"
+        );
+    }
+
     #[test]
     fn handle_line_persists_then_returns_duplicate_ack() {
         let root = tempdir().unwrap();

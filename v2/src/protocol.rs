@@ -253,6 +253,25 @@ pub fn validate_bear_provenance(
     let subject = bounded_text(require(root, "subject")?, "subject", MAX_SUBJECT_BYTES)?.to_owned();
     let details = mapping(require(root, "details")?, "details")?;
 
+    if event_type == "user_action.rejected" {
+        for key in root.keys() {
+            if !matches!(
+                key.as_str(),
+                "protocol"
+                    | "schema_version"
+                    | "event_id"
+                    | "origin"
+                    | "occurred_at"
+                    | "category"
+                    | "event_type"
+                    | "subject"
+                    | "details"
+            ) {
+                return Err(ProtocolValidationError::new("unknown_bear_field"));
+            }
+        }
+    }
+
     let schema = bear_schema(&event_type)
         .ok_or_else(|| ProtocolValidationError::new("unsupported_bear_event_type"))?;
     if category != schema.category {
@@ -308,6 +327,76 @@ fn validate_bear_event_semantics(
 ) -> Result<(), ProtocolValidationError> {
     if event_type == "window.focus" {
         validate_window_focus_provenance(subject, details)?;
+    }
+    if event_type == "user_action.rejected" {
+        validate_user_action_rejection_provenance(subject, details)?;
+    }
+    Ok(())
+}
+
+// Kept in agreement with BEAR's pre-effect rejection vocabulary. A failure
+// after an attempted launch cannot truthfully be represented as a rejection.
+const USER_ACTION_REJECTION_REASONS: [&str; 23] = [
+    "boottime_unavailable",
+    "stale_request",
+    "future_request",
+    "request_predates_process",
+    "replayed_request",
+    "invalid_user_intent",
+    "requester_identity_unavailable",
+    "requester_policy_unconfigured",
+    "requester_not_trusted",
+    "application_adapter_unavailable",
+    "application_adapter_malformed",
+    "application_adapter_failed",
+    "application_id_mismatch",
+    "application_ineligible",
+    "stale_target",
+    "window_id_mismatch",
+    "window_ineligible",
+    "context_change_required",
+    "context_changed_unexpectedly",
+    "window_adapter_unavailable",
+    "window_adapter_malformed",
+    "window_adapter_failed",
+    "operation_invariant_failed",
+];
+
+fn validate_user_action_rejection_provenance(
+    subject: &str,
+    details: &Map<String, Value>,
+) -> Result<(), ProtocolValidationError> {
+    let action = details.get("action").and_then(Value::as_str);
+    if !matches!(
+        action,
+        Some("application.launch" | "window.focus" | "unsupported")
+    ) {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "action",
+        ));
+    }
+    if Some(subject) != action {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "subject",
+        ));
+    }
+    if details.get("outcome").and_then(Value::as_str) != Some("rejected") {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "outcome",
+        ));
+    }
+    if !details
+        .get("reason_code")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| USER_ACTION_REJECTION_REASONS.contains(&reason))
+    {
+        return Err(ProtocolValidationError::field(
+            "invalid_detail_value",
+            "reason_code",
+        ));
     }
     Ok(())
 }
@@ -742,6 +831,15 @@ fn bear_schema(event_type: &str) -> Option<BearSchema> {
                 spec("rss_kib", Int),
                 spec("duration_seconds", Int),
             ],
+        },
+        "user_action.rejected" => BearSchema {
+            category: "user-action",
+            required: vec![
+                spec("action", Text),
+                spec("outcome", Text),
+                spec("reason_code", Reason),
+            ],
+            optional: vec![],
         },
         "application.launch" => BearSchema {
             category: "user-action",
