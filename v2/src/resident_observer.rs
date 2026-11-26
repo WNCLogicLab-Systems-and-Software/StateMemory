@@ -259,10 +259,25 @@ impl ResidentObserver {
         stop: &AtomicBool,
         event_server: Option<&LiveEventServer>,
     ) -> Result<(), ResidentObserverError> {
+        self.run_with_pause(stop, None, event_server)
+    }
+
+    pub fn run_with_pause(
+        &mut self,
+        stop: &AtomicBool,
+        paused: Option<&AtomicBool>,
+        event_server: Option<&LiveEventServer>,
+    ) -> Result<(), ResidentObserverError> {
         self.rebuild_watches()?;
         let started = Instant::now();
 
         while !stop.load(Ordering::Acquire) {
+            if let Some(p) = paused {
+                if p.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+            }
             let events = match self.watcher.as_mut() {
                 Some(watcher) => watcher.read(100)?,
                 None => Vec::new(),

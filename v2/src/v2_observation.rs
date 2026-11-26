@@ -1,4 +1,4 @@
-use crate::storage::StorageError;
+use crate::storage::{open_database_read_write, StorageError};
 use crate::v2_storage::{
     delete_v2_state_conn, get_v2_state_conn, put_v2_state_conn, record_v2_event_conn,
     touch_v2_state_verified_conn, NewV2Event,
@@ -27,7 +27,7 @@ pub fn record_v2_observation(
     source: &str,
     ignored_fields: &[&str],
 ) -> Result<V2ObservationResult, StorageError> {
-    let mut connection = Connection::open(database_path)?;
+    let mut connection = open_database_read_write(database_path)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = record_v2_observation_tx(
         &tx,
@@ -124,7 +124,7 @@ pub fn remove_v2_observation(
     database_path: &Path,
     removal: RemoveV2Observation<'_>,
 ) -> Result<i64, StorageError> {
-    let mut connection = Connection::open(database_path)?;
+    let mut connection = open_database_read_write(database_path)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let event_id = remove_v2_observation_tx(&tx, removal)?;
     tx.commit()?;

@@ -7,9 +7,11 @@ use std::path::PathBuf;
 pub const GAMING_PLATFORM_COLLECTOR_ID: &str = "gaming-platform";
 pub const GAMING_PROTON_COLLECTOR_ID: &str = "gaming-proton";
 pub const GAMING_WINE_COLLECTOR_ID: &str = "gaming-wine";
+pub const GAMING_LIBRARY_COLLECTOR_ID: &str = "gaming-library";
 
 pub const GAMING_PLATFORM_STATE_TYPE: &str = "gaming-platform";
 pub const GAMING_RUNTIME_STATE_TYPE: &str = "gaming-runtime";
+pub const GAMING_GAME_STATE_TYPE: &str = "gaming-game";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GamingEvidence {
@@ -49,6 +51,7 @@ pub fn collect_gaming(paths: &GamingPaths) -> Vec<GamingCollectorResult> {
         collect_steam_platforms(paths),
         collect_proton_runtimes(paths),
         collect_wine_compatibility(paths),
+        collect_steam_library(paths),
     ]
 }
 
@@ -237,6 +240,106 @@ pub fn collect_wine_compatibility(paths: &GamingPaths) -> GamingCollectorResult 
     }
 }
 
+pub fn parse_appmanifest(content: &str) -> Option<(String, String, String)> {
+    let mut appid = None;
+    let mut name = None;
+    let mut installdir = None;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let parts: Vec<&str> = trimmed
+            .split('"')
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            match parts[0].to_ascii_lowercase().as_str() {
+                "appid" => appid = Some(parts[1].trim().to_string()),
+                "name" => name = Some(parts[1].trim().to_string()),
+                "installdir" => installdir = Some(parts[1].trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    if let (Some(id), Some(n)) = (appid, name) {
+        Some((id, n, installdir.unwrap_or_default()))
+    } else {
+        None
+    }
+}
+
+pub fn collect_steam_library(paths: &GamingPaths) -> GamingCollectorResult {
+    let mut evidence = Vec::new();
+
+    let steam_roots = [
+        paths.home.join(".local/share/Steam"),
+        paths.home.join(".steam/root"),
+        paths
+            .home
+            .join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ];
+
+    let mut seen_appids = std::collections::BTreeSet::new();
+
+    for steam_root in steam_roots {
+        let steamapps = steam_root.join("steamapps");
+        if !steamapps.is_dir() {
+            continue;
+        }
+
+        if let Ok(entries) = fs::read_dir(&steamapps) {
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if let Some(filename) = path.file_name().and_then(|f| f.to_str()) {
+                    if filename.starts_with("appmanifest_") && filename.ends_with(".acf") {
+                        if let Ok(content) = fs::read_to_string(&path) {
+                            if let Some((appid, title, install_dir)) = parse_appmanifest(&content) {
+                                if seen_appids.insert(appid.clone()) {
+                                    let compat_version_path = steamapps
+                                        .join("compatdata")
+                                        .join(&appid)
+                                        .join("version");
+                                    let proton_version = if compat_version_path.is_file() {
+                                        fs::read_to_string(&compat_version_path)
+                                            .map(|v| v.trim().to_string())
+                                            .ok()
+                                    } else {
+                                        None
+                                    };
+
+                                    evidence.push(GamingEvidence {
+                                        state_type: GAMING_GAME_STATE_TYPE.to_owned(),
+                                        subject: format!("game:steam:{appid}"),
+                                        state: json!({
+                                            "appid": appid,
+                                            "title": title,
+                                            "install_dir": install_dir,
+                                            "proton_version": proton_version,
+                                            "platform": "steam",
+                                            "installed": true,
+                                        }),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    GamingCollectorResult {
+        collector_id: GAMING_LIBRARY_COLLECTOR_ID.to_owned(),
+        complete: true,
+        status: if evidence.is_empty() {
+            Some("no-steam-games-detected".to_owned())
+        } else {
+            None
+        },
+        evidence,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,7 +365,7 @@ mod tests {
         };
 
         let results = collect_gaming(&paths);
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), 4);
 
         let platform_result = &results[0];
         assert_eq!(platform_result.collector_id, GAMING_PLATFORM_COLLECTOR_ID);
@@ -280,7 +383,7 @@ mod tests {
         assert!(subjects.contains(&"runtime:proton:Proton 9.0"));
         assert!(subjects.contains(&"runtime:proton:GE-Proton8-25"));
 
-        // Verify privacy: no game titles
+        // Verify privacy: no game titles in proton result
         let serialized = serde_json::to_string(&proton_result.evidence).unwrap();
         assert!(!serialized.contains("Secret Game"));
     }
@@ -304,7 +407,7 @@ mod tests {
         };
 
         let results = collect_gaming(&paths);
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), 4);
 
         let platform_result = &results[0];
         assert_eq!(
@@ -331,7 +434,7 @@ mod tests {
         };
 
         let results = collect_gaming(&paths);
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), 4);
         assert_eq!(results[0].status.as_deref(), Some("steam-not-detected"));
         assert_eq!(
             results[1].status.as_deref(),
@@ -341,8 +444,48 @@ mod tests {
             results[2].status.as_deref(),
             Some("wine-stack-not-detected")
         );
+        assert_eq!(
+            results[3].status.as_deref(),
+            Some("no-steam-games-detected")
+        );
         assert!(results[0].evidence.is_empty());
         assert!(results[1].evidence.is_empty());
         assert!(results[2].evidence.is_empty());
+        assert!(results[3].evidence.is_empty());
+    }
+
+    #[test]
+    fn collect_steam_library_parses_manifest_and_proton_version() {
+        let root = tempdir().unwrap();
+        let home = root.path().join("user");
+        let steam = home.join(".local/share/Steam");
+        let steamapps = steam.join("steamapps");
+        let compat = steamapps.join("compatdata/570");
+        fs::create_dir_all(&compat).unwrap();
+
+        let manifest = r#"
+"AppState"
+{
+    "appid"    "570"
+    "name"     "Dota 2"
+    "installdir"   "dota 2 beta"
+    "StateFlags"   "4"
+}
+"#;
+        fs::write(steamapps.join("appmanifest_570.acf"), manifest).unwrap();
+        fs::write(compat.join("version"), "Proton 9.0-3\n").unwrap();
+
+        let paths = GamingPaths {
+            home,
+            path_search: Some(Vec::new()),
+        };
+
+        let result = collect_steam_library(&paths);
+        assert_eq!(result.collector_id, GAMING_LIBRARY_COLLECTOR_ID);
+        assert_eq!(result.evidence.len(), 1);
+        assert_eq!(result.evidence[0].subject, "game:steam:570");
+        assert_eq!(result.evidence[0].state["title"], "Dota 2");
+        assert_eq!(result.evidence[0].state["install_dir"], "dota 2 beta");
+        assert_eq!(result.evidence[0].state["proton_version"], "Proton 9.0-3");
     }
 }

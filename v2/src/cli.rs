@@ -33,7 +33,7 @@ use crate::project_outcome::{
     ProjectOutcomeStatus,
 };
 use crate::reconcile::run_reconciliation_with_overrides;
-use crate::resident_service::{run_resident_service, ResidentServiceError};
+use crate::resident_service::ResidentServiceError;
 use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
@@ -43,6 +43,7 @@ use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::fs;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,12 +217,16 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "project-diagnose" => execute_project_diagnose(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
         "vault-verify" => execute_vault_verify(&args[1..]),
+        "vault-init" | "init" => execute_vault_init(&args[1..]),
         "version" | "--version" | "-v" => execute_version(&args[1..]),
         "status" => execute_status(&args[1..]),
         "doctor" => execute_doctor(&args[1..]),
         "inventory" => execute_inventory(&args[1..]),
         "backup" => execute_backup(&args[1..]),
         "restore" => execute_restore(&args[1..]),
+        "pause" => execute_pause(&args[1..]),
+        "resume" => execute_resume(&args[1..]),
+        "purge" => execute_purge(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
         }),
@@ -1169,9 +1174,18 @@ fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 static OBSERVE_STOP: AtomicBool = AtomicBool::new(false);
+static OBSERVE_PAUSED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_observe_stop(_signal: libc::c_int) {
     OBSERVE_STOP.store(true, Ordering::Release);
+}
+
+extern "C" fn request_observe_pause(_signal: libc::c_int) {
+    OBSERVE_PAUSED.store(true, Ordering::Release);
+}
+
+extern "C" fn request_observe_resume(_signal: libc::c_int) {
+    OBSERVE_PAUSED.store(false, Ordering::Release);
 }
 
 fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1203,8 +1217,14 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
     )?;
 
     OBSERVE_STOP.store(false, Ordering::Release);
+    OBSERVE_PAUSED.store(false, Ordering::Release);
     install_observe_signal_handlers();
-    run_resident_service(config, &OBSERVE_STOP, runtime_dir.as_deref())?;
+    crate::resident_service::run_resident_service_with_pause(
+        config,
+        &OBSERVE_STOP,
+        Some(&OBSERVE_PAUSED),
+        runtime_dir.as_deref(),
+    )?;
 
     Ok(CommandOutput {
         value: json!({
@@ -1224,6 +1244,14 @@ fn install_observe_signal_handlers() {
         libc::signal(
             libc::SIGTERM,
             request_observe_stop as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGUSR1,
+            request_observe_pause as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGUSR2,
+            request_observe_resume as *const () as libc::sighandler_t,
         );
     }
 }
@@ -1386,6 +1414,60 @@ fn execute_vault_verify(args: &[String]) -> Result<CommandOutput, CliError> {
     })
 }
 
+fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--vault",
+            "--target",
+            "--generated-root",
+            "--profile",
+        ],
+        &["--profile"],
+        &["--vault-only"],
+    )?;
+
+    let config = if let Some(config_path) = options.one_path("--config") {
+        load_observer_config(Some(&config_path), None, None, None, None)?
+    } else {
+        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
+            |_| crate::config::ObserverConfig {
+                database_path: default_database_path(),
+                projects_root: expand_user_path(Path::new("~/Projects")),
+                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
+                project_metadata_path: expand_user_path(Path::new(
+                    "~/.config/logiclab/statememory/projects.json",
+                )),
+                provenance: crate::config::ProvenanceConfig::default(),
+                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+            },
+        )
+    };
+
+    let vault_root = if let Some(vault_path) = options
+        .one_path("--vault")
+        .or_else(|| options.one_path("--target"))
+    {
+        vault_path
+    } else if let Some(gen_root) = options.one_path("--generated-root") {
+        gen_root.parent().unwrap_or(&gen_root).to_path_buf()
+    } else {
+        config
+            .generated_root
+            .parent()
+            .unwrap_or(&config.generated_root)
+            .to_path_buf()
+    };
+
+    let result = crate::vault_provision::provision_vault(&vault_root, Some(&config.profiles))
+        .map_err(|e| CliError::Usage(format!("vault initialization failed: {e}")))?;
+
+    Ok(CommandOutput {
+        value: serde_json::to_value(&result).unwrap_or_else(|_| json!({"status": "success"})),
+    })
+}
+
 fn execute_version(_args: &[String]) -> Result<CommandOutput, CliError> {
     Ok(CommandOutput {
         value: crate::doctor::get_version(),
@@ -1498,6 +1580,145 @@ fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
     Ok(CommandOutput { value: res })
 }
 
+fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--pid"], &[], &[])?;
+    if let Some(pid_str) = options.one("--pid") {
+        let pid: i32 = pid_str
+            .parse()
+            .map_err(|_| CliError::Usage("invalid PID".into()))?;
+        #[cfg(unix)]
+        unsafe {
+            if libc::kill(pid, libc::SIGUSR1) != 0 {
+                return Err(CliError::Usage(format!("failed to send SIGUSR1 to PID {pid}")));
+            }
+        }
+        Ok(CommandOutput {
+            value: json!({"status": "paused", "pid": pid, "signal": "SIGUSR1"}),
+        })
+    } else {
+        OBSERVE_PAUSED.store(true, Ordering::Release);
+        Ok(CommandOutput {
+            value: json!({"status": "paused", "signal": "SIGUSR1"}),
+        })
+    }
+}
+
+fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--pid"], &[], &[])?;
+    if let Some(pid_str) = options.one("--pid") {
+        let pid: i32 = pid_str
+            .parse()
+            .map_err(|_| CliError::Usage("invalid PID".into()))?;
+        #[cfg(unix)]
+        unsafe {
+            if libc::kill(pid, libc::SIGUSR2) != 0 {
+                return Err(CliError::Usage(format!("failed to send SIGUSR2 to PID {pid}")));
+            }
+        }
+        Ok(CommandOutput {
+            value: json!({"status": "resumed", "pid": pid, "signal": "SIGUSR2"}),
+        })
+    } else {
+        OBSERVE_PAUSED.store(false, Ordering::Release);
+        Ok(CommandOutput {
+            value: json!({"status": "resumed", "signal": "SIGUSR2"}),
+        })
+    }
+}
+
+fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--config", "--database", "--generated-root", "--confirm-purge"],
+        &[],
+        &[],
+    )?;
+
+    let confirm = options.one("--confirm-purge").ok_or_else(|| {
+        CliError::Usage(
+            "Purge requires explicit confirmation flag: --confirm-purge <name> (e.g. --confirm-purge statememory)".to_string(),
+        )
+    })?;
+
+    if confirm != "statememory" && confirm != "all" {
+        return Err(CliError::Usage(format!(
+            "invalid purge confirmation '{confirm}'; expected '--confirm-purge statememory'"
+        )));
+    }
+
+    let config = if let Some(config_path) = options.one_path("--config") {
+        load_observer_config(Some(&config_path), None, None, None, None)?
+    } else {
+        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
+            |_| crate::config::ObserverConfig {
+                database_path: default_database_path(),
+                projects_root: expand_user_path(Path::new("~/Projects")),
+                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
+                project_metadata_path: expand_user_path(Path::new(
+                    "~/.config/logiclab/statememory/projects.json",
+                )),
+                provenance: crate::config::ProvenanceConfig::default(),
+                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+            },
+        )
+    };
+
+    let database_path = options.one_path("--database").unwrap_or(config.database_path);
+    let generated_root = options
+        .one_path("--generated-root")
+        .unwrap_or(config.generated_root);
+
+    // CRITICAL: assert isolation protection
+    if crate::config::is_production_path(&database_path)
+        || crate::config::is_production_path(&generated_root)
+    {
+        return Err(CliError::Usage(
+            "Purge blocked: targets protected production path!".to_string(),
+        ));
+    }
+    crate::config::assert_dev_isolation(&database_path)
+        .map_err(|e| CliError::Usage(format!("Purge blocked by isolation guard: {e}")))?;
+    crate::config::assert_dev_isolation(&generated_root)
+        .map_err(|e| CliError::Usage(format!("Purge blocked by isolation guard: {e}")))?;
+
+    let mut purged = Vec::new();
+
+    // 1. Purge database files
+    for ext in ["", "-wal", "-shm"] {
+        let p = if ext.is_empty() {
+            database_path.clone()
+        } else {
+            database_path.with_file_name(format!(
+                "{}{}",
+                database_path
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .unwrap_or("statememory.db"),
+                ext
+            ))
+        };
+        if p.exists() {
+            fs::remove_file(&p).map_err(CliError::Io)?;
+            purged.push(p.to_string_lossy().into_owned());
+        }
+    }
+
+    // 2. Purge generated notes inside generated root
+    if generated_root.is_dir() {
+        fs::remove_dir_all(&generated_root).map_err(CliError::Io)?;
+        purged.push(generated_root.to_string_lossy().into_owned());
+    }
+
+    Ok(CommandOutput {
+        value: json!({
+            "status": "purged",
+            "database": database_path.to_string_lossy(),
+            "generated_root": generated_root.to_string_lossy(),
+            "purged_items": purged,
+        }),
+    })
+}
+
 fn usage() -> String {
     "StateMemory V2 commands:\n  \
 statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  \
@@ -1521,12 +1742,16 @@ statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id 
 statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  \
 statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  \
 statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
+statememoryd vault-init [--vault PATH] [--config PATH]\n  \
 statememoryd version\n  \
 statememoryd status [--config PATH] [--database PATH]\n  \
 statememoryd doctor [--database PATH]\n  \
 statememoryd inventory [--database PATH]\n  \
 statememoryd backup [--database PATH] [--destination PATH]\n  \
 statememoryd restore --backup-path PATH [--database PATH]\n  \
+statememoryd pause [--pid PID]\n  \
+statememoryd resume [--pid PID]\n  \
+statememoryd purge --confirm-purge statememory [--database PATH] [--generated-root PATH]\n  \
 statememoryd help".to_owned()
 }
 
@@ -2364,4 +2589,118 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         assert_eq!(output.value["markdown_files"], 1);
         assert_eq!(output.value["valid_frontmatter_files"], 1);
     }
+
+    #[test]
+    fn vault_init_subcommand_provisions_new_vault() {
+        let root = tempdir().unwrap();
+        let vault = root.path().join("Vault");
+
+        let output = execute(&[
+            "vault-init".to_owned(),
+            "--vault".to_owned(),
+            vault.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["status"], "success");
+        assert!(vault.join(".obsidian/graph.json").is_file());
+        assert!(vault.join(".obsidian/app.json").is_file());
+        assert!(vault.join("Generated/Start Here.md").is_file());
+        assert!(vault.join("Generated/Computer Map.canvas").is_file());
+    }
+
+    #[test]
+    fn pause_and_resume_subcommands_toggle_state() {
+        let pause_out = execute(&["pause".to_owned()]).unwrap();
+        assert_eq!(pause_out.value["status"], "paused");
+        assert!(OBSERVE_PAUSED.load(Ordering::Acquire));
+
+        let resume_out = execute(&["resume".to_owned()]).unwrap();
+        assert_eq!(resume_out.value["status"], "resumed");
+        assert!(!OBSERVE_PAUSED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn purge_subcommand_requires_confirmation_flag() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("dev.db");
+        let gen = root.path().join("Generated");
+
+        // Missing --confirm-purge
+        let err = execute(&[
+            "purge".to_owned(),
+            "--database".to_owned(),
+            db.to_string_lossy().to_string(),
+            "--generated-root".to_owned(),
+            gen.to_string_lossy().to_string(),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("requires explicit confirmation"));
+
+        // Invalid --confirm-purge
+        let err = execute(&[
+            "purge".to_owned(),
+            "--database".to_owned(),
+            db.to_string_lossy().to_string(),
+            "--generated-root".to_owned(),
+            gen.to_string_lossy().to_string(),
+            "--confirm-purge".to_owned(),
+            "wrong".to_owned(),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid purge confirmation"));
+    }
+
+    #[test]
+    fn purge_subcommand_rejects_protected_production_database() {
+        let prod_db = expand_user_path(Path::new("~/.local/state/logiclab/statememory/statememory.db"));
+        let root = tempdir().unwrap();
+        let gen = root.path().join("Generated");
+
+        let err = execute(&[
+            "purge".to_owned(),
+            "--database".to_owned(),
+            prod_db.to_string_lossy().to_string(),
+            "--generated-root".to_owned(),
+            gen.to_string_lossy().to_string(),
+            "--confirm-purge".to_owned(),
+            "statememory".to_owned(),
+        ])
+        .unwrap_err();
+
+        assert!(err.to_string().contains("protected production path") || err.to_string().contains("isolation guard"));
+    }
+
+    #[test]
+    fn purge_subcommand_removes_database_and_generated_tree() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("dev.db");
+        let db_wal = root.path().join("dev.db-wal");
+        let gen = root.path().join("Generated");
+        fs::create_dir_all(&gen).unwrap();
+        fs::write(&db, "test db").unwrap();
+        fs::write(&db_wal, "test wal").unwrap();
+        fs::write(gen.join("Note.md"), "test note").unwrap();
+
+        assert!(db.exists());
+        assert!(db_wal.exists());
+        assert!(gen.exists());
+
+        let out = execute(&[
+            "purge".to_owned(),
+            "--database".to_owned(),
+            db.to_string_lossy().to_string(),
+            "--generated-root".to_owned(),
+            gen.to_string_lossy().to_string(),
+            "--confirm-purge".to_owned(),
+            "statememory".to_owned(),
+        ])
+        .unwrap();
+
+        assert_eq!(out.value["status"], "purged");
+        assert!(!db.exists());
+        assert!(!db_wal.exists());
+        assert!(!gen.exists());
+    }
 }
+

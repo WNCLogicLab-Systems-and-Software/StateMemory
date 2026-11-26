@@ -273,6 +273,14 @@ where
         database_path,
         observed_at,
     );
+    let _ = crate::generated_cleanup::prune_disabled_profile_views(
+        &config.generated_root,
+        &config.profiles,
+    );
+    let _ = crate::computer_map::render_computer_map_canvas_with_profiles(
+        &config.generated_root,
+        &config.profiles,
+    );
     if let Some(metrics) = compatibility
         .metrics
         .as_mut()

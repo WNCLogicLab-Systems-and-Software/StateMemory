@@ -83,6 +83,15 @@ pub fn run_resident_service(
     stop: &AtomicBool,
     runtime_dir: Option<&Path>,
 ) -> Result<(), ResidentServiceError> {
+    run_resident_service_with_pause(config, stop, None, runtime_dir)
+}
+
+pub fn run_resident_service_with_pause(
+    config: ObserverConfig,
+    stop: &AtomicBool,
+    paused: Option<&AtomicBool>,
+    runtime_dir: Option<&Path>,
+) -> Result<(), ResidentServiceError> {
     initialize_database(&config.database_path)?;
 
     let resolved_runtime_dir = match runtime_dir {
@@ -131,7 +140,7 @@ pub fn run_resident_service(
         let render_thread = scope.spawn(|| {
             render_bear_changes(&config, stop, &render_stop);
         });
-        let observer_result = observer.run(stop, Some(&live_server));
+        let observer_result = observer.run_with_pause(stop, paused, Some(&live_server));
         render_stop.store(true, Ordering::Release);
         let _ = render_thread.join();
         observer_result

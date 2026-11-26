@@ -66,6 +66,60 @@ pub fn prune_generated_detail_views(
     Ok(removed)
 }
 
+pub fn prune_disabled_profile_views(
+    generated_root: &Path,
+    enabled_profiles: &[crate::profile::Profile],
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+
+    if !enabled_profiles.contains(&crate::profile::Profile::Developer) {
+        let dev_paths = [
+            generated_root.join("Projects").join("Dashboard.md"),
+        ];
+        for path in dev_paths {
+            if path.is_file() {
+                fs::remove_file(&path)?;
+                removed.push(path);
+            }
+        }
+        for dir in [
+            generated_root.join("Projects").join("Categories"),
+            generated_root.join("Projects").join("Details"),
+            generated_root.join("Systems").join("Runtimes"),
+        ] {
+            if dir.is_dir() {
+                for entry in fs::read_dir(&dir)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                        fs::remove_file(&path)?;
+                        removed.push(path);
+                    }
+                }
+            }
+        }
+    }
+
+    if !enabled_profiles.contains(&crate::profile::Profile::Ai) {
+        let ai_path = generated_root.join("Systems").join("AI OS Evidence.md");
+        if ai_path.is_file() {
+            fs::remove_file(&ai_path)?;
+            removed.push(ai_path);
+        }
+    }
+
+    if !enabled_profiles.contains(&crate::profile::Profile::Gaming) {
+        let gaming_path = generated_root.join("Systems").join("Gaming Context.md");
+        if gaming_path.is_file() {
+            fs::remove_file(&gaming_path)?;
+            removed.push(gaming_path);
+        }
+    }
+
+    removed.sort();
+    Ok(removed)
+}
+
 fn prune_markdown(
     directory: &Path,
     expected_paths: &BTreeSet<PathBuf>,

@@ -1,6 +1,6 @@
 use crate::config::ObserverConfig;
 use crate::ipc::secure_runtime_directory;
-use crate::storage::{open_database_read_only, StorageError};
+use crate::storage::{open_database_read_only, StorageError, DEFAULT_BUSY_TIMEOUT};
 use crate::v2_storage::initialize_v2_extension;
 use crate::BUILD_INFO;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -407,35 +407,62 @@ pub fn backup_database(
         )));
     }
 
-    if let Some(parent) = destination_path.parent() {
-        fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    }
+    let parent = destination_path.parent().ok_or_else(|| {
+        DoctorError::InvalidBackup("destination path has no parent directory".to_string())
+    })?;
+    fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
 
-    if destination_path.exists() {
-        fs::remove_file(destination_path)?;
+    // Unique temporary path in the same filesystem directory to enable atomic rename
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_destination = parent.join(format!(".statememory-backup-tmp-{pid}-{nonce}.db"));
+
+    if temp_destination.exists() {
+        let _ = fs::remove_file(&temp_destination);
     }
 
     let src = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let dest_str = destination_path.to_str().ok_or_else(|| {
-        DoctorError::InvalidBackup("destination path cannot convert to string".to_string())
+    src.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
+    let temp_dest_str = temp_destination.to_str().ok_or_else(|| {
+        DoctorError::InvalidBackup("temporary destination path cannot convert to string".to_string())
     })?;
 
-    src.execute("VACUUM INTO ?;", [dest_str])?;
+    let backup_res = src.execute("VACUUM INTO ?;", [temp_dest_str]);
+    drop(src);
+    if let Err(err) = backup_res {
+        let _ = fs::remove_file(&temp_destination);
+        return Err(DoctorError::Sqlite(err));
+    }
 
     #[cfg(unix)]
-    let _ = fs::set_permissions(destination_path, fs::Permissions::from_mode(0o600));
+    let _ = fs::set_permissions(&temp_destination, fs::Permissions::from_mode(0o600));
 
-    // Verify integrity of created backup
-    let dst = Connection::open_with_flags(destination_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // Verify integrity of created backup in temp location
+    let dst = Connection::open_with_flags(&temp_destination, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    dst.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     let integrity: String = dst.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+    drop(dst);
+
     if integrity != "ok" {
-        let _ = fs::remove_file(destination_path);
+        let _ = fs::remove_file(&temp_destination);
         return Err(DoctorError::InvalidBackup(format!(
             "backup integrity check failed: {integrity}"
         )));
     }
+
+    // Atomic publication
+    fs::rename(&temp_destination, destination_path).map_err(|e| {
+        let _ = fs::remove_file(&temp_destination);
+        DoctorError::Io(e)
+    })?;
+
+    #[cfg(unix)]
+    let _ = fs::set_permissions(destination_path, fs::Permissions::from_mode(0o600));
 
     let bytes = fs::metadata(destination_path).map(|m| m.len()).unwrap_or(0);
 
@@ -452,6 +479,10 @@ pub fn restore_database(
     backup_path: &Path,
     target_database_path: &Path,
 ) -> Result<Value, DoctorError> {
+    // Assert isolation: never restore over protected production path
+    crate::config::assert_dev_isolation(target_database_path)
+        .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
+
     if !backup_path.is_file() {
         return Err(DoctorError::InvalidBackup(format!(
             "backup file not found at {}",
@@ -461,6 +492,7 @@ pub fn restore_database(
 
     // Pre-validate backup
     let src = Connection::open_with_flags(backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    src.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     let integrity: String = src.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
     if integrity != "ok" {
         return Err(DoctorError::InvalidBackup(format!(
@@ -478,26 +510,52 @@ pub fn restore_database(
         )));
     }
 
-    if let Some(parent) = target_database_path.parent() {
-        fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    let parent = target_database_path.parent().ok_or_else(|| {
+        DoctorError::InvalidBackup("target database path has no parent directory".to_string())
+    })?;
+    fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+
+    // Unique temporary path for atomic restore
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_target = parent.join(format!(".statememory-restore-tmp-{pid}-{nonce}.db"));
+
+    if temp_target.exists() {
+        let _ = fs::remove_file(&temp_target);
     }
 
-    if target_database_path.exists() {
-        fs::remove_file(target_database_path)?;
-    }
-
-    let target_str = target_database_path.to_str().ok_or_else(|| {
-        DoctorError::InvalidBackup("target database path cannot convert to string".to_string())
+    let temp_target_str = temp_target.to_str().ok_or_else(|| {
+        DoctorError::InvalidBackup("temporary restore target path cannot convert to string".to_string())
     })?;
 
-    src.execute("VACUUM INTO ?;", [target_str])?;
+    let restore_res = src.execute("VACUUM INTO ?;", [temp_target_str]);
+    drop(src);
+    if let Err(err) = restore_res {
+        let _ = fs::remove_file(&temp_target);
+        return Err(DoctorError::Sqlite(err));
+    }
+
+    #[cfg(unix)]
+    let _ = fs::set_permissions(&temp_target, fs::Permissions::from_mode(0o600));
+
+    if let Err(err) = initialize_v2_extension(&temp_target) {
+        let _ = fs::remove_file(&temp_target);
+        return Err(DoctorError::Storage(err));
+    }
+
+    // Atomic publication to target
+    fs::rename(&temp_target, target_database_path).map_err(|e| {
+        let _ = fs::remove_file(&temp_target);
+        DoctorError::Io(e)
+    })?;
 
     #[cfg(unix)]
     let _ = fs::set_permissions(target_database_path, fs::Permissions::from_mode(0o600));
-
-    initialize_v2_extension(target_database_path)?;
 
     let bytes = fs::metadata(target_database_path)
         .map(|m| m.len())
@@ -556,5 +614,21 @@ mod tests {
 
         let doc = run_doctor(&restored_db).unwrap();
         assert_eq!(doc.status, "healthy");
+    }
+
+    #[test]
+    fn restore_database_rejects_protected_production_path() {
+        let root = tempdir().unwrap();
+        let src_db = root.path().join("source.db");
+        let backup_file = root.path().join("backup.db");
+        initialize_database(&src_db).unwrap();
+        initialize_v2_extension(&src_db).unwrap();
+        backup_database(&src_db, &backup_file).unwrap();
+
+        std::env::set_var("STATEMEMORY_ISOLATED", "1");
+        let prod_db = std::path::PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
+        let res = restore_database(&backup_file, &prod_db);
+        assert!(res.is_err());
+        std::env::remove_var("STATEMEMORY_ISOLATED");
     }
 }

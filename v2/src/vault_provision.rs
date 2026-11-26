@@ -1,0 +1,373 @@
+use crate::computer_map::computer_map_canvas_content_with_profiles;
+use crate::profile::{Profile, ALL_PROFILES};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultProvisionResult {
+    pub status: String,
+    pub vault_root: String,
+    pub generated_root: String,
+    pub created_files: Vec<String>,
+}
+
+pub fn app_json_content() -> String {
+    json!({
+        "showFrontmatter": true,
+        "showInlineTitle": true,
+        "livePreview": true,
+        "useTab": true,
+        "tabSize": 2,
+        "promptDelete": false,
+        "newFileFolderPath": "Generated",
+        "attachmentFolderPath": "Generated"
+    })
+    .to_string()
+}
+
+pub fn graph_json_content() -> String {
+    json!({
+        "collapse-filter": false,
+        "search": "",
+        "threshold": -3,
+        "localJumps": 1,
+        "localBacklinks": true,
+        "localForelinks": true,
+        "localInterlinks": false,
+        "showTags": true,
+        "showAttachments": false,
+        "hideUnresolved": false,
+        "colorGroups": [
+            {
+                "query": "path:Generated/Systems/\"Kubuntu Workstation\" OR path:Generated/Systems/\"System Provenance\"",
+                "color": {
+                    "a": 1,
+                    "rgb": 10309341
+                }
+            },
+            {
+                "query": "path:Generated/Systems/Runtimes",
+                "color": {
+                    "a": 1,
+                    "rgb": 3835647
+                }
+            },
+            {
+                "query": "path:Generated/Projects",
+                "color": {
+                    "a": 1,
+                    "rgb": 3715072
+                }
+            },
+            {
+                "query": "path:Generated/Systems/\"AI OS Evidence\"",
+                "color": {
+                    "a": 1,
+                    "rgb": 16711790
+                }
+            },
+            {
+                "query": "path:Generated/Systems/\"Gaming Context\"",
+                "color": {
+                    "a": 1,
+                    "rgb": 16760331
+                }
+            },
+            {
+                "query": "path:Generated/Daily",
+                "color": {
+                    "a": 1,
+                    "rgb": 16471559
+                }
+            }
+        ],
+        "nodeSizeMultiplier": 1.2,
+        "lineSizeMultiplier": 1.0,
+        "textFadeMultiplier": 0,
+        "linkDistance": 250,
+        "linkStrength": 1,
+        "nodeStrength": -200,
+        "centerStrength": 0.51875
+    })
+    .to_string()
+}
+
+pub fn projects_base_content() -> &'static str {
+    r#"filters:
+  and:
+    - 'sm_schema == "statememory.obsidian.v1"'
+    - 'sm_generated == true'
+    - 'sm_type == "project" or sm_type == "project-dashboard"'
+properties:
+  sm_project:
+    displayName: "Project"
+  sm_category:
+    displayName: "Category"
+  sm_status:
+    displayName: "Status"
+  sm_project_types:
+    displayName: "Project Types"
+  sm_last_verified:
+    displayName: "Last Verified"
+views:
+  - type: table
+    name: "All Projects"
+    order:
+      - file.name
+      - sm_project
+      - sm_category
+      - sm_status
+      - sm_project_types
+"#
+}
+
+pub fn runtimes_base_content() -> &'static str {
+    r#"filters:
+  and:
+    - 'sm_schema == "statememory.obsidian.v1"'
+    - 'sm_generated == true'
+    - 'sm_type == "runtime"'
+properties:
+  sm_runtime:
+    displayName: "Runtime"
+  sm_runtime_kind:
+    displayName: "Kind"
+  sm_manager:
+    displayName: "Manager"
+  sm_scope:
+    displayName: "Scope"
+  sm_active_on_path:
+    displayName: "On PATH"
+  sm_project:
+    displayName: "Project"
+views:
+  - type: table
+    name: "All Runtimes"
+    order:
+      - file.name
+      - sm_runtime
+      - sm_runtime_kind
+      - sm_manager
+      - sm_scope
+      - sm_active_on_path
+"#
+}
+
+pub fn statememory_base_content() -> &'static str {
+    r#"filters:
+  and:
+    - 'sm_schema == "statememory.obsidian.v1"'
+    - 'sm_generated == true'
+properties:
+  sm_id:
+    displayName: "ID"
+  sm_type:
+    displayName: "Type"
+  sm_project:
+    displayName: "Project"
+  sm_category:
+    displayName: "Category"
+  sm_status:
+    displayName: "Status"
+  sm_runtime:
+    displayName: "Runtime"
+  sm_runtime_kind:
+    displayName: "Runtime kind"
+  sm_manager:
+    displayName: "Manager"
+  sm_date:
+    displayName: "Date"
+  sm_observed_at:
+    displayName: "Observed"
+views:
+  - type: table
+    name: "Projects"
+    filters:
+      or:
+        - 'sm_type == "project"'
+        - 'sm_type == "project-dashboard"'
+  - type: table
+    name: "Runtimes"
+    filters:
+      and:
+        - 'sm_type == "runtime"'
+  - type: table
+    name: "Systems"
+    filters:
+      or:
+        - 'sm_type == "workstation"'
+        - 'sm_type == "provenance"'
+        - 'sm_type == "setup-history"'
+  - type: table
+    name: "Daily"
+    filters:
+      and:
+        - 'sm_type == "daily"'
+"#
+}
+
+pub fn provision_vault(
+    vault_root: &Path,
+    profiles: Option<&[Profile]>,
+) -> std::io::Result<VaultProvisionResult> {
+    if let Err(err) = crate::config::assert_dev_isolation(vault_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("isolation protection: {err}"),
+        ));
+    }
+
+    let active_profiles = profiles.unwrap_or(&ALL_PROFILES);
+    let mut created_files = Vec::new();
+
+    // 1. .obsidian configuration directory
+    let obsidian_dir = vault_root.join(".obsidian");
+    fs::create_dir_all(&obsidian_dir)?;
+
+    let app_json = obsidian_dir.join("app.json");
+    if !app_json.exists() {
+        fs::write(&app_json, app_json_content())?;
+        created_files.push(app_json.to_string_lossy().into_owned());
+    }
+
+    let graph_json = obsidian_dir.join("graph.json");
+    if !graph_json.exists() {
+        fs::write(&graph_json, graph_json_content())?;
+        created_files.push(graph_json.to_string_lossy().into_owned());
+    }
+
+    // 2. Generated root and subdirectories
+    let generated_root = if vault_root.ends_with("Generated") {
+        vault_root.to_path_buf()
+    } else {
+        vault_root.join("Generated")
+    };
+
+    let views_dir = generated_root.join("Views");
+    fs::create_dir_all(&views_dir)?;
+
+    let systems_dir = generated_root.join("Systems");
+    fs::create_dir_all(&systems_dir)?;
+
+    let projects_dir = generated_root.join("Projects");
+    fs::create_dir_all(&projects_dir)?;
+
+    let daily_dir = generated_root.join("Daily");
+    fs::create_dir_all(&daily_dir)?;
+
+    // 3. Native Obsidian Bases (.base)
+    let sm_base = views_dir.join("StateMemory.base");
+    if !sm_base.exists() {
+        fs::write(&sm_base, statememory_base_content())?;
+        created_files.push(sm_base.to_string_lossy().into_owned());
+    }
+
+    let proj_base = views_dir.join("Projects.base");
+    if !proj_base.exists() {
+        fs::write(&proj_base, projects_base_content())?;
+        created_files.push(proj_base.to_string_lossy().into_owned());
+    }
+
+    let run_base = views_dir.join("Runtimes.base");
+    if !run_base.exists() {
+        fs::write(&run_base, runtimes_base_content())?;
+        created_files.push(run_base.to_string_lossy().into_owned());
+    }
+
+    // 4. Start Here.md
+    let start_here = generated_root.join("Start Here.md");
+    if !start_here.exists() {
+        let content = r#"---
+sm_schema: "statememory.obsidian.v1"
+sm_type: "orientation"
+sm_id: "orientation:start-here"
+sm_status: "healthy"
+sm_generated: true
+---
+
+# 🧭 StateMemory Knowledge Base
+
+Welcome to your local-first computer diagnostics, developer intelligence, and visual knowledge system.
+
+## 🗺 Interactive Visual Map
+- Open [[Generated/Computer Map.canvas|Computer Map Canvas]] for the 2D visual layout of your entire workstation.
+
+## 📊 Core Projections
+- [[Generated/Systems/Kubuntu Workstation|Kubuntu Workstation]]: Hardware, OS, CPU, memory, and displays.
+- [[Generated/Systems/System Provenance|System Provenance]]: Native package changes, upgrades, and system logs.
+- [[Generated/Projects/Dashboard|Project Dashboard]]: Tracked projects, Git repositories, and workspace health.
+- [[Generated/Daily/Today|Today's Daily Note]]: Active work and recent event log.
+
+## 📁 Native Tabular Bases
+- [[Generated/Views/StateMemory.base|Unified StateMemory Base]]
+- [[Generated/Views/Projects.base|Projects Base]]
+- [[Generated/Views/Runtimes.base|Runtimes Base]]
+"#;
+        fs::write(&start_here, content)?;
+        created_files.push(start_here.to_string_lossy().into_owned());
+    }
+
+    // 5. Computer Map.canvas
+    let canvas_path = generated_root.join("Computer Map.canvas");
+    if !canvas_path.exists() {
+        let canvas_content = computer_map_canvas_content_with_profiles(active_profiles);
+        fs::write(&canvas_path, canvas_content)?;
+        created_files.push(canvas_path.to_string_lossy().into_owned());
+    }
+
+    Ok(VaultProvisionResult {
+        status: "success".to_string(),
+        vault_root: vault_root.to_string_lossy().into_owned(),
+        generated_root: generated_root.to_string_lossy().into_owned(),
+        created_files,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn provision_vault_creates_all_expected_files() {
+        let root = tempdir().unwrap();
+        let vault_root = root.path().join("TestVault");
+
+        let res = provision_vault(&vault_root, None).unwrap();
+        assert_eq!(res.status, "success");
+
+        assert!(vault_root.join(".obsidian/app.json").is_file());
+        assert!(vault_root.join(".obsidian/graph.json").is_file());
+        assert!(vault_root.join("Generated/Start Here.md").is_file());
+        assert!(vault_root.join("Generated/Computer Map.canvas").is_file());
+        assert!(vault_root.join("Generated/Views/StateMemory.base").is_file());
+        assert!(vault_root.join("Generated/Views/Projects.base").is_file());
+        assert!(vault_root.join("Generated/Views/Runtimes.base").is_file());
+
+        // Verify graph color groups
+        let graph_raw = fs::read_to_string(vault_root.join(".obsidian/graph.json")).unwrap();
+        let graph_val: Value = serde_json::from_str(&graph_raw).unwrap();
+        let groups = graph_val["colorGroups"].as_array().unwrap();
+        assert_eq!(groups.len(), 6);
+
+        // Verify app.json
+        let app_raw = fs::read_to_string(vault_root.join(".obsidian/app.json")).unwrap();
+        let app_val: Value = serde_json::from_str(&app_raw).unwrap();
+        assert_eq!(app_val["showFrontmatter"], true);
+        assert_eq!(app_val["newFileFolderPath"], "Generated");
+    }
+
+    #[test]
+    fn provision_vault_is_idempotent() {
+        let root = tempdir().unwrap();
+        let vault_root = root.path().join("TestVault");
+
+        let res1 = provision_vault(&vault_root, None).unwrap();
+        assert!(!res1.created_files.is_empty());
+
+        let res2 = provision_vault(&vault_root, None).unwrap();
+        assert!(res2.created_files.is_empty());
+    }
+}

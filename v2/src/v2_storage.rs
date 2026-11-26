@@ -1,4 +1,6 @@
-use crate::storage::{make_event_key, open_database_read_only, StorageError};
+use crate::storage::{
+    make_event_key, open_database_read_only, open_database_read_write, StorageError,
+};
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
     validate_v2_timestamp_text,
@@ -45,7 +47,7 @@ pub struct NewV2Event<'a> {
 }
 
 pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     connection.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS v2_schema_version (
@@ -217,7 +219,7 @@ pub fn put_v2_state(
     observed_at: &str,
     state: &Value,
 ) -> Result<(), StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     put_v2_state_conn(&connection, state_type, subject, observed_at, state)
 }
 
@@ -284,7 +286,7 @@ pub fn delete_v2_state(
     state_type: &str,
     subject: &str,
 ) -> Result<(), StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     delete_v2_state_conn(&connection, state_type, subject)
 }
 
@@ -405,7 +407,7 @@ pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, S
 }
 
 pub fn record_v2_event(database_path: &Path, event: NewV2Event<'_>) -> Result<i64, StorageError> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     record_v2_event_conn(&connection, event)
 }
 
@@ -508,7 +510,7 @@ pub fn put_v2_coverage(
         return Err(StorageError::Invalid("invalid V2 coverage status"));
     }
 
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     put_v2_coverage_conn(
         &connection,
         collector_id,

@@ -1,4 +1,5 @@
 use crate::bear_views::build_bear_presentation;
+use crate::profile::{Profile, ALL_PROFILES};
 use crate::storage::{
     list_collector_coverage, list_observed_state_records, open_database_read_only, StorageError,
 };
@@ -30,6 +31,7 @@ const DEVELOPMENT_V1_COVERAGE: &[&str] = &[
 pub struct ComputerMapOptions {
     pub domains: Option<Vec<String>>,
     pub limit_per_collection: Option<usize>,
+    pub profiles: Option<Vec<Profile>>,
 }
 
 pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
@@ -297,6 +299,19 @@ pub fn build_computer_map_with_options(
 
     let mut domains_value = serde_json::Map::new();
     for (name, domain_val) in all_domains {
+        if let Some(requested_profiles) = options.profiles.as_ref() {
+            let allowed = match name {
+                "core" => requested_profiles.contains(&Profile::Core),
+                "development" => requested_profiles.contains(&Profile::Developer),
+                "gaming" => requested_profiles.contains(&Profile::Gaming),
+                "ai" => requested_profiles.contains(&Profile::Ai),
+                "desktop" => requested_profiles.contains(&Profile::PersonalDesktop),
+                _ => true,
+            };
+            if !allowed {
+                continue;
+            }
+        }
         if let Some(requested) = options.domains.as_ref() {
             if !requested.iter().any(|d| d == name) {
                 continue;
@@ -401,151 +416,216 @@ fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>, limit: Optio
 }
 
 pub fn render_computer_map_canvas(generated_root: &Path) -> std::io::Result<PathBuf> {
+    render_computer_map_canvas_with_profiles(generated_root, &ALL_PROFILES)
+}
+
+pub fn render_computer_map_canvas_with_profiles(
+    generated_root: &Path,
+    profiles: &[Profile],
+) -> std::io::Result<PathBuf> {
     let canvas_path = generated_root.join("Computer Map.canvas");
-    let content = computer_map_canvas_content();
+    let content = computer_map_canvas_content_with_profiles(profiles);
     atomic_write(&canvas_path, &content)?;
     Ok(canvas_path)
 }
 
 pub fn computer_map_canvas_content() -> String {
+    computer_map_canvas_content_with_profiles(&ALL_PROFILES)
+}
+
+pub fn computer_map_canvas_content_with_profiles(profiles: &[Profile]) -> String {
+    let has_dev = profiles.contains(&Profile::Developer);
+    let has_ai = profiles.contains(&Profile::Ai);
+    let has_gaming = profiles.contains(&Profile::Gaming);
+
+    let mut nodes = vec![
+        json!({
+            "id": "start-here",
+            "type": "file",
+            "file": "Generated/Start Here.md",
+            "x": -100,
+            "y": -500,
+            "width": 440,
+            "height": 220
+        }),
+        json!({
+            "id": "workstation",
+            "type": "file",
+            "file": "Generated/Systems/Kubuntu Workstation.md",
+            "x": -540,
+            "y": -200,
+            "width": 380,
+            "height": 280,
+            "color": "1"
+        }),
+        json!({
+            "id": "provenance",
+            "type": "file",
+            "file": "Generated/Systems/System Provenance.md",
+            "x": -540,
+            "y": 160,
+            "width": 380,
+            "height": 260,
+            "color": "6"
+        }),
+    ];
+
+    if has_dev {
+        nodes.push(json!({
+            "id": "projects",
+            "type": "file",
+            "file": "Generated/Projects/Dashboard.md",
+            "x": -60,
+            "y": -200,
+            "width": 380,
+            "height": 280,
+            "color": "2"
+        }));
+        nodes.push(json!({
+            "id": "runtimes",
+            "type": "text",
+            "text": "## 🛠 Development Runtimes\n\nTracked runtime environments:\n- Python, Rust, Node/NVM, UV\n- Isolated Project Virtual Environments\n\n[[Generated/Systems/Kubuntu Workstation#Runtimes|View Runtimes in Workstation →]]",
+            "x": -60,
+            "y": 160,
+            "width": 380,
+            "height": 260,
+            "color": "3"
+        }));
+    }
+
+    if has_ai {
+        nodes.push(json!({
+            "id": "ai-evidence",
+            "type": "file",
+            "file": "Generated/Systems/AI OS Evidence.md",
+            "x": 420,
+            "y": -200,
+            "width": 380,
+            "height": 280,
+            "color": "4"
+        }));
+    }
+
+    if has_gaming {
+        nodes.push(json!({
+            "id": "gaming-context",
+            "type": "file",
+            "file": "Generated/Systems/Gaming Context.md",
+            "x": -60,
+            "y": 480,
+            "width": 380,
+            "height": 240,
+            "color": "4"
+        }));
+    }
+
+    nodes.push(json!({
+        "id": "daily-today",
+        "type": "file",
+        "file": "Generated/Daily/Today.md",
+        "x": 420,
+        "y": 160,
+        "width": 380,
+        "height": 260,
+        "color": "5"
+    }));
+
+    let mut edges = vec![
+        json!({
+            "id": "edge-start-workstation",
+            "fromNode": "start-here",
+            "fromSide": "bottom",
+            "toNode": "workstation",
+            "toSide": "top",
+            "label": "Hardware & OS"
+        }),
+        json!({
+            "id": "edge-workstation-provenance",
+            "fromNode": "workstation",
+            "fromSide": "bottom",
+            "toNode": "provenance",
+            "toSide": "top",
+            "label": "Hardware & Package History"
+        }),
+    ];
+
+    if has_dev {
+        edges.push(json!({
+            "id": "edge-start-projects",
+            "fromNode": "start-here",
+            "fromSide": "bottom",
+            "toNode": "projects",
+            "toSide": "top",
+            "label": "Projects & Repositories"
+        }));
+        edges.push(json!({
+            "id": "edge-workstation-runtimes",
+            "fromNode": "workstation",
+            "fromSide": "right",
+            "toNode": "runtimes",
+            "toSide": "left",
+            "label": "System Runtimes"
+        }));
+        edges.push(json!({
+            "id": "edge-projects-runtimes",
+            "fromNode": "projects",
+            "fromSide": "bottom",
+            "toNode": "runtimes",
+            "toSide": "top",
+            "label": "Project Virtual Environments"
+        }));
+        edges.push(json!({
+            "id": "edge-projects-daily",
+            "fromNode": "projects",
+            "fromSide": "right",
+            "toNode": "daily-today",
+            "toSide": "left",
+            "label": "Active Work"
+        }));
+    } else {
+        edges.push(json!({
+            "id": "edge-workstation-daily",
+            "fromNode": "workstation",
+            "fromSide": "right",
+            "toNode": "daily-today",
+            "toSide": "left",
+            "label": "Daily Activity"
+        }));
+    }
+
+    if has_ai {
+        edges.push(json!({
+            "id": "edge-start-ai",
+            "fromNode": "start-here",
+            "fromSide": "bottom",
+            "toNode": "ai-evidence",
+            "toSide": "top",
+            "label": "AI & Context Diagnostics"
+        }));
+        edges.push(json!({
+            "id": "edge-ai-daily",
+            "fromNode": "ai-evidence",
+            "fromSide": "bottom",
+            "toNode": "daily-today",
+            "toSide": "top",
+            "label": "Daily Activity"
+        }));
+    }
+
+    if has_gaming {
+        edges.push(json!({
+            "id": "edge-provenance-gaming",
+            "fromNode": "provenance",
+            "fromSide": "bottom",
+            "toNode": "gaming-context",
+            "toSide": "top",
+            "label": "Gaming & Graphics Context"
+        }));
+    }
+
     json!({
-        "nodes": [
-            {
-                "id": "start-here",
-                "type": "file",
-                "file": "Generated/Start Here.md",
-                "x": -100,
-                "y": -500,
-                "width": 440,
-                "height": 220
-            },
-            {
-                "id": "workstation",
-                "type": "file",
-                "file": "Generated/Systems/Kubuntu Workstation.md",
-                "x": -540,
-                "y": -200,
-                "width": 380,
-                "height": 280,
-                "color": "1"
-            },
-            {
-                "id": "provenance",
-                "type": "file",
-                "file": "Generated/Systems/System Provenance.md",
-                "x": -540,
-                "y": 160,
-                "width": 380,
-                "height": 260,
-                "color": "6"
-            },
-            {
-                "id": "projects",
-                "type": "file",
-                "file": "Generated/Projects/Dashboard.md",
-                "x": -60,
-                "y": -200,
-                "width": 380,
-                "height": 280,
-                "color": "2"
-            },
-            {
-                "id": "runtimes",
-                "type": "text",
-                "text": "## 🛠 Development Runtimes\n\nTracked runtime environments:\n- Python, Rust, Node/NVM, UV\n- Isolated Project Virtual Environments\n\n[[Generated/Systems/Kubuntu Workstation#Runtimes|View Runtimes in Workstation →]]",
-                "x": -60,
-                "y": 160,
-                "width": 380,
-                "height": 260,
-                "color": "3"
-            },
-            {
-                "id": "ai-evidence",
-                "type": "file",
-                "file": "Generated/Systems/AI OS Evidence.md",
-                "x": 420,
-                "y": -200,
-                "width": 380,
-                "height": 280,
-                "color": "4"
-            },
-            {
-                "id": "daily-today",
-                "type": "file",
-                "file": "Generated/Daily/Today.md",
-                "x": 420,
-                "y": 160,
-                "width": 380,
-                "height": 260,
-                "color": "5"
-            }
-        ],
-        "edges": [
-            {
-                "id": "edge-start-workstation",
-                "fromNode": "start-here",
-                "fromSide": "bottom",
-                "toNode": "workstation",
-                "toSide": "top",
-                "label": "Hardware & OS"
-            },
-            {
-                "id": "edge-start-projects",
-                "fromNode": "start-here",
-                "fromSide": "bottom",
-                "toNode": "projects",
-                "toSide": "top",
-                "label": "Projects & Repositories"
-            },
-            {
-                "id": "edge-start-ai",
-                "fromNode": "start-here",
-                "fromSide": "bottom",
-                "toNode": "ai-evidence",
-                "toSide": "top",
-                "label": "AI & Context Diagnostics"
-            },
-            {
-                "id": "edge-workstation-provenance",
-                "fromNode": "workstation",
-                "fromSide": "bottom",
-                "toNode": "provenance",
-                "toSide": "top",
-                "label": "Hardware & Package History"
-            },
-            {
-                "id": "edge-workstation-runtimes",
-                "fromNode": "workstation",
-                "fromSide": "right",
-                "toNode": "runtimes",
-                "toSide": "left",
-                "label": "System Runtimes"
-            },
-            {
-                "id": "edge-projects-runtimes",
-                "fromNode": "projects",
-                "fromSide": "bottom",
-                "toNode": "runtimes",
-                "toSide": "top",
-                "label": "Project Virtual Environments"
-            },
-            {
-                "id": "edge-projects-daily",
-                "fromNode": "projects",
-                "fromSide": "right",
-                "toNode": "daily-today",
-                "toSide": "left",
-                "label": "Active Work"
-            },
-            {
-                "id": "edge-ai-daily",
-                "fromNode": "ai-evidence",
-                "fromSide": "bottom",
-                "toNode": "daily-today",
-                "toSide": "top",
-                "label": "Daily Activity"
-            }
-        ]
+        "nodes": nodes,
+        "edges": edges,
     })
     .to_string()
 }
@@ -899,6 +979,7 @@ mod tests {
         let options = ComputerMapOptions {
             domains: Some(vec!["core".to_owned()]),
             limit_per_collection: Some(2),
+            ..Default::default()
         };
         let map = build_computer_map_with_options(&database, &options).unwrap();
         let domains = map["domains"].as_object().unwrap();
@@ -930,6 +1011,28 @@ mod tests {
         assert!(nodes.iter().any(|n| n["id"] == "workstation"));
         assert!(nodes.iter().any(|n| n["id"] == "projects"));
         assert!(edges.iter().any(|e| e["id"] == "edge-start-workstation"));
+    }
+
+    #[test]
+    fn computer_map_canvas_omits_nodes_for_disabled_profiles() {
+        let root = tempdir().unwrap();
+        let generated_root = root.path().join("Generated");
+        let canvas_file =
+            render_computer_map_canvas_with_profiles(&generated_root, &[Profile::Core]).unwrap();
+
+        assert!(canvas_file.is_file());
+        let raw = fs::read_to_string(&canvas_file).unwrap();
+        let canvas: Value = serde_json::from_str(&raw).unwrap();
+        let nodes = canvas["nodes"].as_array().unwrap();
+        let edges = canvas["edges"].as_array().unwrap();
+
+        assert!(nodes.iter().any(|n| n["id"] == "start-here"));
+        assert!(nodes.iter().any(|n| n["id"] == "workstation"));
+        assert!(!nodes.iter().any(|n| n["id"] == "projects"));
+        assert!(!nodes.iter().any(|n| n["id"] == "runtimes"));
+        assert!(!nodes.iter().any(|n| n["id"] == "ai-evidence"));
+        assert!(!edges.iter().any(|e| e["id"] == "edge-start-projects"));
+        assert!(!edges.iter().any(|e| e["id"] == "edge-start-ai"));
     }
 
     #[test]

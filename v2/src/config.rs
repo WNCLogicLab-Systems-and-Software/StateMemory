@@ -201,22 +201,26 @@ pub fn default_generated_root() -> PathBuf {
         .join("Generated")
 }
 
+pub fn is_production_path(path: &Path) -> bool {
+    let home = home_dir();
+    let prod_db = home.join(".local/state/logiclab/statememory/statememory.db");
+    let prod_cfg = home.join(".config/logiclab/statememory/config.json");
+    let prod_vault = home.join("Knowledge/LogicLab/Generated");
+    let path_str = path.to_string_lossy();
+
+    path == prod_db
+        || path == prod_cfg
+        || path == prod_vault
+        || path_str.contains("/.local/state/logiclab/statememory/statememory.db")
+        || path_str.contains("/.config/logiclab/statememory/config.json")
+        || path_str.contains("/Knowledge/LogicLab")
+}
+
 pub fn assert_dev_isolation(path: &Path) -> Result<(), ConfigError> {
     if nonempty_env("STATEMEMORY_ISOLATED").as_deref() == Some("1")
         || nonempty_env("STATEMEMORY_DEV").as_deref() == Some("1")
     {
-        let path_str = path.to_string_lossy();
-        let home = home_dir();
-        let prod_db = home.join(".local/state/logiclab/statememory/statememory.db");
-        let prod_cfg = home.join(".config/logiclab/statememory/config.json");
-        let prod_vault = home.join("Knowledge/LogicLab/Generated");
-
-        if path == prod_db
-            || path == prod_cfg
-            || path == prod_vault
-            || path_str.contains("/.local/state/logiclab/statememory/statememory.db")
-            || path_str.contains("/.config/logiclab/statememory/config.json")
-        {
+        if is_production_path(path) {
             return Err(ConfigError::Invalid(
                 "CRITICAL ISOLATION VIOLATION: Execution targeted protected production path in isolated development mode!",
             ));

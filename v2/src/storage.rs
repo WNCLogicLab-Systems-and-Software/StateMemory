@@ -7,8 +7,10 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::time::Duration;
 
 pub const SCHEMA_VERSION: i64 = 3;
+pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservedStateRecord {
@@ -87,7 +89,14 @@ pub type StorageResult<T> = Result<T, StorageError>;
 
 pub fn open_database_read_only(database_path: &Path) -> StorageResult<Connection> {
     let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     connection.pragma_update(None, "query_only", "ON")?;
+    Ok(connection)
+}
+
+pub fn open_database_read_write(database_path: &Path) -> StorageResult<Connection> {
+    let connection = Connection::open(database_path)?;
+    connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     Ok(connection)
 }
 
@@ -165,7 +174,7 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
             .open(database_path)?;
     }
 
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     connection.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS schema_version (
@@ -272,7 +281,7 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
 }
 
 pub fn record_event(database_path: &Path, event: NewEvent<'_>) -> StorageResult<i64> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     record_event_conn(&connection, event)
 }
 
@@ -340,7 +349,7 @@ pub fn record_external_event(
     }
 
     let event_key = make_external_event_key(event.source, event.source_event_id)?;
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     let row: Option<i64> = connection
         .query_row(
             "
@@ -514,7 +523,7 @@ pub fn put_observed_state(
     observed_at: &str,
     state: &Value,
 ) -> StorageResult<()> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     put_observed_state_conn(&connection, state_type, subject, observed_at, state)
 }
 
@@ -583,7 +592,7 @@ pub fn delete_observed_state(
     state_type: &str,
     subject: &str,
 ) -> StorageResult<()> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     connection.execute(
         "DELETE FROM observed_states WHERE state_type = ? AND subject = ?",
         params![state_type, subject],
@@ -592,7 +601,7 @@ pub fn delete_observed_state(
 }
 
 pub fn put_collector_coverage(database_path: &Path, record: &CoverageRecord) -> StorageResult<()> {
-    let connection = Connection::open(database_path)?;
+    let connection = open_database_read_write(database_path)?;
     connection.execute(
         "
         INSERT INTO collector_coverage (

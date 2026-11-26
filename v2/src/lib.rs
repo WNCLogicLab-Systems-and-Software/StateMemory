@@ -54,6 +54,7 @@ pub mod v2_observation;
 pub mod v2_protocol;
 pub mod v2_snapshot;
 pub mod v2_storage;
+pub mod vault_provision;
 pub mod vault_verify;
 
 pub use profile::{Profile, ALL_PROFILES, DEFAULT_PROFILES};
