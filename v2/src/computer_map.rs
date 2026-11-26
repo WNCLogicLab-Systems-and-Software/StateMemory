@@ -6,7 +6,8 @@ use crate::v2_storage::{list_all_v2_states, list_v2_coverage};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 const AI_V2_COVERAGE: &[&str] = &[
     "context-bjarki",
@@ -25,7 +26,20 @@ const DEVELOPMENT_V1_COVERAGE: &[&str] = &[
     "project-descriptors",
 ];
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComputerMapOptions {
+    pub domains: Option<Vec<String>>,
+    pub limit_per_collection: Option<usize>,
+}
+
 pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
+    build_computer_map_with_options(database_path, &ComputerMapOptions::default())
+}
+
+pub fn build_computer_map_with_options(
+    database_path: &Path,
+    options: &ComputerMapOptions,
+) -> Result<Value, StorageError> {
     let v1_states = list_observed_state_records(database_path)?;
     let v1_coverage = list_collector_coverage(database_path)?;
 
@@ -130,9 +144,9 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
         }
     }
 
-    sort_collections(&mut core_collections);
-    sort_collections(&mut development_collections);
-    sort_collections(&mut ai_collections);
+    sort_collections(&mut core_collections, options.limit_per_collection);
+    sort_collections(&mut development_collections, options.limit_per_collection);
+    sort_collections(&mut ai_collections, options.limit_per_collection);
 
     let core_coverage = v2_coverage
         .iter()
@@ -222,22 +236,43 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
             .map(|record| record.coverage_status.as_str()),
     );
 
-    Ok(json!({
-        "protocol": "logiclab-statememory-computer-map",
-        "schema_version": 1,
-        "authority": "observation-only",
-        "domains": {
-            "core": implemented_domain(core_status, core_coverage, core_collections),
-            "desktop": unavailable_domain("adapter-not-implemented"),
-            "artifacts": unavailable_domain("adapter-not-implemented"),
-            "development": implemented_domain(
+    let all_domains = [
+        (
+            "core",
+            implemented_domain(core_status, core_coverage, core_collections),
+        ),
+        ("desktop", unavailable_domain("adapter-not-implemented")),
+        ("artifacts", unavailable_domain("adapter-not-implemented")),
+        (
+            "development",
+            implemented_domain(
                 development_status,
                 development_coverage,
                 development_collections,
             ),
-            "gaming": unavailable_domain("adapter-not-implemented"),
-            "ai": implemented_domain(ai_status, ai_coverage, ai_collections),
+        ),
+        ("gaming", unavailable_domain("adapter-not-implemented")),
+        (
+            "ai",
+            implemented_domain(ai_status, ai_coverage, ai_collections),
+        ),
+    ];
+
+    let mut domains_value = serde_json::Map::new();
+    for (name, domain_val) in all_domains {
+        if let Some(requested) = options.domains.as_ref() {
+            if !requested.iter().any(|d| d == name) {
+                continue;
+            }
         }
+        domains_value.insert(name.to_owned(), domain_val);
+    }
+
+    Ok(json!({
+        "protocol": "logiclab-statememory-computer-map",
+        "schema_version": 1,
+        "authority": "observation-only",
+        "domains": Value::Object(domains_value)
     }))
 }
 
@@ -309,7 +344,7 @@ where
     }
 }
 
-fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>) {
+fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>, limit: Option<usize>) {
     for values in collections.values_mut() {
         values.sort_by(|left, right| {
             let left_subject = left
@@ -322,7 +357,174 @@ fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>) {
                 .unwrap_or_default();
             left_subject.cmp(right_subject)
         });
+        if let Some(limit) = limit {
+            values.truncate(limit);
+        }
     }
+}
+
+pub fn render_computer_map_canvas(generated_root: &Path) -> std::io::Result<PathBuf> {
+    let canvas_path = generated_root.join("Computer Map.canvas");
+    let content = computer_map_canvas_content();
+    atomic_write(&canvas_path, &content)?;
+    Ok(canvas_path)
+}
+
+pub fn computer_map_canvas_content() -> String {
+    json!({
+        "nodes": [
+            {
+                "id": "start-here",
+                "type": "file",
+                "file": "Generated/Start Here.md",
+                "x": -100,
+                "y": -500,
+                "width": 440,
+                "height": 220
+            },
+            {
+                "id": "workstation",
+                "type": "file",
+                "file": "Generated/Systems/Kubuntu Workstation.md",
+                "x": -540,
+                "y": -200,
+                "width": 380,
+                "height": 280,
+                "color": "1"
+            },
+            {
+                "id": "provenance",
+                "type": "file",
+                "file": "Generated/Systems/System Provenance.md",
+                "x": -540,
+                "y": 160,
+                "width": 380,
+                "height": 260,
+                "color": "6"
+            },
+            {
+                "id": "projects",
+                "type": "file",
+                "file": "Generated/Projects/Dashboard.md",
+                "x": -60,
+                "y": -200,
+                "width": 380,
+                "height": 280,
+                "color": "2"
+            },
+            {
+                "id": "runtimes",
+                "type": "text",
+                "text": "## 🛠 Development Runtimes\n\nTracked runtime environments:\n- Python, Rust, Node/NVM, UV\n- Isolated Project Virtual Environments\n\n[[Generated/Systems/Kubuntu Workstation#Runtimes|View Runtimes in Workstation →]]",
+                "x": -60,
+                "y": 160,
+                "width": 380,
+                "height": 260,
+                "color": "3"
+            },
+            {
+                "id": "ai-evidence",
+                "type": "file",
+                "file": "Generated/Systems/AI OS Evidence.md",
+                "x": 420,
+                "y": -200,
+                "width": 380,
+                "height": 280,
+                "color": "4"
+            },
+            {
+                "id": "daily-today",
+                "type": "file",
+                "file": "Generated/Daily/Today.md",
+                "x": 420,
+                "y": 160,
+                "width": 380,
+                "height": 260,
+                "color": "5"
+            }
+        ],
+        "edges": [
+            {
+                "id": "edge-start-workstation",
+                "fromNode": "start-here",
+                "fromSide": "bottom",
+                "toNode": "workstation",
+                "toSide": "top",
+                "label": "Hardware & OS"
+            },
+            {
+                "id": "edge-start-projects",
+                "fromNode": "start-here",
+                "fromSide": "bottom",
+                "toNode": "projects",
+                "toSide": "top",
+                "label": "Projects & Repositories"
+            },
+            {
+                "id": "edge-start-ai",
+                "fromNode": "start-here",
+                "fromSide": "bottom",
+                "toNode": "ai-evidence",
+                "toSide": "top",
+                "label": "AI & Context Diagnostics"
+            },
+            {
+                "id": "edge-workstation-provenance",
+                "fromNode": "workstation",
+                "fromSide": "bottom",
+                "toNode": "provenance",
+                "toSide": "top",
+                "label": "Hardware & Package History"
+            },
+            {
+                "id": "edge-workstation-runtimes",
+                "fromNode": "workstation",
+                "fromSide": "right",
+                "toNode": "runtimes",
+                "toSide": "left",
+                "label": "System Runtimes"
+            },
+            {
+                "id": "edge-projects-runtimes",
+                "fromNode": "projects",
+                "fromSide": "bottom",
+                "toNode": "runtimes",
+                "toSide": "top",
+                "label": "Project Virtual Environments"
+            },
+            {
+                "id": "edge-projects-daily",
+                "fromNode": "projects",
+                "fromSide": "right",
+                "toNode": "daily-today",
+                "toSide": "left",
+                "label": "Active Work"
+            },
+            {
+                "id": "edge-ai-daily",
+                "fromNode": "ai-evidence",
+                "fromSide": "bottom",
+                "toNode": "daily-today",
+                "toSide": "top",
+                "label": "Daily Activity"
+            }
+        ]
+    })
+    .to_string()
+}
+
+fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("canvas")
+    ));
+    fs::write(&temporary, content)?;
+    fs::rename(temporary, path)
 }
 
 fn table_exists(database_path: &Path, table: &str) -> Result<bool, StorageError> {
@@ -637,5 +839,59 @@ mod tests {
         assert_eq!(map["domains"]["ai"]["coverage_status"], "unavailable");
         assert_eq!(map["domains"]["ai"]["collections"], json!({}));
         assert!(!table_exists(&database, "v2_states").unwrap());
+    }
+
+    #[test]
+    fn computer_map_options_filters_domains_and_truncates_collections() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        for i in 1..=3 {
+            put_v2_state(
+                &database,
+                "core-os",
+                &format!("system:os:{i}"),
+                "2026-09-21T01:00:00Z",
+                &json!({"kernel_release": format!("7.0.0-{i}")}),
+            )
+            .unwrap();
+        }
+
+        let options = ComputerMapOptions {
+            domains: Some(vec!["core".to_owned()]),
+            limit_per_collection: Some(2),
+        };
+        let map = build_computer_map_with_options(&database, &options).unwrap();
+        let domains = map["domains"].as_object().unwrap();
+        assert!(domains.contains_key("core"));
+        assert!(!domains.contains_key("development"));
+        assert!(!domains.contains_key("ai"));
+
+        let os_items = map["domains"]["core"]["collections"]["core-os"]
+            .as_array()
+            .unwrap();
+        assert_eq!(os_items.len(), 2);
+    }
+
+    #[test]
+    fn computer_map_canvas_renders_valid_obsidian_canvas() {
+        let root = tempdir().unwrap();
+        let generated_root = root.path().join("Generated");
+        let canvas_file = render_computer_map_canvas(&generated_root).unwrap();
+
+        assert!(canvas_file.is_file());
+        let raw = fs::read_to_string(&canvas_file).unwrap();
+        let canvas: Value = serde_json::from_str(&raw).unwrap();
+        let nodes = canvas["nodes"].as_array().unwrap();
+        let edges = canvas["edges"].as_array().unwrap();
+
+        assert!(nodes.len() >= 6);
+        assert!(edges.len() >= 6);
+        assert!(nodes.iter().any(|n| n["id"] == "start-here"));
+        assert!(nodes.iter().any(|n| n["id"] == "workstation"));
+        assert!(nodes.iter().any(|n| n["id"] == "projects"));
+        assert!(edges.iter().any(|e| e["id"] == "edge-start-workstation"));
     }
 }

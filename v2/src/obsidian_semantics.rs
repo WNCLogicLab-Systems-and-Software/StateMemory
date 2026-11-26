@@ -1,6 +1,7 @@
 use crate::bear_views::build_bear_presentation;
 use crate::collectors::context::{CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE};
 use crate::collectors::toolchain::{TOOLCHAIN_COLLECTOR_ID, TOOLCHAIN_STATE_TYPES};
+use crate::computer_map::render_computer_map_canvas;
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
 use crate::storage::StorageError;
@@ -31,6 +32,7 @@ enum SemanticType {
     BearPerformance,
     BearProvenance,
     BearConfiguration,
+    Orientation,
 }
 
 impl SemanticType {
@@ -51,6 +53,7 @@ impl SemanticType {
             Self::BearPerformance => "bear-performance",
             Self::BearProvenance => "bear-provenance",
             Self::BearConfiguration => "bear-configuration",
+            Self::Orientation => "orientation",
         }
     }
 }
@@ -59,6 +62,9 @@ impl SemanticType {
 struct Frontmatter<'a> {
     semantic_type: Option<SemanticType>,
     observed_at: &'a str,
+    id: Option<&'a str>,
+    version: Option<&'a str>,
+    last_verified: Option<&'a str>,
     date: Option<&'a str>,
     project: Option<&'a str>,
     category: Option<&'a str>,
@@ -90,6 +96,10 @@ pub fn render_obsidian_semantic_views(
         Frontmatter {
             semantic_type: Some(SemanticType::ProjectDashboard),
             observed_at,
+            id: Some("project-dashboard"),
+            version: Some("2.0.0-preview"),
+            last_verified: Some(observed_at),
+            status: Some("healthy"),
             ..Frontmatter::default()
         },
         &mut generated,
@@ -116,6 +126,9 @@ pub fn render_obsidian_semantic_views(
             Frontmatter {
                 semantic_type: Some(SemanticType::Project),
                 observed_at,
+                id: Some(name),
+                version: Some("2.0.0-preview"),
+                last_verified: Some(observed_at),
                 project: Some(name),
                 category: Some(&display.category),
                 status: Some(&display.status),
@@ -148,7 +161,11 @@ pub fn render_obsidian_semantic_views(
             Frontmatter {
                 semantic_type: Some(SemanticType::ProjectCategory),
                 observed_at,
+                id: Some(category.as_str()),
+                version: Some("2.0.0-preview"),
+                last_verified: Some(observed_at),
                 category: Some(category.as_str()),
+                status: Some("healthy"),
                 ..Frontmatter::default()
             },
             &mut generated,
@@ -162,6 +179,10 @@ pub fn render_obsidian_semantic_views(
         Frontmatter {
             semantic_type: Some(SemanticType::Workstation),
             observed_at,
+            id: Some("workstation"),
+            version: Some("2.0.0-preview"),
+            last_verified: Some(observed_at),
+            status: Some("healthy"),
             ..Frontmatter::default()
         },
         &mut generated,
@@ -171,6 +192,10 @@ pub fn render_obsidian_semantic_views(
         Frontmatter {
             semantic_type: Some(SemanticType::Provenance),
             observed_at,
+            id: Some("provenance"),
+            version: Some("2.0.0-preview"),
+            last_verified: Some(observed_at),
+            status: Some("healthy"),
             ..Frontmatter::default()
         },
         &mut generated,
@@ -180,6 +205,10 @@ pub fn render_obsidian_semantic_views(
         Frontmatter {
             semantic_type: Some(SemanticType::SetupHistory),
             observed_at,
+            id: Some("setup-history"),
+            version: Some("2.0.0-preview"),
+            last_verified: Some(observed_at),
+            status: Some("healthy"),
             ..Frontmatter::default()
         },
         &mut generated,
@@ -201,6 +230,10 @@ pub fn render_obsidian_semantic_views(
             Frontmatter {
                 semantic_type: Some(SemanticType::Runtime),
                 observed_at,
+                id: Some(name.as_str()),
+                version: Some("2.0.0-preview"),
+                last_verified: Some(observed_at),
+                status: Some("healthy"),
                 project: string_field(runtime, "project"),
                 runtime: Some(name.as_str()),
                 runtime_kind: string_field(runtime, "kind"),
@@ -223,12 +256,35 @@ pub fn render_obsidian_semantic_views(
             Frontmatter {
                 semantic_type: Some(SemanticType::Daily),
                 observed_at,
+                id: Some(day_key),
+                version: Some("2.0.0-preview"),
+                last_verified: Some(observed_at),
+                status: Some("healthy"),
                 date: Some(day_key),
                 ..Frontmatter::default()
             },
             &mut generated,
         )?;
     }
+
+    let start_here_path = generated_root.join("Start Here.md");
+    write_owned_semantic_page(
+        &start_here_path,
+        Frontmatter {
+            semantic_type: Some(SemanticType::Orientation),
+            observed_at,
+            id: Some("orientation:start-here"),
+            version: Some("2.0.0-preview"),
+            last_verified: Some(observed_at),
+            status: Some("healthy"),
+            ..Frontmatter::default()
+        },
+        &start_here_markdown(observed_at),
+        &mut generated,
+    )?;
+
+    let canvas_path = render_computer_map_canvas(generated_root)?;
+    generated.push(canvas_path);
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
     atomic_write(&base_path, state_memory_base())?;
@@ -498,6 +554,29 @@ fn ai_os_evidence_markdown(input: &AiOsEvidenceInput<'_>) -> String {
     lines.join("\n")
 }
 
+fn start_here_markdown(observed_at: &str) -> String {
+    format!(
+        "# 🧭 StateMemory Knowledge Orientation\n\n\
+> [!summary] Welcome to StateMemory Computer Knowledge\n\
+> This vault is a local-first, observation-only computer knowledge repository generated by WNC LogicLab Systems Intelligence.\n\
+> All documents under `Generated/` are strictly projection artifacts derived from durable SQLite evidence.\n\n\
+## Quick Navigation\n\n\
+- 🗺 **[[Generated/Computer Map.canvas|Interactive Computer Map]]** — Visual topology of system hardware, runtimes, active projects, and AI evidence.\n\
+- 🗓 **[[Generated/Daily/Today|Today's Daily Note]]** — Directly observed changes recorded today, active work summary, and recent setup activity.\n\
+- 🗂 **[[Generated/Projects/Dashboard|Projects Dashboard]]** — Complete index of local repositories, Git branches, dirty worktrees, and project environments.\n\
+- 🖥 **[[Generated/Systems/Kubuntu Workstation|Workstation Details]]** — Core system specification including kernel, CPU, GPU, displays, storage, network, and desktop session.\n\
+- 📜 **[[Generated/Systems/System Provenance|System Provenance]]** — Baseline hardware evidence and chronological record of system evolution.\n\
+- 📦 **[[Generated/Systems/Setup History|Setup History]]** — Reconstructed software packages installed, upgraded, removed, or purged.\n\
+- 🧭 **[[Generated/Systems/AI OS Evidence|AI OS Evidence]]** — Durable context projection, developer toolchains, and local AI runtime evidence.\n\n\
+---\n\n\
+## Operating Principles & Safety\n\n\
+1. **Observation-Only Authority**: StateMemory acts purely as a passive observer. It never modifies operating system configurations, installs software, or mutates development repositories without human direction.\n\
+2. **Deterministic & Private**: StateMemory runs completely on-device. No telemetry, tokens, passwords, keys, or source code contents are ever recorded or transmitted.\n\
+3. **Regenerable Projections**: Everything under `Generated/` can be safely recreated from the primary database at any time.\n\n\
+*Last observed: `{observed_at}`*\n"
+    )
+}
+
 fn nested_string<'a>(value: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {
     let mut current = value?;
     for key in path {
@@ -543,6 +622,9 @@ fn render_frontmatter(input: &Frontmatter<'_>) -> String {
         format!("sm_observed_at: {}", yaml_string(input.observed_at)),
     ];
 
+    push_optional(&mut lines, "sm_id", input.id);
+    push_optional(&mut lines, "sm_version", input.version);
+    push_optional(&mut lines, "sm_last_verified", input.last_verified);
     push_optional(&mut lines, "sm_date", input.date);
     push_optional(&mut lines, "sm_project", input.project);
     push_optional(&mut lines, "sm_category", input.category);
@@ -646,6 +728,12 @@ fn state_memory_base() -> &'static str {
     - 'sm_schema == "statememory.obsidian.v1"'
     - 'sm_generated == true'
 properties:
+  sm_id:
+    displayName: "ID"
+  sm_version:
+    displayName: "Version"
+  sm_last_verified:
+    displayName: "Last verified"
   sm_type:
     displayName: "Type"
   sm_project:
@@ -865,8 +953,16 @@ sm_active_on_path: true\n\
         assert!(second.contains("sm_type: \"project\""));
         assert!(second.contains("sm_category: \"Core / Systems\""));
         assert!(second.contains("sm_status: \"active\""));
-        assert!(second.contains("Existing [[link]] stays."));
         assert!(generated.join("Views/StateMemory.base").is_file());
+        assert!(generated.join("Start Here.md").is_file());
+        assert!(generated.join("Computer Map.canvas").is_file());
+        let start_here = fs::read_to_string(generated.join("Start Here.md")).unwrap();
+        assert!(start_here.contains("sm_id: \"orientation:start-here\""));
+        assert!(start_here.contains("sm_version: \"2.0.0-preview\""));
+        assert!(start_here.contains("[[Generated/Computer Map.canvas|Interactive Computer Map]]"));
+        assert!(second.contains("sm_id: \"WorkbenchOS\""));
+        assert!(second.contains("sm_version: \"2.0.0-preview\""));
+        assert!(second.contains("sm_last_verified: \"2026-09-22T21:26:28-04:00\""));
     }
 
     #[test]

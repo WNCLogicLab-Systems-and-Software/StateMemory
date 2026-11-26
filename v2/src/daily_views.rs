@@ -124,8 +124,52 @@ fn daily_markdown(
         lines
             .push("- No projects currently visible under the configured projects root.".to_owned());
     } else {
-        for project in projects {
-            lines.push(project_summary(project));
+        let mut active_project_names = HashSet::<&str>::new();
+        for event in events {
+            if event.event_type.starts_with("project_") {
+                active_project_names.insert(event.subject.as_str());
+                if let Some(state) = event.after_state.as_ref().or(event.before_state.as_ref()) {
+                    if let Some(name) = state.get("name").and_then(Value::as_str) {
+                        active_project_names.insert(name);
+                    }
+                    if let Some(project) = state.get("project").and_then(Value::as_str) {
+                        active_project_names.insert(project);
+                    }
+                }
+            }
+        }
+
+        let active_projects = projects
+            .iter()
+            .filter(|project| {
+                let name = project_name(project);
+                let has_event = name
+                    .map(|n| active_project_names.contains(n))
+                    .unwrap_or(false);
+                let is_dirty = project
+                    .get("git")
+                    .and_then(Value::as_object)
+                    .and_then(|git| git.get("dirty"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                has_event || is_dirty
+            })
+            .collect::<Vec<_>>();
+
+        if active_projects.is_empty() {
+            lines.push(format!(
+                "- No projects were modified today. See all {} projects in [[Generated/Projects/Dashboard|Projects Dashboard]].",
+                projects.len()
+            ));
+        } else {
+            for project in active_projects {
+                lines.push(project_summary(project));
+            }
+            lines.push(String::new());
+            lines.push(format!(
+                "> [[Generated/Projects/Dashboard|View all {} projects in Projects Dashboard →]]",
+                projects.len()
+            ));
         }
     }
 
@@ -603,5 +647,93 @@ mod tests {
         assert!(today.contains("[[Generated/Projects/Details/demo|demo details]]"));
         assert!(today.contains("Generated/Systems/Runtimes/python3"));
         assert!(today.contains("Installed **1**"));
+        assert!(today.contains("View all 1 projects in Projects Dashboard"));
+    }
+
+    #[test]
+    fn daily_view_filters_out_clean_inactive_projects_and_links_to_dashboard() {
+        let root = tempdir().unwrap();
+        let dormant_project = json!({
+            "name": "dormant",
+            "types": ["rust"],
+            "git": {
+                "is_repo": true,
+                "branch": "main",
+                "head": "abcdef1234567890",
+                "dirty": false
+            }
+        });
+        let dirty_project = json!({
+            "name": "dirty-repo",
+            "types": ["python"],
+            "git": {
+                "is_repo": true,
+                "branch": "feature",
+                "head": "1234567890abcdef",
+                "dirty": true
+            }
+        });
+        let summary = HistorySummary {
+            total: 0,
+            first_occurred_at: None,
+            last_occurred_at: None,
+            observation_types: BTreeMap::new(),
+            categories: BTreeMap::new(),
+            event_types: BTreeMap::new(),
+        };
+
+        render_daily_views(
+            root.path(),
+            "2026-09-20T20:30:00-04:00",
+            &[dormant_project, dirty_project],
+            &[],
+            &[],
+            &summary,
+        )
+        .unwrap();
+
+        let today = fs::read_to_string(root.path().join("Daily/Today.md")).unwrap();
+        assert!(today.contains("dirty-repo"));
+        assert!(!today.contains("Generated/Projects/Details/dormant"));
+        assert!(today.contains(
+            "> [[Generated/Projects/Dashboard|View all 2 projects in Projects Dashboard →]]"
+        ));
+    }
+
+    #[test]
+    fn daily_view_shows_no_projects_modified_when_all_dormant() {
+        let root = tempdir().unwrap();
+        let dormant_project = json!({
+            "name": "dormant",
+            "types": ["rust"],
+            "git": {
+                "is_repo": true,
+                "branch": "main",
+                "head": "abcdef1234567890",
+                "dirty": false
+            }
+        });
+        let summary = HistorySummary {
+            total: 0,
+            first_occurred_at: None,
+            last_occurred_at: None,
+            observation_types: BTreeMap::new(),
+            categories: BTreeMap::new(),
+            event_types: BTreeMap::new(),
+        };
+
+        render_daily_views(
+            root.path(),
+            "2026-09-20T20:30:00-04:00",
+            &[dormant_project],
+            &[],
+            &[],
+            &summary,
+        )
+        .unwrap();
+
+        let today = fs::read_to_string(root.path().join("Daily/Today.md")).unwrap();
+        assert!(today.contains("- No projects were modified today. See all 1 projects in [[Generated/Projects/Dashboard|Projects Dashboard]]."));
+        assert!(!today.contains("Generated/Projects/Details/dormant"));
     }
 }
