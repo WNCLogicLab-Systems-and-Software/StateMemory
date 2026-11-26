@@ -18,6 +18,7 @@ pub mod correlation;
 pub mod coverage;
 pub mod daily_views;
 pub mod developer_scan;
+pub mod doctor;
 pub mod gaming_scan;
 pub mod generated_cleanup;
 pub mod history;
@@ -53,6 +54,7 @@ pub mod v2_observation;
 pub mod v2_protocol;
 pub mod v2_snapshot;
 pub mod v2_storage;
+pub mod vault_verify;
 
 pub use profile::{Profile, ALL_PROFILES, DEFAULT_PROFILES};
 

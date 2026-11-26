@@ -215,6 +215,13 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "project-incidents" => execute_project_incidents(&args[1..]),
         "project-diagnose" => execute_project_diagnose(&args[1..]),
         "systemd-install" => execute_systemd_install(&args[1..]),
+        "vault-verify" => execute_vault_verify(&args[1..]),
+        "version" | "--version" | "-v" => execute_version(&args[1..]),
+        "status" => execute_status(&args[1..]),
+        "doctor" => execute_doctor(&args[1..]),
+        "inventory" => execute_inventory(&args[1..]),
+        "backup" => execute_backup(&args[1..]),
+        "restore" => execute_restore(&args[1..]),
         "help" | "--help" | "-h" => Ok(CommandOutput {
             value: json!({"help": usage()}),
         }),
@@ -1348,8 +1355,163 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
     Ok(eligible)
 }
 
+fn execute_vault_verify(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--config", "--generated-root"], &[], &[])?;
+    let config = if let Some(config_path) = options.one_path("--config") {
+        load_observer_config(Some(&config_path), None, None, None, None)?
+    } else {
+        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
+            |_| crate::config::ObserverConfig {
+                database_path: default_database_path(),
+                projects_root: expand_user_path(Path::new("~/Projects")),
+                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
+                project_metadata_path: expand_user_path(Path::new(
+                    "~/.config/logiclab/statememory/projects.json",
+                )),
+                provenance: crate::config::ProvenanceConfig::default(),
+                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+            },
+        )
+    };
+
+    let generated_root = options
+        .one_path("--generated-root")
+        .unwrap_or(config.generated_root);
+
+    let report = crate::vault_verify::verify_vault(&generated_root)
+        .map_err(|e| CliError::Usage(format!("vault verification failed: {e}")))?;
+
+    Ok(CommandOutput {
+        value: report.to_json(),
+    })
+}
+
+fn execute_version(_args: &[String]) -> Result<CommandOutput, CliError> {
+    Ok(CommandOutput {
+        value: crate::doctor::get_version(),
+    })
+}
+
+fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--config", "--database"], &[], &[])?;
+    let mut config = if let Some(config_path) = options.one_path("--config") {
+        load_observer_config(Some(&config_path), None, None, None, None)?
+    } else {
+        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
+            |_| crate::config::ObserverConfig {
+                database_path: default_database_path(),
+                projects_root: expand_user_path(Path::new("~/Projects")),
+                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
+                project_metadata_path: expand_user_path(Path::new(
+                    "~/.config/logiclab/statememory/projects.json",
+                )),
+                provenance: crate::config::ProvenanceConfig::default(),
+                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+            },
+        )
+    };
+
+    if let Some(database) = options.one_path("--database") {
+        config.database_path = database;
+    }
+
+    let status = crate::doctor::get_status(&config)
+        .map_err(|e| CliError::Usage(format!("status failed: {e}")))?;
+
+    Ok(CommandOutput { value: status })
+}
+
+fn execute_doctor(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    let report = crate::doctor::run_doctor(&database)
+        .map_err(|e| CliError::Usage(format!("doctor check failed: {e}")))?;
+
+    Ok(CommandOutput {
+        value: report.to_json(),
+    })
+}
+
+fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    let inventory = crate::doctor::get_inventory(&database)
+        .map_err(|e| CliError::Usage(format!("inventory failed: {e}")))?;
+
+    Ok(CommandOutput { value: inventory })
+}
+
+fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--database", "--destination"], &[], &[])?;
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    let destination = options.one_path("--destination").unwrap_or_else(|| {
+        let now: DateTime<Utc> = SystemTime::now().into();
+        let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let parent = database.parent().unwrap_or_else(|| Path::new("."));
+        parent.join(format!("backups/statememory-{timestamp}.db"))
+    });
+
+    let res = crate::doctor::backup_database(&database, &destination)
+        .map_err(|e| CliError::Usage(format!("backup failed: {e}")))?;
+
+    Ok(CommandOutput { value: res })
+}
+
+fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--backup-path", "--database"], &[], &[])?;
+    let backup_path = options
+        .one_path("--backup-path")
+        .ok_or_else(|| CliError::Usage("missing required option: --backup-path".to_string()))?;
+
+    let database = options
+        .one_path("--database")
+        .unwrap_or_else(default_database_path);
+
+    let res = crate::doctor::restore_database(&backup_path, &database)
+        .map_err(|e| CliError::Usage(format!("restore failed: {e}")))?;
+
+    Ok(CommandOutput { value: res })
+}
+
 fn usage() -> String {
-    "StateMemory V2 commands:\n  statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--context-snapshot PATH] [--dry-run]\n  statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  statememoryd history [--database PATH] --summary\n  statememoryd v2-history [--database PATH] --summary\n  statememoryd computer-map [--database PATH]\n  statememoryd core-preview\n  statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd developer-preview [--database PATH]\n  statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd toolchain-preview [--database PATH] [--mise-executable PATH]\n  statememoryd toolchain-scan [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--dry-run]\n  statememoryd context-preview [--context-snapshot PATH]\n  statememoryd context-scan [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--dry-run]\n  statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  statememoryd help".to_owned()
+    "StateMemory V2 commands:\n  \
+statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  \
+statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--context-snapshot PATH] [--dry-run]\n  \
+statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  \
+statememoryd history [--database PATH] --summary\n  \
+statememoryd v2-history [--database PATH] --summary\n  \
+statememoryd computer-map [--database PATH]\n  \
+statememoryd core-preview\n  \
+statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  \
+statememoryd developer-preview [--database PATH]\n  \
+statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  \
+statememoryd toolchain-preview [--database PATH] [--mise-executable PATH]\n  \
+statememoryd toolchain-scan [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--dry-run]\n  \
+statememoryd context-preview [--context-snapshot PATH]\n  \
+statememoryd context-scan [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--dry-run]\n  \
+statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  \
+statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  \
+statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  \
+statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  \
+statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  \
+statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  \
+statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
+statememoryd version\n  \
+statememoryd status [--config PATH] [--database PATH]\n  \
+statememoryd doctor [--database PATH]\n  \
+statememoryd inventory [--database PATH]\n  \
+statememoryd backup [--database PATH] [--destination PATH]\n  \
+statememoryd restore --backup-path PATH [--database PATH]\n  \
+statememoryd help".to_owned()
 }
 
 #[cfg(test)]
@@ -2088,5 +2250,102 @@ End-Date: 2026-08-18  18:33:04\n",
         ));
         assert!(!database.exists());
         assert!(!generated.exists());
+    }
+
+    #[test]
+    fn version_subcommand_outputs_metadata_and_schema_versions() {
+        let output = execute(&["version".to_owned()]).unwrap();
+        assert_eq!(output.value["product"], "LogicLab StateMemory");
+        assert_eq!(output.value["schema_versions"]["v1_schema_version"], 3);
+        assert_eq!(output.value["schema_versions"]["v2_schema_version"], 3);
+    }
+
+    #[test]
+    fn doctor_and_status_subcommands_execute_cleanly() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("test.db");
+        initialize_database(&db).unwrap();
+        crate::v2_storage::initialize_v2_extension(&db).unwrap();
+
+        let doc_output = execute(&[
+            "doctor".to_owned(),
+            "--database".to_owned(),
+            db.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(doc_output.value["status"], "healthy");
+
+        let status_output = execute(&[
+            "status".to_owned(),
+            "--database".to_owned(),
+            db.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(status_output.value["product"], "LogicLab StateMemory");
+        assert_eq!(
+            status_output.value["database_path"],
+            db.to_string_lossy().as_ref()
+        );
+    }
+
+    #[test]
+    fn backup_and_restore_subcommands_cycle_cleanly() {
+        let root = tempdir().unwrap();
+        let src_db = root.path().join("source.db");
+        let backup_file = root.path().join("backup.db");
+        let restored_db = root.path().join("restored.db");
+
+        initialize_database(&src_db).unwrap();
+        crate::v2_storage::initialize_v2_extension(&src_db).unwrap();
+
+        let backup_out = execute(&[
+            "backup".to_owned(),
+            "--database".to_owned(),
+            src_db.to_string_lossy().to_string(),
+            "--destination".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(backup_out.value["status"], "success");
+        assert!(backup_file.is_file());
+
+        let restore_out = execute(&[
+            "restore".to_owned(),
+            "--backup-path".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+            "--database".to_owned(),
+            restored_db.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(restore_out.value["status"], "success");
+        assert!(restored_db.is_file());
+    }
+
+    #[test]
+    fn vault_verify_subcommand_checks_generated_root() {
+        let root = tempdir().unwrap();
+        let gen = root.path().join("Generated");
+        fs::create_dir_all(&gen).unwrap();
+
+        let note = "---\n\
+sm_schema: \"statememory.obsidian.v1\"\n\
+sm_source: \"statememory\"\n\
+sm_generated: true\n\
+sm_type: \"orientation\"\n\
+sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
+---\n\n\
+# Welcome\n";
+        fs::write(gen.join("Start Here.md"), note).unwrap();
+
+        let output = execute(&[
+            "vault-verify".to_owned(),
+            "--generated-root".to_owned(),
+            gen.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+
+        assert_eq!(output.value["status"], "clean");
+        assert_eq!(output.value["markdown_files"], 1);
+        assert_eq!(output.value["valid_frontmatter_files"], 1);
     }
 }
