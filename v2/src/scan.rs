@@ -116,6 +116,19 @@ pub fn preview_scan_with_specs(
     runtime_search_path: Option<&str>,
     runtime_specs: &[RuntimeSpec],
 ) -> ScanResult {
+    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
+        return ScanResult {
+            projects: 0,
+            runtimes: 0,
+            changes: 0,
+            dry_run: true,
+            generated_files: 0,
+            project_environments: 0,
+            project_descriptors: 0,
+            coverage: BTreeMap::new(),
+        };
+    }
+
     let project_result = collect_projects(&config.projects_root);
     let projects = project_result.projects.clone();
     let path_runtimes = scan_path_runtimes(runtime_specs, runtime_search_path);
@@ -184,6 +197,20 @@ pub fn run_scan_with_specs(
     runtime_search_path: Option<&str>,
     runtime_specs: &[RuntimeSpec],
 ) -> Result<ScanResult, ScanError> {
+    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
+        initialize_database(database_path)?;
+        return Ok(ScanResult {
+            projects: 0,
+            runtimes: 0,
+            changes: 0,
+            dry_run: false,
+            generated_files: 0,
+            project_environments: 0,
+            project_descriptors: 0,
+            coverage: BTreeMap::new(),
+        });
+    }
+
     let project_metadata = if config.project_metadata_path.exists() {
         Some(load_project_metadata(Some(&config.project_metadata_path))?)
     } else {
@@ -759,6 +786,7 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
         }
     }
 

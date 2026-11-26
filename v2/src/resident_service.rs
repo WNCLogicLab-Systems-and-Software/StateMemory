@@ -247,6 +247,7 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
         }
     }
 

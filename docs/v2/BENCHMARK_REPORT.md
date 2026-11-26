@@ -20,17 +20,18 @@ The evaluation qualified execution runtime, memory footprint (RSS), storage foot
 
 | Metric | N = 10 | N = 100 | N = 300 | N = 1,000 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Scan & Reconcile Duration** | 555.37 ms | 1258.78 ms | 2061.7 ms | 5823.62 ms |
-| **Peak Resident Set Size (RSS)** | 62.83 MB (64340 KB) | 62.74 MB (64244 KB) | 62.95 MB (64460 KB) | 62.75 MB (64256 KB) |
-| **SQLite Database Size** | 100.0 KB (102,400 B) | 312.0 KB (319,488 B) | 764.0 KB (782,336 B) | 2376.0 KB (2,433,024 B) |
-| **Observed State Count (`v2_states`)** | 0 | 0 | 0 | 0 |
-| **Observed Event Count (`v2_events`)** | 0 | 0 | 0 | 0 |
-| **Cold Cache Query Latency** | 2.14 ms | 2.65 ms | 2.99 ms | 2.19 ms |
-| **Hot Cache Query Latency** | 1.9 ms | 1.88 ms | 1.73 ms | 1.61 ms |
-| **Vault Markdown Note Count** | 96 notes | 322 notes | 822 notes | 2,572 notes |
-| **Vault Wikilink Edge Count** | 256 edges | 1,043 edges | 2,650 edges | 8,250 edges |
-| **Central Note Hub Degree (StateMemory)** | 38 (Generated/Daily/Today) | 151 (Generated/Daily/Today) | 401 (Generated/Daily/Today) | 1276 (Generated/Daily/Today) |
-| **Hub Cliff Reached (>= 300 edges)** | **NO** (Safe) | **NO** (Safe) | **YES** (Degraded) | **YES** (Degraded) |
+| **Reconcile Pipeline Duration** | 751.74 ms | 1770.98 ms | 4032.77 ms | 11889.35 ms |
+| **CPU Time (User + System)** | 0.67 s | 0.89 s | 1.38 s | 3.02 s |
+| **Peak Resident Set Size (RSS)** | 62.77 MB (64276 KB) | 62.92 MB (64428 KB) | 62.93 MB (64436 KB) | 62.83 MB (64340 KB) |
+| **SQLite Database Size** | 236.0 KB (241,664 B) | 408.0 KB (417,792 B) | 780.0 KB (798,720 B) | 2088.0 KB (2,138,112 B) |
+| **Observed State Count (`v2_states`)** | 69 | 69 | 69 | 69 |
+| **Observed Event Count (`v2_events`)** | 69 | 69 | 69 | 69 |
+| **Cold Cache Query Latency** | 2.61 ms | 2.5 ms | 2.54 ms | 2.07 ms |
+| **Hot Cache Query Latency** | 2.24 ms | 2.21 ms | 2.17 ms | 2.15 ms |
+| **Vault Markdown Note Count** | 102 notes | 306 notes | 770 notes | 2,394 notes |
+| **Vault Wikilink Edge Count** | 288 edges | 517 edges | 1,045 edges | 2,893 edges |
+| **Central Note Hub Degree (StateMemory)** | 54 (Generated/Systems/System Provenance) | 78 (System Provenance) | 78 (Generated/Systems/System Provenance) | 190 (Generated/Systems/System Provenance) |
+| **Hub Cliff Reached (>= 300 edges)** | **NO** (Safe) | **NO** (Safe) | **NO** (Safe) | **NO** (Safe) |
 | **Naive Cross-Link Hub Degree** | 25 edges | 115 edges | 315 edges | 1015 edges |
 | **Naive Model Cliff Reached** | No | No | **YES (Degraded)** | **YES (Degraded)** |
 

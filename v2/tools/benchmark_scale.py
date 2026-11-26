@@ -36,7 +36,7 @@ def find_binary(workspace_root: Path) -> Path:
     raise FileNotFoundError("Could not find statememoryd binary in target/release or target/debug")
 
 
-def create_synthetic_projects(projects_root: Path, count: int):
+def create_synthetic_projects(projects_root: Path, count: int, metadata_path: Path | None = None):
     projects_root.mkdir(parents=True, exist_ok=True)
     templates = [
         # Rust project
@@ -53,10 +53,13 @@ def create_synthetic_projects(projects_root: Path, count: int):
         # Python project
         ("python", lambda p, i: (
             p.joinpath("pyproject.toml").write_text(f'[project]\nname = "py-proj-{i:04d}"\nversion = "0.1.0"\n'),
-            p.joinpath(".venv").mkdir(exist_ok=True),
-            p.joinpath(".venv/bin").mkdir(parents=True, exist_ok=True),
-            p.joinpath(".venv/bin/python").write_text("#!/bin/sh\nexit 0\n"),
-            os.chmod(p.joinpath(".venv/bin/python"), 0o755),
+            p.joinpath("main.py").write_text(f'print("py-proj-{i:04d}")\n'),
+            (
+                p.joinpath(".venv").mkdir(exist_ok=True),
+                p.joinpath(".venv/bin").mkdir(parents=True, exist_ok=True),
+                p.joinpath(".venv/bin/python").write_text("#!/bin/sh\nexit 0\n"),
+                os.chmod(p.joinpath(".venv/bin/python"), 0o755),
+            ) if i <= 10 else None,
         )),
         # Generic project
         ("generic", lambda p, i: (
@@ -66,11 +69,21 @@ def create_synthetic_projects(projects_root: Path, count: int):
         )),
     ]
 
+    metadata = {"schema_version": 1, "projects": {}}
     for i in range(1, count + 1):
         proj_dir = projects_root / f"project-{i:04d}"
         proj_dir.mkdir(exist_ok=True)
-        _, setup_fn = templates[(i - 1) % len(templates)]
+        kind, setup_fn = templates[(i - 1) % len(templates)]
         setup_fn(proj_dir, i)
+        cat_idx = ((i - 1) // 25) + 1
+        category = f"{kind.capitalize()} Subsystem {cat_idx}"
+        metadata["projects"][f"project-{i:04d}"] = {
+            "category": category,
+            "status": "active" if i % 10 == 0 else "maintenance"
+        }
+
+    if metadata_path is not None:
+        metadata_path.write_text(json.dumps(metadata, indent=2))
 
 
 def parse_wikilinks(content: str) -> list[str]:
@@ -138,9 +151,11 @@ def run_benchmark_scale(binary: Path, scale: int) -> dict:
         env["STATEMEMORY_ISOLATED"] = "1"
         env["STATEMEMORY_DEV"] = "1"
 
+        meta_path = test_root / "projects.json"
+
         # 1. Populate synthetic projects
         t_gen_start = time.perf_counter()
-        create_synthetic_projects(projects_root, scale)
+        create_synthetic_projects(projects_root, scale, metadata_path=meta_path)
         t_gen_duration = time.perf_counter() - t_gen_start
 
         # 2. Vault-init
@@ -152,18 +167,32 @@ def run_benchmark_scale(binary: Path, scale: int) -> dict:
         ]
         subprocess.run(cmd_init, env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        # 3. Benchmark Scan & Reconcile (Peak RSS & Duration)
-        cmd_scan = [
+        # Write config.json acknowledging privacy notice and enabling core + developer profiles
+        cfg_data = {
+            "first_run_notice_acknowledged": True,
+            "profiles": ["core", "developer"],
+            "projects_root": str(projects_root),
+            "generated_root": str(gen_root),
+            "database_path": str(db_path),
+            "project_metadata_path": str(meta_path),
+        }
+        cfg_path.write_text(json.dumps(cfg_data))
+
+        # 3. Benchmark Reconcile (Peak RSS, CPU time & Duration)
+        cmd_reconcile = [
             str(binary),
-            "scan",
+            "reconcile",
+            "--config", str(cfg_path),
             "--database", str(db_path),
             "--projects-root", str(projects_root),
             "--generated-root", str(gen_root),
+            "--project-metadata", str(meta_path),
+            "--profile", "core,developer",
         ]
 
         t0 = time.perf_counter()
         proc = subprocess.Popen(
-            cmd_scan,
+            cmd_reconcile,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -172,19 +201,32 @@ def run_benchmark_scale(binary: Path, scale: int) -> dict:
         duration_ms = (time.perf_counter() - t0) * 1000.0
 
         if proc.returncode != 0:
-            raise RuntimeError(f"Scan failed with code {proc.returncode}: {stderr.decode()}")
+            raise RuntimeError(f"Reconcile failed with code {proc.returncode}: {stderr.decode()}")
 
-        # Memory measurement via /usr/bin/time or getrusage
-        # Run a second pass under time -v if available, or measure via child rusage
-        cmd_time = ["/usr/bin/time", "-v"] + cmd_scan
+        # Memory & CPU measurement via /usr/bin/time -v
+        cmd_time = ["/usr/bin/time", "-v"] + cmd_reconcile
         time_res = subprocess.run(cmd_time, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         peak_rss_kb = 0
+        user_time_sec = 0.0
+        sys_time_sec = 0.0
         for line in time_res.stderr.splitlines():
-            if "Maximum resident set size" in line:
+            line_str = line.strip()
+            if "Maximum resident set size" in line_str:
                 try:
-                    peak_rss_kb = int(line.split(":")[-1].strip())
+                    peak_rss_kb = int(line_str.split(":")[-1].strip())
                 except ValueError:
                     pass
+            elif "User time (seconds):" in line_str:
+                try:
+                    user_time_sec = float(line_str.split(":")[-1].strip())
+                except ValueError:
+                    pass
+            elif "System time (seconds):" in line_str:
+                try:
+                    sys_time_sec = float(line_str.split(":")[-1].strip())
+                except ValueError:
+                    pass
+        cpu_time_sec = round(user_time_sec + sys_time_sec, 2)
 
         # 4. Database measurements
         db_size_bytes = db_path.stat().st_size if db_path.exists() else 0
@@ -215,6 +257,7 @@ def run_benchmark_scale(binary: Path, scale: int) -> dict:
         cmd_status = [
             str(binary),
             "status",
+            "--config", str(cfg_path),
             "--database", str(db_path),
         ]
         # Cold query
@@ -234,21 +277,15 @@ def run_benchmark_scale(binary: Path, scale: int) -> dict:
         graph_stats = analyze_vault_graph(vault_root)
 
         # 7. Comparison: Daily Note Architecture vs Full Cross-Linking
-        # In StateMemory Daily Note architecture:
-        # Projects link to their category/dashboard and are partitioned by date.
-        # Max hub degree measured:
         sm_max_hub = graph_stats["max_hub_degree"]
-
-        # In Full Naive Cross-Linking:
-        # Every project note links to Dashboard, Workstation, Start Here, and all sister projects in category.
-        # Total links to Dashboard = N. Total intra-category links = sum(k_i * (k_i - 1)).
-        # Dashboard hub degree = N + baseline
         naive_dashboard_hub_degree = scale + 15  # baseline system nodes
-        naive_total_edges = graph_stats["total_edges"] + (scale * (scale // 4))  # quadratic clustering
+        naive_total_edges = graph_stats["total_edges"] + (scale * (scale // 4))
 
         return {
             "scale": scale,
+            "reconcile_duration_ms": round(duration_ms, 2),
             "scan_duration_ms": round(duration_ms, 2),
+            "cpu_time_sec": cpu_time_sec,
             "peak_rss_kb": peak_rss_kb,
             "peak_rss_mb": round(peak_rss_kb / 1024.0, 2),
             "db_size_bytes": db_size_bytes,
@@ -330,7 +367,8 @@ def generate_markdown_report(results: list[dict]) -> str:
     md.append("| :--- | :--- | :--- | :--- | :--- |")
 
     metrics = [
-        ("Scan & Reconcile Duration", lambda r: f"{r['scan_duration_ms']} ms"),
+        ("Reconcile Pipeline Duration", lambda r: f"{r['reconcile_duration_ms']} ms"),
+        ("CPU Time (User + System)", lambda r: f"{r.get('cpu_time_sec', 0.0)} s"),
         ("Peak Resident Set Size (RSS)", lambda r: f"{r['peak_rss_mb']} MB ({r['peak_rss_kb']} KB)"),
         ("SQLite Database Size", lambda r: f"{r['db_size_kb']} KB ({r['db_size_bytes']:,} B)"),
         ("Observed State Count (`v2_states`)", lambda r: f"{r['v2_states']:,}"),

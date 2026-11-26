@@ -807,6 +807,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "--generated-root",
             "--project-metadata",
             "--observed-at",
+            "--profile",
         ],
         &[],
         &["--dry-run"],
@@ -822,13 +823,34 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
 
-    let config = load_observer_config(
+    let mut config = load_observer_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
         generated.as_deref(),
         project_metadata.as_deref(),
     )?;
+
+    if let Some(prof_str) = options.one("--profile") {
+        let mut profs = Vec::new();
+        for p in prof_str.split(',') {
+            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
+                if !profs.contains(&parsed) {
+                    profs.push(parsed);
+                }
+            }
+        }
+        if !profs.is_empty() {
+            config.profiles = profs;
+        }
+    } else if projects.is_some()
+        && !config
+            .profiles
+            .contains(&crate::profile::Profile::Developer)
+    {
+        config.profiles.push(crate::profile::Profile::Developer);
+    }
+    crate::config::check_first_run_privacy_notice(&config);
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
@@ -885,6 +907,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             "--observed-at",
             "--mise-executable",
             "--context-snapshot",
+            "--profile",
         ],
         &[],
         &["--dry-run"],
@@ -908,13 +931,52 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         return Err(CliError::Usage("--observed-at must be RFC3339".to_owned()));
     }
 
-    let config = load_observer_config(
+    let mut config = load_observer_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
         generated.as_deref(),
         project_metadata.as_deref(),
     )?;
+
+    if let Some(prof_str) = options.one("--profile") {
+        let mut profs = Vec::new();
+        for p in prof_str.split(',') {
+            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
+                if !profs.contains(&parsed) {
+                    profs.push(parsed);
+                }
+            }
+        }
+        if !profs.is_empty() {
+            config.profiles = profs;
+        }
+    } else {
+        if projects.is_some() || mise_executable.is_some() {
+            if !config
+                .profiles
+                .contains(&crate::profile::Profile::Developer)
+            {
+                config.profiles.push(crate::profile::Profile::Developer);
+            }
+            if !config.profiles.contains(&crate::profile::Profile::Ai) {
+                config.profiles.push(crate::profile::Profile::Ai);
+            }
+            if !config.profiles.contains(&crate::profile::Profile::Gaming) {
+                config.profiles.push(crate::profile::Profile::Gaming);
+            }
+        }
+        if options.one_path("--context-snapshot").is_some()
+            && !config
+                .profiles
+                .contains(&crate::profile::Profile::PersonalDesktop)
+        {
+            config
+                .profiles
+                .push(crate::profile::Profile::PersonalDesktop);
+        }
+    }
+    crate::config::check_first_run_privacy_notice(&config);
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
@@ -1398,6 +1460,7 @@ fn execute_vault_verify(args: &[String]) -> Result<CommandOutput, CliError> {
                 )),
                 provenance: crate::config::ProvenanceConfig::default(),
                 profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+                first_run_notice_acknowledged: true,
             },
         )
     };
@@ -1425,7 +1488,7 @@ fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
             "--profile",
         ],
         &["--profile"],
-        &["--vault-only"],
+        &["--vault-only", "--no-obsidian"],
     )?;
 
     let config = if let Some(config_path) = options.one_path("--config") {
@@ -1441,6 +1504,7 @@ fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
                 )),
                 provenance: crate::config::ProvenanceConfig::default(),
                 profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+                first_run_notice_acknowledged: true,
             },
         )
     };
@@ -1460,8 +1524,10 @@ fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
             .to_path_buf()
     };
 
-    let result = crate::vault_provision::provision_vault(&vault_root, Some(&config.profiles))
-        .map_err(|e| CliError::Usage(format!("vault initialization failed: {e}")))?;
+    let no_obsidian = options.flag("--no-obsidian");
+    let result =
+        crate::vault_provision::provision_vault(&vault_root, Some(&config.profiles), no_obsidian)
+            .map_err(|e| CliError::Usage(format!("vault initialization failed: {e}")))?;
 
     Ok(CommandOutput {
         value: serde_json::to_value(&result).unwrap_or_else(|_| json!({"status": "success"})),
@@ -1475,27 +1541,51 @@ fn execute_version(_args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--config", "--database"], &[], &[])?;
-    let mut config = if let Some(config_path) = options.one_path("--config") {
-        load_observer_config(Some(&config_path), None, None, None, None)?
-    } else {
-        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
-            |_| crate::config::ObserverConfig {
-                database_path: default_database_path(),
-                projects_root: expand_user_path(Path::new("~/Projects")),
-                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
-                project_metadata_path: expand_user_path(Path::new(
-                    "~/.config/logiclab/statememory/projects.json",
-                )),
-                provenance: crate::config::ProvenanceConfig::default(),
-                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
-            },
-        )
-    };
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--generated-root",
+        ],
+        &[],
+        &[],
+    )?;
+    let config_path = options.one_path("--config");
+    let database = options.one_path("--database");
+    let projects = options.one_path("--projects-root");
+    let generated = options.one_path("--generated-root");
 
-    if let Some(database) = options.one_path("--database") {
-        config.database_path = database;
-    }
+    let config = if let Some(ref cp) = config_path {
+        load_observer_config(
+            Some(cp),
+            database.as_deref(),
+            projects.as_deref(),
+            generated.as_deref(),
+            None,
+        )?
+    } else {
+        load_observer_config(
+            None,
+            database.as_deref(),
+            projects.as_deref(),
+            generated.as_deref(),
+            None,
+        )
+        .unwrap_or_else(|_| crate::config::ObserverConfig {
+            database_path: database.unwrap_or_else(default_database_path),
+            projects_root: projects.unwrap_or_else(|| expand_user_path(Path::new("~/Projects"))),
+            generated_root: generated
+                .unwrap_or_else(|| expand_user_path(Path::new("~/Knowledge/LogicLab/Generated"))),
+            project_metadata_path: expand_user_path(Path::new(
+                "~/.config/logiclab/statememory/projects.json",
+            )),
+            provenance: crate::config::ProvenanceConfig::default(),
+            profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
+        })
+    };
 
     let status = crate::doctor::get_status(&config)
         .map_err(|e| CliError::Usage(format!("status failed: {e}")))?;
@@ -1534,7 +1624,7 @@ fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
         args,
         &["--database", "--destination", "--output", "--out"],
         &[],
-        &[],
+        &["--allow-replace", "--replace"],
     )?;
     let database = options
         .one_path("--database")
@@ -1551,7 +1641,8 @@ fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
             parent.join(format!("backups/statememory-{timestamp}.db"))
         });
 
-    let res = crate::doctor::backup_database(&database, &destination)
+    let allow_replace = options.flag("--allow-replace") || options.flag("--replace");
+    let res = crate::doctor::backup_database(&database, &destination, allow_replace)
         .map_err(|e| CliError::Usage(format!("backup failed: {e}")))?;
 
     Ok(CommandOutput { value: res })
@@ -1562,22 +1653,73 @@ fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
         args,
         &["--backup-path", "--backup", "--database", "--target"],
         &[],
-        &[],
+        &["--allow-replace", "--replace"],
     )?;
     let backup_path = options
         .one_path("--backup-path")
         .or_else(|| options.one_path("--backup"))
         .ok_or_else(|| CliError::Usage("missing required option: --backup-path".to_string()))?;
 
-    let database = options
-        .one_path("--database")
-        .or_else(|| options.one_path("--target"))
-        .unwrap_or_else(default_database_path);
+    let allow_replace = options.flag("--allow-replace") || options.flag("--replace");
 
-    let res = crate::doctor::restore_database(&backup_path, &database)
+    let database = options
+        .one_path("--target")
+        .or_else(|| options.one_path("--database"))
+        .unwrap_or_else(|| {
+            let now: DateTime<Utc> = SystemTime::now().into();
+            let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+            let default_db = default_database_path();
+            let parent = default_db.parent().unwrap_or_else(|| Path::new("."));
+            parent.join(format!("statememory-restored-{timestamp}.db"))
+        });
+
+    let res = crate::doctor::restore_database(&backup_path, &database, allow_replace)
         .map_err(|e| CliError::Usage(format!("restore failed: {e}")))?;
 
     Ok(CommandOutput { value: res })
+}
+
+fn validate_target_pid(pid: i32) -> Result<(), CliError> {
+    if pid <= 1 {
+        return Err(CliError::Usage(format!("invalid PID {pid}: must be > 1")));
+    }
+    let self_pid = std::process::id() as i32;
+    if pid == self_pid {
+        return Err(CliError::Usage(format!(
+            "invalid PID {pid}: cannot signal self"
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        let ret = unsafe { libc::kill(pid, 0) };
+        if ret != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(CliError::Usage(format!(
+                "PID {pid} is not accessible: {err}"
+            )));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let comm_path = format!("/proc/{pid}/comm");
+            let cmdline_path = format!("/proc/{pid}/cmdline");
+            let is_statememory = if let Ok(comm) = std::fs::read_to_string(&comm_path) {
+                comm.contains("statememory")
+            } else if let Ok(cmdline) = std::fs::read_to_string(&cmdline_path) {
+                cmdline.contains("statememory")
+            } else {
+                false
+            };
+            if !is_statememory {
+                return Err(CliError::Usage(format!(
+                    "PID {pid} does not appear to be a statememory process"
+                )));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1586,6 +1728,7 @@ fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
         let pid: i32 = pid_str
             .parse()
             .map_err(|_| CliError::Usage("invalid PID".into()))?;
+        validate_target_pid(pid)?;
         #[cfg(unix)]
         unsafe {
             if libc::kill(pid, libc::SIGUSR1) != 0 {
@@ -1611,6 +1754,7 @@ fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
         let pid: i32 = pid_str
             .parse()
             .map_err(|_| CliError::Usage("invalid PID".into()))?;
+        validate_target_pid(pid)?;
         #[cfg(unix)]
         unsafe {
             if libc::kill(pid, libc::SIGUSR2) != 0 {
@@ -1668,6 +1812,7 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
                 )),
                 provenance: crate::config::ProvenanceConfig::default(),
                 profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
+                first_run_notice_acknowledged: true,
             },
         )
     };
@@ -1714,10 +1859,14 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
         }
     }
 
-    // 2. Purge generated notes inside generated root
+    // 2. Safely purge only verified StateMemory-generated files and empty generated dirs
     if generated_root.is_dir() {
-        fs::remove_dir_all(&generated_root).map_err(CliError::Io)?;
-        purged.push(generated_root.to_string_lossy().into_owned());
+        let purged_files =
+            crate::generated_cleanup::safe_purge_generated_directory(&generated_root)
+                .map_err(CliError::Io)?;
+        for p in purged_files {
+            purged.push(p.to_string_lossy().into_owned());
+        }
     }
 
     Ok(CommandOutput {
@@ -2427,6 +2576,8 @@ End-Date: 2026-08-18  18:33:04\n",
             projects.to_string_lossy().into_owned(),
             "--generated-root".to_owned(),
             generated.to_string_lossy().into_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--dry-run".to_owned(),
         ];
 
@@ -2452,6 +2603,8 @@ End-Date: 2026-08-18  18:33:04\n",
             projects.to_string_lossy().into_owned(),
             "--generated-root".to_owned(),
             generated.to_string_lossy().into_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--observed-at".to_owned(),
             "2026-08-19T19:00:00Z".to_owned(),
         ];
@@ -2696,7 +2849,16 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         fs::create_dir_all(&gen).unwrap();
         fs::write(&db, "test db").unwrap();
         fs::write(&db_wal, "test wal").unwrap();
-        fs::write(gen.join("Note.md"), "test note").unwrap();
+        // StateMemory-owned note
+        let sm_note = gen.join("Note.md");
+        fs::write(
+            &sm_note,
+            "---\nsm_schema: \"statememory.obsidian.v1\"\nsm_source: \"statememory\"\nsm_generated: true\n---\n# Note\n",
+        )
+        .unwrap();
+        // Foreign user note that must NOT be deleted
+        let user_note = gen.join("UserNote.md");
+        fs::write(&user_note, "# User personal thoughts").unwrap();
 
         assert!(db.exists());
         assert!(db_wal.exists());
@@ -2716,6 +2878,149 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         assert_eq!(out.value["status"], "purged");
         assert!(!db.exists());
         assert!(!db_wal.exists());
+        // StateMemory note was purged, but user note was preserved!
+        assert!(!sm_note.exists());
+        assert!(user_note.exists());
+        assert!(gen.exists());
+
+        // Now remove the user note and purge again: directory is safely removed once empty
+        fs::remove_file(&user_note).unwrap();
+        let out2 = execute(&[
+            "purge".to_owned(),
+            "--database".to_owned(),
+            db.to_string_lossy().to_string(),
+            "--generated-root".to_owned(),
+            gen.to_string_lossy().to_string(),
+            "--confirm-purge".to_owned(),
+            "statememory".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(out2.value["status"], "purged");
         assert!(!gen.exists());
+    }
+
+    #[test]
+    fn pause_and_resume_rejects_invalid_pids() {
+        let err = execute(&["pause".to_owned(), "--pid".to_owned(), "1".to_owned()]).unwrap_err();
+        assert!(err.to_string().contains("invalid PID 1: must be > 1"));
+
+        let self_pid = std::process::id();
+        let err_self =
+            execute(&["pause".to_owned(), "--pid".to_owned(), self_pid.to_string()]).unwrap_err();
+        assert!(err_self.to_string().contains("cannot signal self"));
+
+        let err_resume =
+            execute(&["resume".to_owned(), "--pid".to_owned(), "0".to_owned()]).unwrap_err();
+        assert!(err_resume
+            .to_string()
+            .contains("invalid PID 0: must be > 1"));
+    }
+
+    #[test]
+    fn pause_and_resume_internal_toggles_flag() {
+        let pause_out = execute(&["pause".to_owned()]).unwrap();
+        assert_eq!(pause_out.value["status"], "paused");
+        assert!(OBSERVE_PAUSED.load(Ordering::Acquire));
+
+        let resume_out = execute(&["resume".to_owned()]).unwrap();
+        assert_eq!(resume_out.value["status"], "resumed");
+        assert!(!OBSERVE_PAUSED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn backup_and_restore_cli_replace_flags_and_safe_defaults() {
+        let root = tempdir().unwrap();
+        let src_db = root.path().join("source.db");
+        let backup_file = root.path().join("backup.db");
+        let target_db = root.path().join("restored.db");
+
+        crate::storage::initialize_database(&src_db).unwrap();
+        crate::v2_storage::initialize_v2_extension(&src_db).unwrap();
+
+        // Backup
+        let backup_out = execute(&[
+            "backup".to_owned(),
+            "--database".to_owned(),
+            src_db.to_string_lossy().to_string(),
+            "--destination".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(backup_out.value["status"], "success");
+
+        // Backup fails on duplicate destination without --allow-replace
+        let dup_err = execute(&[
+            "backup".to_owned(),
+            "--database".to_owned(),
+            src_db.to_string_lossy().to_string(),
+            "--destination".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+        ])
+        .unwrap_err();
+        assert!(dup_err.to_string().contains("already exists"));
+
+        // Backup succeeds with --allow-replace
+        let replace_out = execute(&[
+            "backup".to_owned(),
+            "--database".to_owned(),
+            src_db.to_string_lossy().to_string(),
+            "--destination".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+            "--allow-replace".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(replace_out.value["status"], "success");
+
+        // Restore to explicit target
+        let restore_out = execute(&[
+            "restore".to_owned(),
+            "--backup-path".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+            "--target".to_owned(),
+            target_db.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(restore_out.value["status"], "success");
+
+        // Restore fails on duplicate target without --allow-replace
+        let dup_restore_err = execute(&[
+            "restore".to_owned(),
+            "--backup-path".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+            "--target".to_owned(),
+            target_db.to_string_lossy().to_string(),
+        ])
+        .unwrap_err();
+        assert!(dup_restore_err.to_string().contains("already exists"));
+
+        // Restore succeeds with --allow-replace
+        let replace_restore_out = execute(&[
+            "restore".to_owned(),
+            "--backup-path".to_owned(),
+            backup_file.to_string_lossy().to_string(),
+            "--target".to_owned(),
+            target_db.to_string_lossy().to_string(),
+            "--allow-replace".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(replace_restore_out.value["status"], "success");
+        assert!(replace_restore_out.value["rollback_path"].is_string());
+    }
+
+    #[test]
+    fn vault_init_cli_supports_no_obsidian_flag() {
+        let root = tempdir().unwrap();
+        let vault = root.path().join("Vault");
+
+        let out = execute(&[
+            "vault-init".to_owned(),
+            "--vault".to_owned(),
+            vault.to_string_lossy().to_string(),
+            "--no-obsidian".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(out.value["status"], "success");
+        assert!(!vault.join(".obsidian").exists());
+        assert!(vault.join("Generated/Start Here.md").is_file());
     }
 }

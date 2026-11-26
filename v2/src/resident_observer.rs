@@ -61,6 +61,10 @@ impl DebouncedCollectorQueue {
 }
 
 pub fn classify_changed_path(path: &Path, config: &ObserverConfig) -> BTreeSet<String> {
+    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
+        return BTreeSet::new();
+    }
+
     let changed = normalized(path);
 
     if within(&changed, &normalized(&config.generated_root))
@@ -125,6 +129,10 @@ pub fn classify_changed_path(path: &Path, config: &ObserverConfig) -> BTreeSet<S
 
 pub fn approved_watch_paths(config: &ObserverConfig) -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
+        return paths;
+    }
+
     let projects = &config.projects_root;
 
     if projects.is_dir() {
@@ -381,6 +389,7 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
         }
     }
 

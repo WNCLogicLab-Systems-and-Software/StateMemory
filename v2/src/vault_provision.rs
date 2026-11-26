@@ -21,8 +21,8 @@ pub fn app_json_content() -> String {
         "useTab": true,
         "tabSize": 2,
         "promptDelete": false,
-        "newFileFolderPath": "Generated",
-        "attachmentFolderPath": "Generated"
+        "newFileFolderPath": "Notes",
+        "attachmentFolderPath": "Attachments"
     })
     .to_string()
 }
@@ -211,6 +211,7 @@ views:
 pub fn provision_vault(
     vault_root: &Path,
     profiles: Option<&[Profile]>,
+    no_obsidian: bool,
 ) -> std::io::Result<VaultProvisionResult> {
     if let Err(err) = crate::config::assert_dev_isolation(vault_root) {
         return Err(std::io::Error::new(
@@ -222,20 +223,32 @@ pub fn provision_vault(
     let active_profiles = profiles.unwrap_or(ALL_PROFILES);
     let mut created_files = Vec::new();
 
-    // 1. .obsidian configuration directory
-    let obsidian_dir = vault_root.join(".obsidian");
-    fs::create_dir_all(&obsidian_dir)?;
-
-    let app_json = obsidian_dir.join("app.json");
-    if !app_json.exists() {
-        fs::write(&app_json, app_json_content())?;
-        created_files.push(app_json.to_string_lossy().into_owned());
+    // User content directories outside Generated
+    let notes_dir = vault_root.join("Notes");
+    if !notes_dir.exists() {
+        fs::create_dir_all(&notes_dir)?;
+    }
+    let attachments_dir = vault_root.join("Attachments");
+    if !attachments_dir.exists() {
+        fs::create_dir_all(&attachments_dir)?;
     }
 
-    let graph_json = obsidian_dir.join("graph.json");
-    if !graph_json.exists() {
-        fs::write(&graph_json, graph_json_content())?;
-        created_files.push(graph_json.to_string_lossy().into_owned());
+    if !no_obsidian {
+        // 1. .obsidian configuration directory
+        let obsidian_dir = vault_root.join(".obsidian");
+        fs::create_dir_all(&obsidian_dir)?;
+
+        let app_json = obsidian_dir.join("app.json");
+        if !app_json.exists() {
+            fs::write(&app_json, app_json_content())?;
+            created_files.push(app_json.to_string_lossy().into_owned());
+        }
+
+        let graph_json = obsidian_dir.join("graph.json");
+        if !graph_json.exists() {
+            fs::write(&graph_json, graph_json_content())?;
+            created_files.push(graph_json.to_string_lossy().into_owned());
+        }
     }
 
     // 2. Generated root and subdirectories
@@ -336,11 +349,13 @@ mod tests {
         let root = tempdir().unwrap();
         let vault_root = root.path().join("TestVault");
 
-        let res = provision_vault(&vault_root, None).unwrap();
+        let res = provision_vault(&vault_root, None, false).unwrap();
         assert_eq!(res.status, "success");
 
         assert!(vault_root.join(".obsidian/app.json").is_file());
         assert!(vault_root.join(".obsidian/graph.json").is_file());
+        assert!(vault_root.join("Notes").is_dir());
+        assert!(vault_root.join("Attachments").is_dir());
         assert!(vault_root.join("Generated/Start Here.md").is_file());
         assert!(vault_root.join("Generated/Computer Map.canvas").is_file());
         assert!(vault_root
@@ -359,7 +374,46 @@ mod tests {
         let app_raw = fs::read_to_string(vault_root.join(".obsidian/app.json")).unwrap();
         let app_val: Value = serde_json::from_str(&app_raw).unwrap();
         assert_eq!(app_val["showFrontmatter"], true);
-        assert_eq!(app_val["newFileFolderPath"], "Generated");
+        assert_eq!(app_val["newFileFolderPath"], "Notes");
+        assert_eq!(app_val["attachmentFolderPath"], "Attachments");
+    }
+
+    #[test]
+    fn provision_vault_no_obsidian_mode() {
+        let root = tempdir().unwrap();
+        let vault_root = root.path().join("PlainVault");
+
+        let res = provision_vault(&vault_root, None, true).unwrap();
+        assert_eq!(res.status, "success");
+
+        // .obsidian directory must NOT exist in plain markdown mode
+        assert!(!vault_root.join(".obsidian").exists());
+        // Generated markdown and views must still exist
+        assert!(vault_root.join("Generated/Start Here.md").is_file());
+        assert!(vault_root.join("Generated/Computer Map.canvas").is_file());
+        assert!(vault_root
+            .join("Generated/Views/StateMemory.base")
+            .is_file());
+    }
+
+    #[test]
+    fn provision_vault_never_overwrites_existing_files() {
+        let root = tempdir().unwrap();
+        let vault_root = root.path().join("ExistingVault");
+        let gen = vault_root.join("Generated");
+        fs::create_dir_all(&gen).unwrap();
+        let custom_start = gen.join("Start Here.md");
+        fs::write(&custom_start, "# Custom User Content").unwrap();
+
+        let res = provision_vault(&vault_root, None, false).unwrap();
+        assert_eq!(res.status, "success");
+        assert!(!res
+            .created_files
+            .contains(&custom_start.to_string_lossy().into_owned()));
+        assert_eq!(
+            fs::read_to_string(&custom_start).unwrap(),
+            "# Custom User Content"
+        );
     }
 
     #[test]
@@ -367,10 +421,10 @@ mod tests {
         let root = tempdir().unwrap();
         let vault_root = root.path().join("TestVault");
 
-        let res1 = provision_vault(&vault_root, None).unwrap();
+        let res1 = provision_vault(&vault_root, None, false).unwrap();
         assert!(!res1.created_files.is_empty());
 
-        let res2 = provision_vault(&vault_root, None).unwrap();
+        let res2 = provision_vault(&vault_root, None, false).unwrap();
         assert!(res2.created_files.is_empty());
     }
 }

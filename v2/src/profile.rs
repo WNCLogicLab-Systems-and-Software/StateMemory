@@ -83,11 +83,16 @@ pub const ALL_PROFILES: &[Profile] = &[
     Profile::Work,
 ];
 
-pub const DEFAULT_PROFILES: &[Profile] = ALL_PROFILES;
+pub const DEFAULT_PROFILES: &[Profile] = &[Profile::Core];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_profiles_are_core_only() {
+        assert_eq!(DEFAULT_PROFILES, &[Profile::Core]);
+    }
 
     #[test]
     fn parses_canonical_and_friendly_profile_names() {

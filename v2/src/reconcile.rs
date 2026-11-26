@@ -192,14 +192,18 @@ where
         code: "invalid_observed_at",
     })?;
 
-    let mut compatibility = match run_scan(database_path, config, observed_at, runtime_search_path)
-    {
-        Ok(result) => {
-            let bear_generated_files =
-                render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
-            AdapterOutcome::healthy(v1_metrics(&result, bear_generated_files))
+    let mut compatibility = if config.is_profile_enabled(crate::profile::Profile::Developer) {
+        match run_scan(database_path, config, observed_at, runtime_search_path) {
+            Ok(result) => {
+                let bear_generated_files =
+                    render_bear_views_safely(&config.generated_root, database_path, observed_at)
+                        .len();
+                AdapterOutcome::healthy(v1_metrics(&result, bear_generated_files))
+            }
+            Err(_) => AdapterOutcome::failed("compatibility_v1_scan_failed"),
         }
-        Err(_) => AdapterOutcome::failed("compatibility_v1_scan_failed"),
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
     };
 
     let core = match core_runner(database_path, observed_at) {
@@ -504,6 +508,7 @@ mod tests {
             project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
         };
 
         let result = run_reconciliation(&database, &config, "not-a-timestamp", Some(""));
@@ -613,6 +618,7 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
         };
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);
@@ -710,6 +716,7 @@ mod tests {
             provenance: ProvenanceConfig::default(),
             // Only Core profile is enabled!
             profiles: vec![Profile::Core],
+            first_run_notice_acknowledged: true,
         };
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);

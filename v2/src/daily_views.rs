@@ -161,10 +161,25 @@ fn daily_markdown(
                 "- No projects were modified today. See all {} projects in [[Generated/Projects/Dashboard|Projects Dashboard]].",
                 projects.len()
             ));
-        } else {
+        } else if active_projects.len() <= 15 {
             for project in active_projects {
                 lines.push(project_summary(project));
             }
+            lines.push(String::new());
+            lines.push(format!(
+                "> [[Generated/Projects/Dashboard|View all {} projects in Projects Dashboard →]]",
+                projects.len()
+            ));
+        } else {
+            for project in active_projects.iter().take(10) {
+                lines.push(project_summary(project));
+            }
+            lines.push(String::new());
+            lines.push(format!(
+                "- … and **{}** more active projects across categories:",
+                active_projects.len().saturating_sub(10)
+            ));
+            lines.push("- [[Generated/Projects/Categories/Rust|Rust Projects]] · [[Generated/Projects/Categories/Node|Node Projects]] · [[Generated/Projects/Categories/Python|Python Projects]] · [[Generated/Projects/Categories/General|General Projects]]".to_owned());
             lines.push(String::new());
             lines.push(format!(
                 "> [[Generated/Projects/Dashboard|View all {} projects in Projects Dashboard →]]",
@@ -735,5 +750,53 @@ mod tests {
         let today = fs::read_to_string(root.path().join("Daily/Today.md")).unwrap();
         assert!(today.contains("- No projects were modified today. See all 1 projects in [[Generated/Projects/Dashboard|Projects Dashboard]]."));
         assert!(!today.contains("Generated/Projects/Details/dormant"));
+    }
+
+    #[test]
+    fn daily_view_bounds_high_volume_active_projects() {
+        let root = tempdir().unwrap();
+        let projects: Vec<Value> = (0..50)
+            .map(|i| {
+                json!({
+                    "name": format!("proj-{i:03}"),
+                    "types": ["rust"],
+                    "git": {
+                        "is_repo": true,
+                        "branch": "main",
+                        "head": "abcdef1234567890",
+                        "dirty": true
+                    }
+                })
+            })
+            .collect();
+
+        let summary = HistorySummary {
+            total: 0,
+            first_occurred_at: None,
+            last_occurred_at: None,
+            observation_types: BTreeMap::new(),
+            categories: BTreeMap::new(),
+            event_types: BTreeMap::new(),
+        };
+
+        render_daily_views(
+            root.path(),
+            "2026-09-20T20:30:00-04:00",
+            &projects,
+            &[],
+            &[],
+            &summary,
+        )
+        .unwrap();
+
+        let today = fs::read_to_string(root.path().join("Daily/Today.md")).unwrap();
+        // Should contain top 10
+        assert!(today.contains("proj-000"));
+        assert!(today.contains("proj-009"));
+        // Should NOT contain project 20 (bounded to 10)
+        assert!(!today.contains("proj-020"));
+        // Should contain rollup message
+        assert!(today.contains("and **40** more active projects across categories:"));
+        assert!(today.contains("Generated/Projects/Categories/Rust"));
     }
 }

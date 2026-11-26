@@ -416,8 +416,9 @@ mod tests {
         let stale_runtime = root.path().join("Systems/Runtimes/stale.md");
         fs::create_dir_all(stale_project.parent().unwrap()).unwrap();
         fs::create_dir_all(stale_runtime.parent().unwrap()).unwrap();
-        fs::write(&stale_project, "stale").unwrap();
-        fs::write(&stale_runtime, "stale").unwrap();
+        let valid_fm = "---\nsm_schema: \"statememory.obsidian.v1\"\nsm_source: \"statememory\"\nsm_generated: true\n---\n# Stale\n";
+        fs::write(&stale_project, valid_fm).unwrap();
+        fs::write(&stale_runtime, valid_fm).unwrap();
 
         render_system_provenance_view(
             root.path(),

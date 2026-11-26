@@ -52,6 +52,7 @@ pub fn render_project_base_views(
                 descriptor_by_project.get(name).copied(),
                 runtimes,
                 &duplicate_runtime_names,
+                projects.len(),
             ),
         )?;
         generated.push(path);
@@ -143,6 +144,7 @@ fn base_project_detail_markdown(
     descriptor_state: Option<&Value>,
     runtimes: &[Value],
     duplicate_runtime_names: &BTreeMap<String, usize>,
+    total_projects: usize,
 ) -> String {
     let name = project_name(project).unwrap_or_default();
     let git = project.get("git").and_then(Value::as_object);
@@ -210,6 +212,7 @@ fn base_project_detail_markdown(
         descriptor_state,
         runtimes,
         duplicate_runtime_names,
+        total_projects,
     ));
     lines.extend([String::new(), "## Activity today".to_owned(), String::new()]);
 
@@ -378,6 +381,7 @@ pub fn render_project_metadata_views(
                 descriptor_by_project.get(name).copied(),
                 runtimes,
                 &duplicate_runtime_names,
+                projects.len(),
             ),
         )?;
         generated.push(path);
@@ -411,28 +415,46 @@ fn dashboard_markdown(
     }
 
     for category in sorted_categories(grouped) {
-        let mut projects = grouped.get(category).cloned().unwrap_or_default();
-        projects.sort_by_key(|project| project_name(project).unwrap_or_default().to_lowercase());
+        let count = grouped.get(category).map_or(0, |p| p.len());
+        let label = if project_count <= 30 {
+            format!("Open {category} →")
+        } else {
+            format!("Open {category} ({count} projects) →")
+        };
         lines.extend([
             format!("## {category}"),
             String::new(),
-            wikilink(
-                &category_link_target(category),
-                Some(&format!("Open {category} →")),
-                false,
+            wikilink(&category_link_target(category), Some(&label), false),
+            String::new(),
+        ]);
+        if project_count <= 30 {
+            let mut projects = grouped.get(category).cloned().unwrap_or_default();
+            projects
+                .sort_by_key(|project| project_name(project).unwrap_or_default().to_lowercase());
+            lines.extend([
+                "| Project | Status | Type | Branch | Commit | Worktree |".to_owned(),
+                "|---|---|---|---|---|---|".to_owned(),
+            ]);
+            for project in projects {
+                let Some(name) = project_name(project) else {
+                    continue;
+                };
+                let organization = metadata_for_project(name, metadata);
+                lines.push(project_table_row(project, &organization.status));
+            }
+            lines.push(String::new());
+        }
+    }
+
+    if project_count > 30 {
+        lines.extend([
+            format!("> [!info] High Project Volume ({project_count} projects)"),
+            format!(
+                "> Detailed project listings are organized into category hubs above. For an interactive full-catalog table, see {}.",
+                wikilink("Generated/Views/Projects.base", Some("Projects Base View"), false)
             ),
             String::new(),
-            "| Project | Status | Type | Branch | Commit | Worktree |".to_owned(),
-            "|---|---|---|---|---|---|".to_owned(),
         ]);
-        for project in projects {
-            let Some(name) = project_name(project) else {
-                continue;
-            };
-            let organization = metadata_for_project(name, metadata);
-            lines.push(project_table_row(project, &organization.status));
-        }
-        lines.push(String::new());
     }
 
     lines.push(format!("Last scan: `{observed_at}`"));
@@ -446,20 +468,43 @@ fn category_markdown(
     projects: &[&Value],
     metadata: &BTreeMap<String, ProjectMetadata>,
 ) -> String {
+    let project_count = projects.len();
     let mut lines = vec![
         format!("# 🗂 {category}"),
         String::new(),
-        "[[Generated/Projects/Dashboard|← Project Dashboard]] · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]".to_owned(),
+        "[[Generated/Projects/Dashboard|← Project Dashboard]] · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]"
+            .to_owned(),
         String::new(),
         "> [!summary] Category".to_owned(),
-        format!("> Projects: **{}**", projects.len()),
+        format!("> Projects: **{project_count}**"),
         String::new(),
+    ];
+
+    if project_count > 30 {
+        lines.extend([
+            format!("> [!info] High Category Volume ({project_count} projects)"),
+            format!(
+                "> Displaying 25 projects below. For the full interactive catalog, see {}.",
+                wikilink(
+                    "Generated/Views/Projects.base",
+                    Some("Projects Base View"),
+                    false
+                )
+            ),
+            String::new(),
+        ]);
+    }
+
+    lines.extend([
         "| Project | Status | Type | Branch | Commit | Worktree |".to_owned(),
         "|---|---|---|---|---|---|".to_owned(),
-    ];
+    ]);
 
     let mut projects = projects.to_vec();
     projects.sort_by_key(|project| project_name(project).unwrap_or_default().to_lowercase());
+    if project_count > 30 {
+        projects.truncate(25);
+    }
     for project in projects {
         let Some(name) = project_name(project) else {
             continue;
@@ -485,6 +530,7 @@ fn project_detail_markdown(
     descriptor_state: Option<&Value>,
     runtimes: &[Value],
     duplicate_runtime_names: &BTreeMap<String, usize>,
+    total_projects: usize,
 ) -> String {
     let name = project_name(project).unwrap_or_default();
     let git = project.get("git").and_then(Value::as_object);
@@ -524,13 +570,23 @@ fn project_detail_markdown(
         .and_then(Value::as_str)
         .unwrap_or_default();
 
-    let mut lines = vec![
-        format!("# 🛠 {name}"),
-        String::new(),
+    let top_link = if total_projects <= 30 {
         format!(
             "[[Generated/Projects/Dashboard|← Projects]] · {} · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]",
             wikilink(&category_link_target(category), Some(category), false)
-        ),
+        )
+    } else {
+        wikilink(
+            &category_link_target(category),
+            Some(&format!("← {category}")),
+            false,
+        )
+    };
+
+    let mut lines = vec![
+        format!("# 🛠 {name}"),
+        String::new(),
+        top_link,
         String::new(),
         "> [!summary] Project".to_owned(),
         format!("> Category: **{category}**"),
@@ -558,6 +614,7 @@ fn project_detail_markdown(
         descriptor_state,
         runtimes,
         duplicate_runtime_names,
+        total_projects,
     ));
     lines.extend([String::new(), "## Activity today".to_owned(), String::new()]);
 
@@ -590,13 +647,15 @@ fn project_provenance_lines(
     descriptor_state: Option<&Value>,
     runtimes: &[Value],
     duplicate_runtime_names: &BTreeMap<String, usize>,
+    total_projects: usize,
 ) -> Vec<String> {
-    let mut lines = vec![
-        "## Environment / Provenance".to_owned(),
-        String::new(),
-        "[[Generated/Systems/System Provenance|System Provenance]]".to_owned(),
-        String::new(),
-    ];
+    let mut lines = vec!["## Environment / Provenance".to_owned(), String::new()];
+    if total_projects <= 30 {
+        lines.extend([
+            "[[Generated/Systems/System Provenance|System Provenance]]".to_owned(),
+            String::new(),
+        ]);
+    }
 
     let descriptors = descriptor_state
         .and_then(|state| state.get("descriptors"))

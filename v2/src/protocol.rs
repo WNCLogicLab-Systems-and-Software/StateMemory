@@ -532,11 +532,23 @@ fn validate_git_state(state: &Map<String, Value>) -> Result<(), ProtocolValidati
             "last_commit_at",
             "remote",
             "dirty",
+            "detached",
+            "is_worktree",
+            "common_dir",
+            "git_dir",
+            "probe_status",
+            "probe_error",
         ],
     )?;
-    if !matches!(state.get("is_repo"), Some(Value::Bool(_)))
-        || !matches!(state.get("dirty"), Some(Value::Bool(_)))
-    {
+    let is_repo_valid = matches!(
+        state.get("is_repo"),
+        Some(Value::Bool(_)) | Some(Value::Null) | None
+    );
+    let dirty_valid = matches!(
+        state.get("dirty"),
+        Some(Value::Bool(_)) | Some(Value::Null) | None
+    );
+    if !is_repo_valid || !dirty_valid {
         return Err(ProtocolValidationError::new("invalid_git_state"));
     }
 

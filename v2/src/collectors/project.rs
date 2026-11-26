@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MANIFESTS: &[(&str, &str)] = &[
@@ -154,10 +154,8 @@ fn detect_types(path: &Path) -> Vec<String> {
 }
 
 pub fn git_probe(path: &Path, arguments: &[&str]) -> GitProbeOutcome {
-    let mut command = Command::new("timeout");
+    let mut command = Command::new("git");
     command
-        .arg("4s")
-        .arg("git")
         .arg("-C")
         .arg(path)
         .args(arguments)
@@ -166,29 +164,29 @@ pub fn git_probe(path: &Path, arguments: &[&str]) -> GitProbeOutcome {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
 
-    match command.output() {
-        Ok(output) => {
-            let code = output.status.code();
-            if code == Some(124) {
+    match crate::bounded_process::run_bounded(
+        command,
+        crate::bounded_process::DEFAULT_TIMEOUT,
+        crate::bounded_process::DEFAULT_MAX_OUTPUT_BYTES,
+    ) {
+        Ok(res) => {
+            if res.timed_out {
                 return GitProbeOutcome::Timeout;
             }
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let trimmed = if stdout.len() > 65536 {
-                    stdout[..65536].trim().to_owned()
-                } else {
-                    stdout.trim().to_owned()
-                };
-                GitProbeOutcome::Success(trimmed)
+            if res.success {
+                GitProbeOutcome::Success(res.stdout)
             } else {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                let stderr = res.stderr;
                 let lower_err = stderr.to_lowercase();
                 if lower_err.contains("not a git repository") {
                     GitProbeOutcome::NotARepository
                 } else if lower_err.contains("permission denied") {
                     GitProbeOutcome::PermissionDenied
                 } else {
-                    GitProbeOutcome::Failed { code, stderr }
+                    GitProbeOutcome::Failed {
+                        code: res.exit_code,
+                        stderr,
+                    }
                 }
             }
         }
@@ -204,11 +202,46 @@ pub fn git_probe(path: &Path, arguments: &[&str]) -> GitProbeOutcome {
     }
 }
 
+pub fn resolve_worktree_pointers(path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    let dot_git = path.join(".git");
+    if dot_git.is_file() {
+        if let Ok(content) = fs::read_to_string(&dot_git) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("gitdir:") {
+                    let gitdir_path = PathBuf::from(rest.trim());
+                    let resolved_gitdir = if gitdir_path.is_absolute() {
+                        gitdir_path
+                    } else {
+                        path.join(gitdir_path)
+                    };
+                    let commondir_file = resolved_gitdir.join("commondir");
+                    let resolved_commondir = if let Ok(cd) = fs::read_to_string(&commondir_file) {
+                        let cd_path = PathBuf::from(cd.trim());
+                        if cd_path.is_absolute() {
+                            Some(cd_path)
+                        } else {
+                            Some(resolved_gitdir.join(cd_path))
+                        }
+                    } else {
+                        None
+                    };
+                    return Some((resolved_gitdir, resolved_commondir));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn git_state(path: &Path) -> Value {
+    let worktree_info = resolve_worktree_pointers(path);
+    let is_worktree = worktree_info.is_some() || path.join(".git").is_file();
+
     let probe = git_probe(path, &["rev-parse", "--is-inside-work-tree"]);
     match probe {
         GitProbeOutcome::NotARepository => {
-            json!({
+            let mut state = json!({
                 "is_repo": false,
                 "probe_status": "not_a_repo",
                 "branch": null,
@@ -216,62 +249,86 @@ pub fn git_state(path: &Path) -> Value {
                 "last_commit_at": null,
                 "remote": null,
                 "dirty": false,
-            })
+                "detached": false,
+                "is_worktree": is_worktree,
+            });
+            if let Some((ref gitdir, ref commondir)) = worktree_info {
+                state["git_dir"] = json!(gitdir.to_string_lossy());
+                if let Some(ref cd) = commondir {
+                    state["common_dir"] = json!(cd.to_string_lossy());
+                }
+            }
+            state
         }
         GitProbeOutcome::Timeout => {
             json!({
-                "is_repo": false,
+                "is_repo": null,
                 "probe_status": "timeout",
                 "branch": null,
                 "head": null,
                 "last_commit_at": null,
                 "remote": null,
-                "dirty": false,
+                "dirty": null,
+                "detached": false,
+                "is_worktree": is_worktree,
             })
         }
         GitProbeOutcome::PermissionDenied => {
             json!({
-                "is_repo": false,
+                "is_repo": null,
                 "probe_status": "permission_denied",
                 "branch": null,
                 "head": null,
                 "last_commit_at": null,
                 "remote": null,
-                "dirty": false,
+                "dirty": null,
+                "detached": false,
+                "is_worktree": is_worktree,
             })
         }
         GitProbeOutcome::ExecutableNotFound => {
             json!({
-                "is_repo": false,
+                "is_repo": null,
                 "probe_status": "missing_executable",
                 "branch": null,
                 "head": null,
                 "last_commit_at": null,
                 "remote": null,
-                "dirty": false,
+                "dirty": null,
+                "detached": false,
+                "is_worktree": is_worktree,
             })
         }
         GitProbeOutcome::Failed { ref stderr, .. } => {
             json!({
-                "is_repo": false,
+                "is_repo": null,
                 "probe_status": "failed",
                 "probe_error": stderr,
                 "branch": null,
                 "head": null,
                 "last_commit_at": null,
                 "remote": null,
-                "dirty": false,
+                "dirty": null,
+                "detached": false,
+                "is_worktree": is_worktree,
             })
         }
         GitProbeOutcome::Success(ref val) if val == "true" => {
-            let branch = match git_probe(path, &["symbolic-ref", "--short", "-q", "HEAD"]) {
-                GitProbeOutcome::Success(b) if !b.is_empty() => Some(b),
-                _ => None,
-            };
             let head = match git_probe(path, &["rev-parse", "HEAD"]) {
                 GitProbeOutcome::Success(h) if !h.is_empty() => Some(h),
                 _ => None,
             };
+            let (branch, detached) =
+                match git_probe(path, &["symbolic-ref", "--short", "-q", "HEAD"]) {
+                    GitProbeOutcome::Success(b) if !b.is_empty() => (Some(b), false),
+                    _ => {
+                        if head.is_some() {
+                            (None, true)
+                        } else {
+                            (None, false)
+                        }
+                    }
+                };
             let last_commit_at = match git_probe(path, &["log", "-1", "--format=%cI"]) {
                 GitProbeOutcome::Success(c) if !c.is_empty() => Some(c),
                 _ => None,
@@ -282,10 +339,9 @@ pub fn git_state(path: &Path) -> Value {
             };
             let (dirty, status_ok) =
                 match git_probe(path, &["status", "--porcelain", "--untracked-files=normal"]) {
-                    GitProbeOutcome::Success(s) => (!s.is_empty(), true),
-                    _ => (false, false),
+                    GitProbeOutcome::Success(s) => (Some(!s.is_empty()), true),
+                    _ => (None, false),
                 };
-            let is_worktree = path.join(".git").is_file();
             let mut state = json!({
                 "is_repo": true,
                 "probe_status": if status_ok { "healthy" } else { "partial_status_failed" },
@@ -294,9 +350,15 @@ pub fn git_state(path: &Path) -> Value {
                 "last_commit_at": last_commit_at,
                 "remote": remote,
                 "dirty": dirty,
+                "detached": detached,
                 "is_worktree": is_worktree,
             });
-            if is_worktree {
+            if let Some((ref gitdir, ref commondir)) = worktree_info {
+                state["git_dir"] = json!(gitdir.to_string_lossy());
+                if let Some(ref cd) = commondir {
+                    state["common_dir"] = json!(cd.to_string_lossy());
+                }
+            } else if is_worktree {
                 if let GitProbeOutcome::Success(common) =
                     git_probe(path, &["rev-parse", "--git-common-dir"])
                 {
@@ -314,6 +376,8 @@ pub fn git_state(path: &Path) -> Value {
                 "last_commit_at": null,
                 "remote": null,
                 "dirty": false,
+                "detached": false,
+                "is_worktree": false,
             })
         }
     }
@@ -454,5 +518,83 @@ mod tests {
         assert_eq!(state["is_repo"], false);
         assert_eq!(state["probe_status"], "not_a_repo");
         assert_eq!(state["dirty"], false);
+    }
+
+    #[test]
+    fn git_state_handles_detached_head() {
+        let root = tempdir().unwrap();
+        let repo = root.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(&repo).args(args);
+            cmd.env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            assert!(cmd.status().unwrap().success());
+        };
+
+        run(&["init"]);
+        fs::write(repo.join("file.txt"), "hello").unwrap();
+        run(&["add", "file.txt"]);
+        run(&["commit", "-m", "init commit"]);
+
+        // Detach HEAD
+        run(&["checkout", "--detach"]);
+
+        let state = git_state(&repo);
+        assert_eq!(state["is_repo"], true);
+        assert_eq!(state["detached"], true);
+        assert!(state["branch"].is_null());
+        assert!(state["head"].is_string());
+        assert_eq!(state["dirty"], false);
+    }
+
+    #[test]
+    fn git_state_resolves_linked_worktree_pointers() {
+        let root = tempdir().unwrap();
+        let main_repo = root.path().join("main-repo");
+        let worktree = root.path().join("worktree-repo");
+
+        let run = |dir: &Path, args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(dir).args(args);
+            cmd.env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            assert!(cmd.status().unwrap().success());
+        };
+
+        fs::create_dir_all(&main_repo).unwrap();
+        run(&main_repo, &["init"]);
+        fs::write(main_repo.join("file.txt"), "hello").unwrap();
+        run(&main_repo, &["add", "file.txt"]);
+        run(&main_repo, &["commit", "-m", "init"]);
+        run(
+            &main_repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "wt-branch",
+                worktree.to_str().unwrap(),
+            ],
+        );
+
+        let pointers = resolve_worktree_pointers(&worktree);
+        assert!(pointers.is_some());
+        let (resolved_gitdir, resolved_commondir) = pointers.unwrap();
+        assert!(resolved_gitdir.is_dir());
+        assert!(resolved_commondir.is_some());
+
+        let state = git_state(&worktree);
+        assert_eq!(state["is_repo"], true);
+        assert_eq!(state["is_worktree"], true);
+        assert_eq!(state["branch"], "wt-branch");
+        assert!(state["git_dir"].is_string());
+        assert!(state["common_dir"].is_string());
     }
 }

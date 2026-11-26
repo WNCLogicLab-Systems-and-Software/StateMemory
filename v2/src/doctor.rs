@@ -400,6 +400,7 @@ pub fn get_inventory(database_path: &Path) -> Result<Value, DoctorError> {
 pub fn backup_database(
     database_path: &Path,
     destination_path: &Path,
+    allow_replace: bool,
 ) -> Result<Value, DoctorError> {
     if !database_path.is_file() {
         return Err(DoctorError::Storage(StorageError::Invalid(
@@ -407,12 +408,27 @@ pub fn backup_database(
         )));
     }
 
+    if database_path == destination_path
+        || (database_path.exists()
+            && destination_path.exists()
+            && fs::canonicalize(database_path).ok() == fs::canonicalize(destination_path).ok())
+    {
+        return Err(DoctorError::InvalidBackup(
+            "cannot backup database onto itself".to_string(),
+        ));
+    }
+
+    if destination_path.exists() && !allow_replace {
+        return Err(DoctorError::InvalidBackup(format!(
+            "destination path '{}' already exists; specify allow_replace to overwrite",
+            destination_path.display()
+        )));
+    }
+
     let parent = destination_path.parent().ok_or_else(|| {
         DoctorError::InvalidBackup("destination path has no parent directory".to_string())
     })?;
     fs::create_dir_all(parent)?;
-    #[cfg(unix)]
-    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
 
     // Unique temporary path in the same filesystem directory to enable atomic rename
     let pid = std::process::id();
@@ -466,6 +482,15 @@ pub fn backup_database(
     #[cfg(unix)]
     let _ = fs::set_permissions(destination_path, fs::Permissions::from_mode(0o600));
 
+    // Call fsync on destination before reporting success
+    if let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(destination_path)
+    {
+        let _ = file.sync_all();
+    }
+
     let bytes = fs::metadata(destination_path).map(|m| m.len()).unwrap_or(0);
 
     Ok(json!({
@@ -480,6 +505,7 @@ pub fn backup_database(
 pub fn restore_database(
     backup_path: &Path,
     target_database_path: &Path,
+    allow_replace: bool,
 ) -> Result<Value, DoctorError> {
     // Assert isolation: never restore over protected production path
     crate::config::assert_dev_isolation(target_database_path)
@@ -489,6 +515,23 @@ pub fn restore_database(
         return Err(DoctorError::InvalidBackup(format!(
             "backup file not found at {}",
             backup_path.display()
+        )));
+    }
+
+    if backup_path == target_database_path
+        || (backup_path.exists()
+            && target_database_path.exists()
+            && fs::canonicalize(backup_path).ok() == fs::canonicalize(target_database_path).ok())
+    {
+        return Err(DoctorError::InvalidBackup(
+            "cannot restore database onto backup file itself".to_string(),
+        ));
+    }
+
+    if target_database_path.exists() && !allow_replace {
+        return Err(DoctorError::InvalidBackup(format!(
+            "target database path '{}' already exists; specify allow_replace to overwrite",
+            target_database_path.display()
         )));
     }
 
@@ -516,8 +559,6 @@ pub fn restore_database(
         DoctorError::InvalidBackup("target database path has no parent directory".to_string())
     })?;
     fs::create_dir_all(parent)?;
-    #[cfg(unix)]
-    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
 
     // Unique temporary path for atomic restore
     let pid = std::process::id();
@@ -525,6 +566,18 @@ pub fn restore_database(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+
+    // If target exists, take a rollback backup before touching it
+    let rollback_path = if target_database_path.exists() {
+        let rollback_dest = parent.join(format!(".statememory-rollback-{pid}-{nonce}.db"));
+        fs::copy(target_database_path, &rollback_dest)?;
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&rollback_dest, fs::Permissions::from_mode(0o600));
+        Some(rollback_dest)
+    } else {
+        None
+    };
+
     let temp_target = parent.join(format!(".statememory-restore-tmp-{pid}-{nonce}.db"));
 
     if temp_target.exists() {
@@ -561,22 +614,37 @@ pub fn restore_database(
     #[cfg(unix)]
     let _ = fs::set_permissions(target_database_path, fs::Permissions::from_mode(0o600));
 
+    // Call fsync on restored database
+    if let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(target_database_path)
+    {
+        let _ = file.sync_all();
+    }
+
     let bytes = fs::metadata(target_database_path)
         .map(|m| m.len())
         .unwrap_or(0);
 
-    Ok(json!({
+    let mut res_map = json!({
         "status": "success",
         "restored_from": backup_path.to_string_lossy(),
         "database": target_database_path.to_string_lossy(),
         "bytes": bytes,
-    }))
+    });
+    if let Some(rb) = rollback_path {
+        res_map["rollback_path"] = json!(rb.to_string_lossy());
+    }
+
+    Ok(res_map)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::initialize_database;
+    use std::path::PathBuf;
     use tempfile::tempdir;
 
     #[test]
@@ -608,13 +676,34 @@ mod tests {
         initialize_database(&src_db).unwrap();
         initialize_v2_extension(&src_db).unwrap();
 
-        let backup_res = backup_database(&src_db, &backup_file).unwrap();
+        // Backup self rejection
+        assert!(backup_database(&src_db, &src_db, false).is_err());
+
+        let backup_res = backup_database(&src_db, &backup_file, false).unwrap();
         assert_eq!(backup_res["status"], "success");
         assert!(backup_file.is_file());
 
-        let restore_res = restore_database(&backup_file, &restored_db).unwrap();
+        // Backup replace rejection without flag
+        assert!(backup_database(&src_db, &backup_file, false).is_err());
+        // Backup replace success with flag
+        assert!(backup_database(&src_db, &backup_file, true).is_ok());
+
+        // Restore self rejection
+        assert!(restore_database(&backup_file, &backup_file, false).is_err());
+
+        let restore_res = restore_database(&backup_file, &restored_db, false).unwrap();
         assert_eq!(restore_res["status"], "success");
         assert!(restored_db.is_file());
+
+        // Restore replace rejection without flag
+        assert!(restore_database(&backup_file, &restored_db, false).is_err());
+
+        // Restore replace success with flag, should produce rollback_path
+        let restore_replace_res = restore_database(&backup_file, &restored_db, true).unwrap();
+        assert_eq!(restore_replace_res["status"], "success");
+        assert!(restore_replace_res["rollback_path"].is_string());
+        let rollback = PathBuf::from(restore_replace_res["rollback_path"].as_str().unwrap());
+        assert!(rollback.is_file());
 
         let doc = run_doctor(&restored_db).unwrap();
         assert_eq!(doc.status, "healthy");
@@ -627,12 +716,12 @@ mod tests {
         let backup_file = root.path().join("backup.db");
         initialize_database(&src_db).unwrap();
         initialize_v2_extension(&src_db).unwrap();
-        backup_database(&src_db, &backup_file).unwrap();
+        backup_database(&src_db, &backup_file, false).unwrap();
 
         std::env::set_var("STATEMEMORY_ISOLATED", "1");
         let prod_db =
             std::path::PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
-        let res = restore_database(&backup_file, &prod_db);
+        let res = restore_database(&backup_file, &prod_db, false);
         assert!(res.is_err());
         std::env::remove_var("STATEMEMORY_ISOLATED");
     }

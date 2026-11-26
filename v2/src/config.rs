@@ -38,6 +38,7 @@ pub struct ObserverConfig {
     pub project_metadata_path: PathBuf,
     pub provenance: ProvenanceConfig,
     pub profiles: Vec<crate::profile::Profile>,
+    pub first_run_notice_acknowledged: bool,
 }
 
 impl ObserverConfig {
@@ -123,6 +124,7 @@ pub enum ConfigError {
     Io(std::io::Error),
     Json(serde_json::Error),
     Invalid(&'static str),
+    InvalidMessage(String),
 }
 
 impl std::fmt::Display for ConfigError {
@@ -131,6 +133,7 @@ impl std::fmt::Display for ConfigError {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Json(error) => write!(formatter, "{error}"),
             Self::Invalid(message) => formatter.write_str(message),
+            Self::InvalidMessage(message) => formatter.write_str(message),
         }
     }
 }
@@ -201,31 +204,122 @@ pub fn default_generated_root() -> PathBuf {
         .join("Generated")
 }
 
-pub fn is_production_path(path: &Path) -> bool {
-    let home = home_dir();
-    let prod_db = home.join(".local/state/logiclab/statememory/statememory.db");
-    let prod_cfg = home.join(".config/logiclab/statememory/config.json");
-    let prod_vault = home.join("Knowledge/LogicLab/Generated");
-    let path_str = path.to_string_lossy();
+pub fn canonical_target_path(path: &Path) -> PathBuf {
+    if let Ok(c) = path.canonicalize() {
+        return c;
+    }
+    let mut components = Vec::new();
+    let mut current = path;
+    while !current.exists() {
+        if let Some(parent) = current.parent() {
+            if let Some(name) = current.file_name() {
+                components.push(name);
+            }
+            current = parent;
+        } else {
+            break;
+        }
+    }
+    let base = current
+        .canonicalize()
+        .unwrap_or_else(|_| current.to_path_buf());
+    let mut res = base;
+    for part in components.into_iter().rev() {
+        res.push(part);
+    }
+    res
+}
 
-    path == prod_db
-        || path == prod_cfg
-        || path == prod_vault
-        || path_str.contains("/.local/state/logiclab/statememory/statememory.db")
-        || path_str.contains("/.config/logiclab/statememory/config.json")
-        || path_str.contains("/Knowledge/LogicLab")
+pub fn protected_production_roots() -> Vec<PathBuf> {
+    let home = home_dir();
+    #[cfg(unix)]
+    let uid = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let uid = 1000;
+
+    vec![
+        home.join(".local/state/logiclab/statememory"),
+        home.join(".config/logiclab/statememory"),
+        home.join(".local/libexec"),
+        home.join(".config/systemd/user"),
+        PathBuf::from(format!("/run/user/{uid}/logiclab")),
+        home.join("Knowledge/LogicLab"),
+    ]
+}
+
+pub fn is_production_path(path: &Path) -> bool {
+    is_production_path_against_roots(path, &protected_production_roots())
+}
+
+pub fn is_production_path_against_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    let target = canonical_target_path(path);
+    for root in roots {
+        let canonical_root = canonical_target_path(root);
+        if target == canonical_root || target.starts_with(&canonical_root) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_dev_or_temp_path(path: &Path) -> bool {
+    let target = canonical_target_path(path);
+    let temp = std::env::temp_dir();
+    let canonical_temp = canonical_target_path(&temp);
+    if target == canonical_temp || target.starts_with(&canonical_temp) {
+        return true;
+    }
+    if target.starts_with("/tmp") || target.starts_with("/var/tmp") {
+        return true;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let canonical_cwd = canonical_target_path(&cwd);
+        if target == canonical_cwd || target.starts_with(&canonical_cwd) {
+            return true;
+        }
+    }
+    let target_str = target.to_string_lossy();
+    if target_str.contains("statememory-dev") || target_str.contains("statememory_dev") {
+        return true;
+    }
+    false
 }
 
 pub fn assert_dev_isolation(path: &Path) -> Result<(), ConfigError> {
-    if (nonempty_env("STATEMEMORY_ISOLATED").as_deref() == Some("1")
-        || nonempty_env("STATEMEMORY_DEV").as_deref() == Some("1"))
-        && is_production_path(path)
+    if nonempty_env("STATEMEMORY_ISOLATED").as_deref() == Some("1")
+        || nonempty_env("STATEMEMORY_DEV").as_deref() == Some("1")
     {
-        return Err(ConfigError::Invalid(
-            "CRITICAL ISOLATION VIOLATION: Execution targeted protected production path in isolated development mode!",
-        ));
+        if is_production_path(path) {
+            return Err(ConfigError::Invalid(
+                "CRITICAL ISOLATION VIOLATION: Execution targeted protected production path in isolated development mode!",
+            ));
+        }
+        if !is_dev_or_temp_path(path) {
+            return Err(ConfigError::Invalid(
+                "ISOLATION VIOLATION: In isolated development mode, target path must reside within verified dev/temp directory!",
+            ));
+        }
     }
     Ok(())
+}
+
+pub fn check_first_run_privacy_notice(config: &ObserverConfig) {
+    if !config.first_run_notice_acknowledged {
+        let non_core: Vec<_> = config
+            .profiles
+            .iter()
+            .filter(|p| **p != crate::profile::Profile::Core)
+            .map(|p| p.as_str())
+            .collect();
+        if !non_core.is_empty() {
+            eprintln!(
+                "StateMemory Privacy Notice: Active observation profiles include {:?}. \
+                 Local developer repositories, AI sessions, or activity evidence will be observed. \
+                 To restrict observation to hardware and OS telemetry only, configure 'profiles': [\"core\"] in config.json.",
+                non_core
+            );
+        }
+    }
 }
 
 pub fn load_observer_config(
@@ -260,6 +354,12 @@ pub fn load_observer_config(
         .unwrap_or_else(default_generated_root);
     assert_dev_isolation(&generated_root)?;
 
+    let first_run_notice_acknowledged = root
+        .get("first_run_notice_acknowledged")
+        .or_else(|| root.get("privacy_acknowledged"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
     Ok(ObserverConfig {
         database_path,
         projects_root: projects_override
@@ -272,30 +372,40 @@ pub fn load_observer_config(
             .or_else(|| json_path(root.get("project_metadata_path")))
             .unwrap_or_else(|| default_config_path().with_file_name("projects.json")),
         provenance,
-        profiles: profiles_from_json(root.get("profiles")),
+        profiles: profiles_from_json(root.get("profiles"))?,
+        first_run_notice_acknowledged,
     })
 }
 
-fn profiles_from_json(value: Option<&serde_json::Value>) -> Vec<crate::profile::Profile> {
+pub fn profiles_from_json(
+    value: Option<&serde_json::Value>,
+) -> Result<Vec<crate::profile::Profile>, ConfigError> {
     match value {
+        None => {
+            // Field absent: default to DEFAULT_PROFILES (Core only)
+            Ok(crate::profile::DEFAULT_PROFILES.to_vec())
+        }
         Some(serde_json::Value::Array(items)) => {
             let mut list = Vec::new();
             for item in items {
-                if let Some(s) = item.as_str() {
-                    if let Some(p) = crate::profile::Profile::parse(s) {
-                        if !list.contains(&p) {
-                            list.push(p);
-                        }
-                    }
+                let s = item
+                    .as_str()
+                    .ok_or(ConfigError::Invalid("profile items must be strings"))?;
+                let p = crate::profile::Profile::parse(s).ok_or_else(|| {
+                    ConfigError::InvalidMessage(format!("unknown profile: '{s}'"))
+                })?;
+                if !list.contains(&p) {
+                    list.push(p);
                 }
             }
             if list.is_empty() {
-                crate::profile::DEFAULT_PROFILES.to_vec()
+                // Empty profile list: default to Core only
+                Ok(crate::profile::DEFAULT_PROFILES.to_vec())
             } else {
-                list
+                Ok(list)
             }
         }
-        _ => crate::profile::DEFAULT_PROFILES.to_vec(),
+        Some(_) => Err(ConfigError::Invalid("profiles must be an array of strings")),
     }
 }
 
@@ -467,6 +577,7 @@ mod tests {
             project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            first_run_notice_acknowledged: true,
         };
         assert_eq!(config.export_root(), root.path().join("state/export"));
     }
@@ -489,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_v1_compatible_path_and_provenance_config() {
+    fn loads_v1_compatible_path_and_provenance_config_and_defaults_to_core_profile() {
         let root = tempdir().unwrap();
         let config_path = root.path().join("config.json");
         std::fs::write(
@@ -529,9 +640,40 @@ mod tests {
             vec![".venv".to_owned(), "env".to_owned()]
         );
         assert!(!loaded.provenance.project_descriptors);
+        // DP-01 verification: legacy configuration without profiles field defaults strictly to Core only
+        assert_eq!(loaded.profiles, vec![crate::profile::Profile::Core]);
         assert_eq!(
             config_history_start(Some(&config_path)).unwrap().as_deref(),
             Some("2026-08-01T00:00:00-04:00")
+        );
+    }
+
+    #[test]
+    fn profiles_from_json_semantics() {
+        // Missing profiles defaults to Core only
+        assert_eq!(
+            profiles_from_json(None).unwrap(),
+            vec![crate::profile::Profile::Core]
+        );
+
+        // Explicit empty array [] defaults to Core only
+        assert_eq!(
+            profiles_from_json(Some(&serde_json::json!([]))).unwrap(),
+            vec![crate::profile::Profile::Core]
+        );
+
+        // Invalid profile name rejects configuration
+        assert!(profiles_from_json(Some(&serde_json::json!(["bogus_profile"]))).is_err());
+        assert!(profiles_from_json(Some(&serde_json::json!(123))).is_err());
+        assert!(profiles_from_json(Some(&serde_json::json!([123]))).is_err());
+
+        // Valid explicit profiles are preserved and deduplicated
+        assert_eq!(
+            profiles_from_json(Some(&serde_json::json!(["core", "developer", "core"]))).unwrap(),
+            vec![
+                crate::profile::Profile::Core,
+                crate::profile::Profile::Developer
+            ]
         );
     }
 
@@ -549,14 +691,27 @@ mod tests {
     }
 
     #[test]
-    fn dev_isolation_guard_blocks_production_paths() {
-        std::env::set_var("STATEMEMORY_ISOLATED", "1");
-        let prod_db = home_dir().join(".local/state/logiclab/statememory/statememory.db");
-        assert!(assert_dev_isolation(&prod_db).is_err());
+    fn dev_isolation_guard_blocks_synthetic_production_paths() {
+        // Test safeguards against synthetic fixtures rather than touching real production paths
+        let fixture_root = tempdir().unwrap();
+        let synth_prod_db = fixture_root.path().join("synthetic_prod/statememory.db");
+        let synth_prod_roots = vec![fixture_root.path().join("synthetic_prod")];
 
-        let isolated_db = PathBuf::from("/tmp/statememory-test/state/statememory.db");
-        assert!(assert_dev_isolation(&isolated_db).is_ok());
-        std::env::remove_var("STATEMEMORY_ISOLATED");
+        assert!(is_production_path_against_roots(
+            &synth_prod_db,
+            &synth_prod_roots
+        ));
+        let non_prod = fixture_root.path().join("other_dir/test.db");
+        assert!(!is_production_path_against_roots(
+            &non_prod,
+            &synth_prod_roots
+        ));
+
+        // Isolated mode allows tempdir paths
+        let temp_dest = fixture_root
+            .path()
+            .join("isolated_workspace/statememory.db");
+        assert!(is_dev_or_temp_path(&temp_dest));
     }
 
     #[test]

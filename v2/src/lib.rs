@@ -7,6 +7,7 @@ pub mod apt_history;
 pub mod apt_logs;
 pub mod bear_ingest;
 pub mod bear_views;
+pub mod bounded_process;
 pub mod checkpoints;
 pub mod cli;
 pub mod collectors;
@@ -86,8 +87,8 @@ mod tests {
     }
 
     #[test]
-    fn default_profiles_include_all() {
-        assert_eq!(DEFAULT_PROFILES, ALL_PROFILES);
+    fn default_profiles_are_core_only() {
+        assert_eq!(DEFAULT_PROFILES, &[Profile::Core]);
     }
 
     #[test]
