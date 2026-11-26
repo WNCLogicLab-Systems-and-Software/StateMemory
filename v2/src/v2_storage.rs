@@ -142,6 +142,14 @@ pub fn get_v2_state(
     subject: &str,
 ) -> Result<Option<Value>, StorageError> {
     let connection = open_database_read_only(database_path)?;
+    get_v2_state_conn(&connection, state_type, subject)
+}
+
+pub fn get_v2_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+) -> Result<Option<Value>, StorageError> {
     let text: Option<String> = connection
         .query_row(
             "
@@ -166,6 +174,17 @@ pub fn put_v2_state(
     observed_at: &str,
     state: &Value,
 ) -> Result<(), StorageError> {
+    let connection = Connection::open(database_path)?;
+    put_v2_state_conn(&connection, state_type, subject, observed_at, state)
+}
+
+pub fn put_v2_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+    observed_at: &str,
+    state: &Value,
+) -> Result<(), StorageError> {
     validate_v2_label_text(state_type)
         .map_err(|_| StorageError::Invalid("invalid V2 state type"))?;
     validate_v2_subject_text(subject)
@@ -177,7 +196,6 @@ pub fn put_v2_state(
 
     let state_json = serde_json::to_string(state)?;
     let state_hash = sha256_hex(state_json.as_bytes());
-    let connection = Connection::open(database_path)?;
     connection.execute(
         "
         INSERT INTO v2_states (
@@ -199,6 +217,14 @@ pub fn delete_v2_state(
     subject: &str,
 ) -> Result<(), StorageError> {
     let connection = Connection::open(database_path)?;
+    delete_v2_state_conn(&connection, state_type, subject)
+}
+
+pub fn delete_v2_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+) -> Result<(), StorageError> {
     connection.execute(
         "DELETE FROM v2_states WHERE state_type = ? AND subject = ?",
         params![state_type, subject],
@@ -294,6 +320,14 @@ pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, S
 }
 
 pub fn record_v2_event(database_path: &Path, event: NewV2Event<'_>) -> Result<i64, StorageError> {
+    let connection = Connection::open(database_path)?;
+    record_v2_event_conn(&connection, event)
+}
+
+pub fn record_v2_event_conn(
+    connection: &Connection,
+    event: NewV2Event<'_>,
+) -> Result<i64, StorageError> {
     validate_v2_timestamp_text(event.occurred_at)
         .map_err(|_| StorageError::Invalid("invalid V2 event occurred_at"))?;
     validate_v2_timestamp_text(event.recorded_at)
@@ -329,7 +363,6 @@ pub fn record_v2_event(database_path: &Path, event: NewV2Event<'_>) -> Result<i6
         event.before_state,
         event.after_state,
     )?;
-    let connection = Connection::open(database_path)?;
     let row: Option<i64> = connection
         .query_row(
             "

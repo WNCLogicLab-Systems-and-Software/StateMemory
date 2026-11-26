@@ -1,6 +1,7 @@
 use crate::storage::{
-    get_observed_state, put_observed_state, record_event, NewEvent, StorageError,
+    get_observed_state_conn, put_observed_state_conn, record_event_conn, NewEvent, StorageError,
 };
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -24,7 +25,38 @@ pub fn record_observation(
     source: &str,
     ignored_fields: &[&str],
 ) -> Result<ObservationResult, StorageError> {
-    let previous = get_observed_state(database_path, state_type, subject)?;
+    let mut connection = Connection::open(database_path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = record_observation_tx(
+        &tx,
+        state_type,
+        subject,
+        state,
+        observed_at,
+        category,
+        first_event_type,
+        changed_event_type,
+        source,
+        ignored_fields,
+    )?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_observation_tx(
+    conn: &Connection,
+    state_type: &str,
+    subject: &str,
+    state: &Value,
+    observed_at: &str,
+    category: &str,
+    first_event_type: &str,
+    changed_event_type: &str,
+    source: &str,
+    ignored_fields: &[&str],
+) -> Result<ObservationResult, StorageError> {
+    let previous = get_observed_state_conn(conn, state_type, subject)?;
     if previous.as_ref() == Some(state) {
         return Ok(ObservationResult {
             changed: false,
@@ -34,7 +66,7 @@ pub fn record_observation(
 
     if let Some(previous_state) = &previous {
         if comparable(previous_state, ignored_fields) == comparable(state, ignored_fields) {
-            put_observed_state(database_path, state_type, subject, observed_at, state)?;
+            put_observed_state_conn(conn, state_type, subject, observed_at, state)?;
             return Ok(ObservationResult {
                 changed: false,
                 event_id: None,
@@ -50,8 +82,8 @@ pub fn record_observation(
     let changed_fields = changed_fields(previous.as_ref(), state, ignored_fields);
     let details = json!({"changed_fields": changed_fields});
 
-    let event_id = record_event(
-        database_path,
+    let event_id = record_event_conn(
+        conn,
         NewEvent {
             occurred_at: observed_at,
             recorded_at: observed_at,
@@ -67,7 +99,7 @@ pub fn record_observation(
             event_key: None,
         },
     )?;
-    put_observed_state(database_path, state_type, subject, observed_at, state)?;
+    put_observed_state_conn(conn, state_type, subject, observed_at, state)?;
 
     Ok(ObservationResult {
         changed: true,

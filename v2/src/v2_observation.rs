@@ -1,5 +1,8 @@
 use crate::storage::StorageError;
-use crate::v2_storage::{delete_v2_state, get_v2_state, put_v2_state, record_v2_event, NewV2Event};
+use crate::v2_storage::{
+    delete_v2_state_conn, get_v2_state_conn, put_v2_state_conn, record_v2_event_conn, NewV2Event,
+};
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -23,7 +26,38 @@ pub fn record_v2_observation(
     source: &str,
     ignored_fields: &[&str],
 ) -> Result<V2ObservationResult, StorageError> {
-    let previous = get_v2_state(database_path, state_type, subject)?;
+    let mut connection = Connection::open(database_path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = record_v2_observation_tx(
+        &tx,
+        state_type,
+        subject,
+        state,
+        observed_at,
+        category,
+        first_event_type,
+        changed_event_type,
+        source,
+        ignored_fields,
+    )?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_v2_observation_tx(
+    conn: &Connection,
+    state_type: &str,
+    subject: &str,
+    state: &Value,
+    observed_at: &str,
+    category: &str,
+    first_event_type: &str,
+    changed_event_type: &str,
+    source: &str,
+    ignored_fields: &[&str],
+) -> Result<V2ObservationResult, StorageError> {
+    let previous = get_v2_state_conn(conn, state_type, subject)?;
     if previous.as_ref() == Some(state) {
         return Ok(V2ObservationResult {
             changed: false,
@@ -33,7 +67,7 @@ pub fn record_v2_observation(
 
     if let Some(previous_state) = &previous {
         if comparable(previous_state, ignored_fields) == comparable(state, ignored_fields) {
-            put_v2_state(database_path, state_type, subject, observed_at, state)?;
+            put_v2_state_conn(conn, state_type, subject, observed_at, state)?;
             return Ok(V2ObservationResult {
                 changed: false,
                 event_id: None,
@@ -51,8 +85,8 @@ pub fn record_v2_observation(
         "state_type": state_type,
     });
 
-    let event_id = record_v2_event(
-        database_path,
+    let event_id = record_v2_event_conn(
+        conn,
         NewV2Event {
             occurred_at: observed_at,
             recorded_at: observed_at,
@@ -66,7 +100,7 @@ pub fn record_v2_observation(
             details: Some(&details),
         },
     )?;
-    put_v2_state(database_path, state_type, subject, observed_at, state)?;
+    put_v2_state_conn(conn, state_type, subject, observed_at, state)?;
 
     Ok(V2ObservationResult {
         changed: true,
@@ -88,11 +122,22 @@ pub fn remove_v2_observation(
     database_path: &Path,
     removal: RemoveV2Observation<'_>,
 ) -> Result<i64, StorageError> {
+    let mut connection = Connection::open(database_path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let event_id = remove_v2_observation_tx(&tx, removal)?;
+    tx.commit()?;
+    Ok(event_id)
+}
+
+pub fn remove_v2_observation_tx(
+    conn: &Connection,
+    removal: RemoveV2Observation<'_>,
+) -> Result<i64, StorageError> {
     let details = json!({
         "state_type": removal.state_type,
     });
-    let event_id = record_v2_event(
-        database_path,
+    let event_id = record_v2_event_conn(
+        conn,
         NewV2Event {
             occurred_at: removal.observed_at,
             recorded_at: removal.observed_at,
@@ -106,7 +151,7 @@ pub fn remove_v2_observation(
             details: Some(&details),
         },
     )?;
-    delete_v2_state(database_path, removal.state_type, removal.subject)?;
+    delete_v2_state_conn(conn, removal.state_type, removal.subject)?;
     Ok(event_id)
 }
 
@@ -147,7 +192,7 @@ fn changed_fields(before: Option<&Value>, after: &Value, ignored_fields: &[&str]
 mod tests {
     use super::*;
     use crate::storage::{current_revision, initialize_database};
-    use crate::v2_storage::{initialize_v2_extension, v2_current_revision};
+    use crate::v2_storage::{get_v2_state, initialize_v2_extension, v2_current_revision};
     use tempfile::tempdir;
 
     #[test]
@@ -229,5 +274,89 @@ mod tests {
                 .unwrap()["temperature_millicelsius"],
             47000
         );
+    }
+
+    #[test]
+    fn transactional_observation_rolls_back_atomically() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        let state = json!({"kernel_release": "7.0.0-31-generic"});
+        let mut conn = Connection::open(&database).unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+
+        let result = record_v2_observation_tx(
+            &tx,
+            "core-os",
+            "system:os",
+            &state,
+            "2026-09-20T19:40:00Z",
+            "system",
+            "core_state_discovered",
+            "core_state_changed",
+            "statememory-v2-core",
+            &[],
+        )
+        .unwrap();
+        assert!(result.changed);
+        // Deliberately drop transaction without commit (simulating interruption / fault)
+        drop(tx);
+        drop(conn);
+
+        // State and events must remain completely absent
+        assert!(get_v2_state(&database, "core-os", "system:os")
+            .unwrap()
+            .is_none());
+        assert_eq!(v2_current_revision(&database).unwrap(), 0);
+    }
+
+    #[test]
+    fn concurrent_writers_preserve_atomicity() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let root = tempdir().unwrap();
+        let database = Arc::new(root.path().join("statememory.db"));
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let db = Arc::clone(&database);
+            handles.push(thread::spawn(move || {
+                let state = json!({"thread_id": i, "status": "active"});
+                // Each thread observes its own subject
+                let subject = format!("system:thread_{i}");
+                let res = record_v2_observation(
+                    &db,
+                    "core-threads",
+                    &subject,
+                    &state,
+                    "2026-09-20T20:00:00Z",
+                    "system",
+                    "thread_discovered",
+                    "thread_changed",
+                    "statememory-test",
+                    &[],
+                );
+                assert!(res.is_ok());
+            }));
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        for i in 0..8 {
+            let subject = format!("system:thread_{i}");
+            let st = get_v2_state(&database, "core-threads", &subject).unwrap();
+            assert!(st.is_some());
+            assert_eq!(st.unwrap()["thread_id"], i);
+        }
+        assert_eq!(v2_current_revision(&database).unwrap(), 8);
     }
 }

@@ -272,6 +272,11 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
 }
 
 pub fn record_event(database_path: &Path, event: NewEvent<'_>) -> StorageResult<i64> {
+    let connection = Connection::open(database_path)?;
+    record_event_conn(&connection, event)
+}
+
+pub fn record_event_conn(connection: &Connection, event: NewEvent<'_>) -> StorageResult<i64> {
     let resolved_key = match event.event_key {
         Some(key) => key.to_owned(),
         None => make_event_key(
@@ -284,7 +289,6 @@ pub fn record_event(database_path: &Path, event: NewEvent<'_>) -> StorageResult<
         )?,
     };
 
-    let connection = Connection::open(database_path)?;
     let row: Option<i64> = connection
         .query_row(
             "
@@ -452,6 +456,14 @@ pub fn get_observed_state(
     subject: &str,
 ) -> StorageResult<Option<Value>> {
     let connection = open_database_read_only(database_path)?;
+    get_observed_state_conn(&connection, state_type, subject)
+}
+
+pub fn get_observed_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+) -> StorageResult<Option<Value>> {
     let state_json: Option<String> = connection
         .query_row(
             "
@@ -502,12 +514,22 @@ pub fn put_observed_state(
     observed_at: &str,
     state: &Value,
 ) -> StorageResult<()> {
+    let connection = Connection::open(database_path)?;
+    put_observed_state_conn(&connection, state_type, subject, observed_at, state)
+}
+
+pub fn put_observed_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+    observed_at: &str,
+    state: &Value,
+) -> StorageResult<()> {
     if !state.is_object() {
         return Err(StorageError::Invalid("observed state cannot be null"));
     }
     let state_json = serde_json::to_string(state)?;
     let state_hash = hex_sha256(state_json.as_bytes());
-    let connection = Connection::open(database_path)?;
     connection.execute(
         "
         INSERT INTO observed_states (

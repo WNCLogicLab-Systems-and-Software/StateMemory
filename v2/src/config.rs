@@ -145,6 +145,15 @@ impl From<serde_json::Error> for ConfigError {
 }
 
 pub fn default_config_path() -> PathBuf {
+    if let Some(path) = nonempty_env("STATEMEMORY_CONFIG") {
+        return expand_user_path(Path::new(&path));
+    }
+    if let Some(config_home) = nonempty_env("XDG_CONFIG_HOME") {
+        return PathBuf::from(config_home)
+            .join("logiclab")
+            .join("statememory")
+            .join("config.json");
+    }
     home_dir()
         .join(".config")
         .join("logiclab")
@@ -153,6 +162,15 @@ pub fn default_config_path() -> PathBuf {
 }
 
 pub fn default_database_path() -> PathBuf {
+    if let Some(path) = nonempty_env("STATEMEMORY_DATABASE") {
+        return expand_user_path(Path::new(&path));
+    }
+    if let Some(state_home) = nonempty_env("XDG_STATE_HOME") {
+        return PathBuf::from(state_home)
+            .join("logiclab")
+            .join("statememory")
+            .join("statememory.db");
+    }
     home_dir()
         .join(".local")
         .join("state")
@@ -162,14 +180,44 @@ pub fn default_database_path() -> PathBuf {
 }
 
 pub fn default_projects_root() -> PathBuf {
+    if let Some(path) = nonempty_env("STATEMEMORY_PROJECTS_ROOT") {
+        return expand_user_path(Path::new(&path));
+    }
     home_dir().join("Projects")
 }
 
 pub fn default_generated_root() -> PathBuf {
+    if let Some(path) = nonempty_env("STATEMEMORY_GENERATED_ROOT") {
+        return expand_user_path(Path::new(&path));
+    }
     home_dir()
         .join("Knowledge")
         .join("LogicLab")
         .join("Generated")
+}
+
+pub fn assert_dev_isolation(path: &Path) -> Result<(), ConfigError> {
+    if nonempty_env("STATEMEMORY_ISOLATED").as_deref() == Some("1")
+        || nonempty_env("STATEMEMORY_DEV").as_deref() == Some("1")
+    {
+        let path_str = path.to_string_lossy();
+        let home = home_dir();
+        let prod_db = home.join(".local/state/logiclab/statememory/statememory.db");
+        let prod_cfg = home.join(".config/logiclab/statememory/config.json");
+        let prod_vault = home.join("Knowledge/LogicLab/Generated");
+
+        if path == prod_db
+            || path == prod_cfg
+            || path == prod_vault
+            || path_str.contains("/.local/state/logiclab/statememory/statememory.db")
+            || path_str.contains("/.config/logiclab/statememory/config.json")
+        {
+            return Err(ConfigError::Invalid(
+                "CRITICAL ISOLATION VIOLATION: Execution targeted protected production path in isolated development mode!",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn load_observer_config(
@@ -193,18 +241,24 @@ pub fn load_observer_config(
 
     let provenance = provenance_config_from_json(root.get("provenance"))?;
 
+    let database_path = database_override
+        .map(expand_user_path)
+        .unwrap_or_else(default_database_path);
+    assert_dev_isolation(&database_path)?;
+
+    let generated_root = generated_override
+        .map(expand_user_path)
+        .or_else(|| json_path(root.get("generated_root")))
+        .unwrap_or_else(default_generated_root);
+    assert_dev_isolation(&generated_root)?;
+
     Ok(ObserverConfig {
-        database_path: database_override
-            .map(expand_user_path)
-            .unwrap_or_else(default_database_path),
+        database_path,
         projects_root: projects_override
             .map(expand_user_path)
             .or_else(|| json_path(root.get("projects_root")))
             .unwrap_or_else(default_projects_root),
-        generated_root: generated_override
-            .map(expand_user_path)
-            .or_else(|| json_path(root.get("generated_root")))
-            .unwrap_or_else(default_generated_root),
+        generated_root,
         project_metadata_path: project_metadata_override
             .map(expand_user_path)
             .or_else(|| json_path(root.get("project_metadata_path")))
@@ -459,5 +513,40 @@ mod tests {
         .unwrap();
 
         assert!(load_observer_config(Some(&config_path), None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn dev_isolation_guard_blocks_production_paths() {
+        std::env::set_var("STATEMEMORY_ISOLATED", "1");
+        let prod_db = home_dir().join(".local/state/logiclab/statememory/statememory.db");
+        assert!(assert_dev_isolation(&prod_db).is_err());
+
+        let isolated_db = PathBuf::from("/tmp/statememory-test/state/statememory.db");
+        assert!(assert_dev_isolation(&isolated_db).is_ok());
+        std::env::remove_var("STATEMEMORY_ISOLATED");
+    }
+
+    #[test]
+    fn env_overrides_take_precedence() {
+        std::env::set_var("STATEMEMORY_DATABASE", "/tmp/custom/test.db");
+        std::env::set_var("STATEMEMORY_PROJECTS_ROOT", "/tmp/custom/Projects");
+        std::env::set_var("STATEMEMORY_GENERATED_ROOT", "/tmp/custom/Generated");
+
+        assert_eq!(
+            default_database_path(),
+            PathBuf::from("/tmp/custom/test.db")
+        );
+        assert_eq!(
+            default_projects_root(),
+            PathBuf::from("/tmp/custom/Projects")
+        );
+        assert_eq!(
+            default_generated_root(),
+            PathBuf::from("/tmp/custom/Generated")
+        );
+
+        std::env::remove_var("STATEMEMORY_DATABASE");
+        std::env::remove_var("STATEMEMORY_PROJECTS_ROOT");
+        std::env::remove_var("STATEMEMORY_GENERATED_ROOT");
     }
 }
