@@ -108,6 +108,12 @@ pub fn remove_stale_socket(socket_path: &Path) -> Result<(), IpcSecurityError> {
         return Err(IpcSecurityError::new("socket_wrong_owner"));
     }
 
+    // Attempt connecting to the socket to check if a process is actively listening.
+    // If connection succeeds, the socket is NOT stale; another instance is alive.
+    if UnixStream::connect(socket_path).is_ok() {
+        return Err(IpcSecurityError::new("instance_already_running"));
+    }
+
     fs::remove_file(socket_path).map_err(|_| IpcSecurityError::new("socket_path_not_socket"))?;
     Ok(())
 }
@@ -204,5 +210,31 @@ mod tests {
         assert_eq!(credentials.pid, std::process::id() as i32);
 
         drop(client);
+    }
+
+    #[test]
+    fn remove_stale_socket_distinguishes_active_from_dead_sockets() {
+        let root_dir = tempdir().unwrap();
+        let path = root_dir.path().join("active.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+
+        // Active listener prevents deletion
+        let err = remove_stale_socket(&path).unwrap_err();
+        assert_eq!(err.code, "instance_already_running");
+        assert!(path.exists());
+
+        // Once listener is dropped, socket is dead and safely removed
+        drop(listener);
+        remove_stale_socket(&path).unwrap();
+        assert!(!path.exists());
+
+        // Removing non-existent socket is a safe no-op
+        remove_stale_socket(&path).unwrap();
+
+        // Reject regular files as sockets
+        let reg_file = root_dir.path().join("regular.txt");
+        fs::write(&reg_file, "data").unwrap();
+        let err = remove_stale_socket(&reg_file).unwrap_err();
+        assert_eq!(err.code, "socket_path_not_socket");
     }
 }

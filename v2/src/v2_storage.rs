@@ -8,7 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 2;
+pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2StateRecord {
@@ -16,6 +16,9 @@ pub struct V2StateRecord {
     pub subject: String,
     pub observed_at: String,
     pub state: Value,
+    pub first_observed_at: Option<String>,
+    pub last_changed_at: Option<String>,
+    pub last_verified_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +27,8 @@ pub struct V2CoverageRecord {
     pub coverage_status: String,
     pub observed_at: String,
     pub reason_code: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_attempt_at: Option<String>,
 }
 
 pub struct NewV2Event<'a> {
@@ -68,6 +73,9 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             observed_at TEXT NOT NULL,
             state_json TEXT NOT NULL,
             state_hash TEXT NOT NULL,
+            first_observed_at TEXT,
+            last_changed_at TEXT,
+            last_verified_at TEXT,
             PRIMARY KEY (state_type, subject)
         );
 
@@ -75,7 +83,9 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             collector_id TEXT PRIMARY KEY,
             coverage_status TEXT NOT NULL,
             observed_at TEXT NOT NULL,
-            reason_code TEXT
+            reason_code TEXT,
+            last_success_at TEXT,
+            last_attempt_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS v2_checkpoints (
@@ -116,6 +126,39 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             ));
         }
         Some(current) if current < V2_EXTENSION_SCHEMA_VERSION => {
+            if current < 3 {
+                let _ = connection.execute(
+                    "ALTER TABLE v2_collector_coverage ADD COLUMN last_success_at TEXT",
+                    [],
+                );
+                let _ = connection.execute(
+                    "ALTER TABLE v2_collector_coverage ADD COLUMN last_attempt_at TEXT",
+                    [],
+                );
+                let _ = connection.execute(
+                    "UPDATE v2_collector_coverage SET
+                        last_attempt_at = observed_at,
+                        last_success_at = CASE WHEN coverage_status = 'healthy' THEN observed_at ELSE NULL END
+                     WHERE last_attempt_at IS NULL",
+                    [],
+                );
+                let _ = connection.execute(
+                    "ALTER TABLE v2_states ADD COLUMN first_observed_at TEXT",
+                    [],
+                );
+                let _ =
+                    connection.execute("ALTER TABLE v2_states ADD COLUMN last_changed_at TEXT", []);
+                let _ = connection
+                    .execute("ALTER TABLE v2_states ADD COLUMN last_verified_at TEXT", []);
+                let _ = connection.execute(
+                    "UPDATE v2_states SET
+                        first_observed_at = observed_at,
+                        last_changed_at = observed_at,
+                        last_verified_at = observed_at
+                     WHERE first_observed_at IS NULL",
+                    [],
+                );
+            }
             connection.execute(
                 "UPDATE v2_schema_version SET version = ?",
                 params![V2_EXTENSION_SCHEMA_VERSION],
@@ -199,14 +242,39 @@ pub fn put_v2_state_conn(
     connection.execute(
         "
         INSERT INTO v2_states (
-            state_type, subject, observed_at, state_json, state_hash
-        ) VALUES (?, ?, ?, ?, ?)
+            state_type, subject, observed_at, state_json, state_hash,
+            first_observed_at, last_changed_at, last_verified_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(state_type, subject) DO UPDATE SET
             observed_at = excluded.observed_at,
             state_json = excluded.state_json,
-            state_hash = excluded.state_hash
+            state_hash = excluded.state_hash,
+            last_changed_at = excluded.last_changed_at,
+            last_verified_at = excluded.last_verified_at
         ",
-        params![state_type, subject, observed_at, state_json, state_hash],
+        params![
+            state_type,
+            subject,
+            observed_at,
+            state_json,
+            state_hash,
+            observed_at,
+            observed_at,
+            observed_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn touch_v2_state_verified_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+    verified_at: &str,
+) -> Result<(), StorageError> {
+    connection.execute(
+        "UPDATE v2_states SET last_verified_at = ? WHERE state_type = ? AND subject = ?",
+        params![verified_at, state_type, subject],
     )?;
     Ok(())
 }
@@ -239,30 +307,36 @@ pub fn list_v2_states(
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
-        SELECT state_type, subject, observed_at, state_json
+        SELECT state_type, subject, observed_at, state_json,
+               first_observed_at, last_changed_at, last_verified_at
         FROM v2_states
         WHERE state_type = ?
         ORDER BY subject ASC
         ",
     )?;
     let rows = statement.query_map(params![state_type], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-        ))
+        let observed_at: String = row.get(2)?;
+        let first_observed_at: Option<String> = row.get(4).unwrap_or(None);
+        let last_changed_at: Option<String> = row.get(5).unwrap_or(None);
+        let last_verified_at: Option<String> = row.get(6).unwrap_or(None);
+        let state_json: String = row.get(3)?;
+        let state: Value = serde_json::from_str(&state_json).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        Ok(V2StateRecord {
+            state_type: row.get(0)?,
+            subject: row.get(1)?,
+            observed_at: observed_at.clone(),
+            state,
+            first_observed_at: first_observed_at.or_else(|| Some(observed_at.clone())),
+            last_changed_at: last_changed_at.or_else(|| Some(observed_at.clone())),
+            last_verified_at: last_verified_at.or(Some(observed_at)),
+        })
     })?;
 
     let mut result = Vec::new();
     for row in rows {
-        let (state_type, subject, observed_at, state_json) = row?;
-        result.push(V2StateRecord {
-            state_type,
-            subject,
-            observed_at,
-            state: serde_json::from_str(&state_json)?,
-        });
+        result.push(row?);
     }
     Ok(result)
 }
@@ -271,29 +345,35 @@ pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, St
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
-        SELECT state_type, subject, observed_at, state_json
+        SELECT state_type, subject, observed_at, state_json,
+               first_observed_at, last_changed_at, last_verified_at
         FROM v2_states
         ORDER BY state_type ASC, subject ASC
         ",
     )?;
     let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-        ))
+        let observed_at: String = row.get(2)?;
+        let first_observed_at: Option<String> = row.get(4).unwrap_or(None);
+        let last_changed_at: Option<String> = row.get(5).unwrap_or(None);
+        let last_verified_at: Option<String> = row.get(6).unwrap_or(None);
+        let state_json: String = row.get(3)?;
+        let state: Value = serde_json::from_str(&state_json).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        Ok(V2StateRecord {
+            state_type: row.get(0)?,
+            subject: row.get(1)?,
+            observed_at: observed_at.clone(),
+            state,
+            first_observed_at: first_observed_at.or_else(|| Some(observed_at.clone())),
+            last_changed_at: last_changed_at.or_else(|| Some(observed_at.clone())),
+            last_verified_at: last_verified_at.or(Some(observed_at)),
+        })
     })?;
 
     let mut result = Vec::new();
     for row in rows {
-        let (state_type, subject, observed_at, state_json) = row?;
-        result.push(V2StateRecord {
-            state_type,
-            subject,
-            observed_at,
-            state: serde_json::from_str(&state_json)?,
-        });
+        result.push(row?);
     }
     Ok(result)
 }
@@ -302,17 +382,22 @@ pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, S
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
-        SELECT collector_id, coverage_status, observed_at, reason_code
+        SELECT collector_id, coverage_status, observed_at, reason_code,
+               last_success_at, last_attempt_at
         FROM v2_collector_coverage
         ORDER BY collector_id ASC
         ",
     )?;
     let rows = statement.query_map([], |row| {
+        let observed_at: String = row.get(2)?;
+        let last_attempt_at: Option<String> = row.get(5).unwrap_or(None);
         Ok(V2CoverageRecord {
             collector_id: row.get(0)?,
             coverage_status: row.get(1)?,
-            observed_at: row.get(2)?,
+            observed_at: observed_at.clone(),
             reason_code: row.get(3)?,
+            last_success_at: row.get(4)?,
+            last_attempt_at: last_attempt_at.or(Some(observed_at)),
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>()
@@ -424,17 +509,59 @@ pub fn put_v2_coverage(
     }
 
     let connection = Connection::open(database_path)?;
+    put_v2_coverage_conn(
+        &connection,
+        collector_id,
+        coverage_status,
+        observed_at,
+        reason_code,
+    )
+}
+
+pub fn put_v2_coverage_conn(
+    connection: &Connection,
+    collector_id: &str,
+    coverage_status: &str,
+    observed_at: &str,
+    reason_code: Option<&str>,
+) -> Result<(), StorageError> {
+    validate_v2_label_text(collector_id)
+        .map_err(|_| StorageError::Invalid("invalid V2 collector id"))?;
+    validate_v2_timestamp_text(observed_at)
+        .map_err(|_| StorageError::Invalid("invalid V2 coverage observed_at"))?;
+    if let Some(reason) = reason_code {
+        if reason.is_empty() || reason.len() > 128 || reason.chars().any(char::is_control) {
+            return Err(StorageError::Invalid("invalid V2 coverage reason"));
+        }
+    }
+    if !matches!(coverage_status, "healthy" | "degraded" | "unavailable") {
+        return Err(StorageError::Invalid("invalid V2 coverage status"));
+    }
+
     connection.execute(
         "
         INSERT INTO v2_collector_coverage (
-            collector_id, coverage_status, observed_at, reason_code
-        ) VALUES (?, ?, ?, ?)
+            collector_id, coverage_status, observed_at, reason_code, last_success_at, last_attempt_at
+        ) VALUES (?, ?, ?, ?, CASE WHEN ? = 'healthy' THEN ? ELSE NULL END, ?)
         ON CONFLICT(collector_id) DO UPDATE SET
             coverage_status = excluded.coverage_status,
             observed_at = excluded.observed_at,
-            reason_code = excluded.reason_code
+            reason_code = excluded.reason_code,
+            last_attempt_at = excluded.last_attempt_at,
+            last_success_at = CASE
+                WHEN excluded.coverage_status = 'healthy' THEN excluded.observed_at
+                ELSE v2_collector_coverage.last_success_at
+            END
         ",
-        params![collector_id, coverage_status, observed_at, reason_code],
+        params![
+            collector_id,
+            coverage_status,
+            observed_at,
+            reason_code,
+            coverage_status,
+            observed_at,
+            observed_at,
+        ],
     )?;
     Ok(())
 }
@@ -598,5 +725,73 @@ mod tests {
         assert_eq!(list_v2_states(&database, "core").unwrap().len(), 1);
         assert!(list_observed_states(&database, "core").unwrap().is_empty());
         assert_eq!(current_revision(&database).unwrap(), 0);
+    }
+
+    #[test]
+    fn coverage_preserves_last_success_at_on_degraded_scans() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        // 1. Initial healthy scan
+        put_v2_coverage(
+            &database,
+            "core-os",
+            "healthy",
+            "2026-11-26T01:00:00Z",
+            None,
+        )
+        .unwrap();
+
+        let records = list_v2_coverage(&database).unwrap();
+        let os = records
+            .iter()
+            .find(|r| r.collector_id == "core-os")
+            .unwrap();
+        assert_eq!(os.coverage_status, "healthy");
+        assert_eq!(os.last_success_at.as_deref(), Some("2026-11-26T01:00:00Z"));
+        assert_eq!(os.last_attempt_at.as_deref(), Some("2026-11-26T01:00:00Z"));
+        assert_eq!(os.reason_code, None);
+
+        // 2. Subsequent degraded scan: records attempt and reason, but PRESERVES last_success_at
+        put_v2_coverage(
+            &database,
+            "core-os",
+            "degraded",
+            "2026-11-26T02:00:00Z",
+            Some("timeout"),
+        )
+        .unwrap();
+
+        let records = list_v2_coverage(&database).unwrap();
+        let os = records
+            .iter()
+            .find(|r| r.collector_id == "core-os")
+            .unwrap();
+        assert_eq!(os.coverage_status, "degraded");
+        assert_eq!(os.last_success_at.as_deref(), Some("2026-11-26T01:00:00Z"));
+        assert_eq!(os.last_attempt_at.as_deref(), Some("2026-11-26T02:00:00Z"));
+        assert_eq!(os.reason_code.as_deref(), Some("timeout"));
+
+        // 3. Recovery to healthy updates last_success_at
+        put_v2_coverage(
+            &database,
+            "core-os",
+            "healthy",
+            "2026-11-26T03:00:00Z",
+            None,
+        )
+        .unwrap();
+
+        let records = list_v2_coverage(&database).unwrap();
+        let os = records
+            .iter()
+            .find(|r| r.collector_id == "core-os")
+            .unwrap();
+        assert_eq!(os.coverage_status, "healthy");
+        assert_eq!(os.last_success_at.as_deref(), Some("2026-11-26T03:00:00Z"));
+        assert_eq!(os.last_attempt_at.as_deref(), Some("2026-11-26T03:00:00Z"));
+        assert_eq!(os.reason_code, None);
     }
 }

@@ -1,6 +1,7 @@
 use crate::storage::StorageError;
 use crate::v2_storage::{
-    delete_v2_state_conn, get_v2_state_conn, put_v2_state_conn, record_v2_event_conn, NewV2Event,
+    delete_v2_state_conn, get_v2_state_conn, put_v2_state_conn, record_v2_event_conn,
+    touch_v2_state_verified_conn, NewV2Event,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Map, Value};
@@ -59,6 +60,7 @@ pub fn record_v2_observation_tx(
 ) -> Result<V2ObservationResult, StorageError> {
     let previous = get_v2_state_conn(conn, state_type, subject)?;
     if previous.as_ref() == Some(state) {
+        touch_v2_state_verified_conn(conn, state_type, subject, observed_at)?;
         return Ok(V2ObservationResult {
             changed: false,
             event_id: None,
@@ -358,5 +360,102 @@ mod tests {
             assert_eq!(st.unwrap()["thread_id"], i);
         }
         assert_eq!(v2_current_revision(&database).unwrap(), 8);
+    }
+
+    #[test]
+    fn state_timestamps_track_first_observed_last_changed_and_last_verified() {
+        use crate::v2_storage::list_v2_states;
+
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        // 1. First discovery at T1
+        let state1 = json!({"status": "running", "workers": 4});
+        let res1 = record_v2_observation(
+            &database,
+            "core-engine",
+            "service:main",
+            &state1,
+            "2026-11-26T01:00:00Z",
+            "system",
+            "engine_discovered",
+            "engine_changed",
+            "test",
+            &[],
+        )
+        .unwrap();
+        assert!(res1.changed);
+
+        let records = list_v2_states(&database, "core-engine").unwrap();
+        assert_eq!(records.len(), 1);
+        let rec = &records[0];
+        assert_eq!(
+            rec.first_observed_at.as_deref(),
+            Some("2026-11-26T01:00:00Z")
+        );
+        assert_eq!(rec.last_changed_at.as_deref(), Some("2026-11-26T01:00:00Z"));
+        assert_eq!(
+            rec.last_verified_at.as_deref(),
+            Some("2026-11-26T01:00:00Z")
+        );
+
+        // 2. Verification with identical state at T2: no change, but updates last_verified_at!
+        let res2 = record_v2_observation(
+            &database,
+            "core-engine",
+            "service:main",
+            &state1,
+            "2026-11-26T02:00:00Z",
+            "system",
+            "engine_discovered",
+            "engine_changed",
+            "test",
+            &[],
+        )
+        .unwrap();
+        assert!(!res2.changed);
+
+        let records = list_v2_states(&database, "core-engine").unwrap();
+        let rec = &records[0];
+        assert_eq!(
+            rec.first_observed_at.as_deref(),
+            Some("2026-11-26T01:00:00Z")
+        );
+        assert_eq!(rec.last_changed_at.as_deref(), Some("2026-11-26T01:00:00Z"));
+        assert_eq!(
+            rec.last_verified_at.as_deref(),
+            Some("2026-11-26T02:00:00Z")
+        );
+
+        // 3. Meaningful change at T3: updates last_changed_at and last_verified_at, preserves first_observed_at
+        let state2 = json!({"status": "running", "workers": 8});
+        let res3 = record_v2_observation(
+            &database,
+            "core-engine",
+            "service:main",
+            &state2,
+            "2026-11-26T03:00:00Z",
+            "system",
+            "engine_discovered",
+            "engine_changed",
+            "test",
+            &[],
+        )
+        .unwrap();
+        assert!(res3.changed);
+
+        let records = list_v2_states(&database, "core-engine").unwrap();
+        let rec = &records[0];
+        assert_eq!(
+            rec.first_observed_at.as_deref(),
+            Some("2026-11-26T01:00:00Z")
+        );
+        assert_eq!(rec.last_changed_at.as_deref(), Some("2026-11-26T03:00:00Z"));
+        assert_eq!(
+            rec.last_verified_at.as_deref(),
+            Some("2026-11-26T03:00:00Z")
+        );
     }
 }
