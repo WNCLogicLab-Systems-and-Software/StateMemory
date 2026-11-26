@@ -168,6 +168,9 @@ fn render_bear_changes(config: &ObserverConfig, stop: &AtomicBool, render_stop: 
 }
 
 fn startup_collectors(config: &ObserverConfig) -> Vec<&'static str> {
+    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
+        return Vec::new();
+    }
     let mut collectors = vec!["projects"];
     if config.provenance.project_descriptors {
         collectors.push("project-descriptors");
@@ -234,6 +237,7 @@ mod tests {
                 project_descriptors: false,
                 ..ProvenanceConfig::default()
             },
+            profiles: crate::profile::ALL_PROFILES.to_vec(),
         }
     }
 

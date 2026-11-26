@@ -42,8 +42,20 @@ impl AdapterOutcome {
         }
     }
 
+    pub fn disabled(reason_code: &'static str) -> Self {
+        Self {
+            status: "disabled",
+            reason_code: Some(reason_code),
+            metrics: None,
+        }
+    }
+
     pub fn is_healthy(&self) -> bool {
         self.status == "healthy"
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.status == "disabled"
     }
 
     pub fn to_json(&self) -> Value {
@@ -193,37 +205,52 @@ where
         Err(_) => AdapterOutcome::failed("core_v2_scan_failed"),
     };
 
-    let developer = match run_developer_scan_deferred_snapshot(database_path, observed_at) {
-        Ok(result) => AdapterOutcome::healthy(developer_metrics(&result)),
-        Err(_) => AdapterOutcome::failed("developer_v2_scan_failed"),
+    let developer = if config.is_profile_enabled(crate::profile::Profile::Developer) {
+        match run_developer_scan_deferred_snapshot(database_path, observed_at) {
+            Ok(result) => AdapterOutcome::healthy(developer_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("developer_v2_scan_failed"),
+        }
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
     };
 
-    let toolchain = match run_toolchain_scan_deferred_snapshot(
-        database_path,
-        observed_at,
-        overrides.mise_executable,
-    ) {
-        Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
-        Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
+    let toolchain = if config.is_profile_enabled(crate::profile::Profile::Developer) {
+        match run_toolchain_scan_deferred_snapshot(
+            database_path,
+            observed_at,
+            overrides.mise_executable,
+        ) {
+            Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
+        }
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
     };
 
     let context_snapshot = overrides
         .context_snapshot_path
         .map(PathBuf::from)
         .unwrap_or_else(default_context_snapshot_path);
-    let context =
+    let context = if config.is_profile_enabled(crate::profile::Profile::PersonalDesktop) {
         match run_context_scan_deferred_snapshot(database_path, &context_snapshot, observed_at) {
             Ok(result) => AdapterOutcome::healthy(context_metrics(&result)),
             Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
-        };
+        }
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
+    };
 
-    let local_ai = match run_local_ai_scan_deferred_snapshot(
-        database_path,
-        observed_at,
-        overrides.curl_executable,
-    ) {
-        Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
-        Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
+    let local_ai = if config.is_profile_enabled(crate::profile::Profile::Ai) {
+        match run_local_ai_scan_deferred_snapshot(
+            database_path,
+            observed_at,
+            overrides.curl_executable,
+        ) {
+            Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
+        }
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
     };
 
     let semantic = render_reconciliation_semantic_views_safely(
@@ -276,7 +303,19 @@ where
         AdapterOutcome::failed("no_v2_adapter_succeeded")
     };
 
-    let adapter_health = [
+    let any_failed = [
+        compatibility.status == "failed",
+        core.status == "failed",
+        developer.status == "failed",
+        toolchain.status == "failed",
+        context.status == "failed",
+        local_ai.status == "failed",
+        v2_snapshot.status == "failed",
+    ]
+    .iter()
+    .any(|failed| *failed);
+
+    let any_healthy = [
         compatibility.is_healthy(),
         core.is_healthy(),
         developer.is_healthy(),
@@ -284,14 +323,18 @@ where
         context.is_healthy(),
         local_ai.is_healthy(),
         v2_snapshot.is_healthy(),
-    ];
-    let healthy_count = adapter_health.iter().filter(|healthy| **healthy).count();
-    let overall_status = if healthy_count == adapter_health.len() {
-        "healthy"
-    } else if healthy_count == 0 {
-        "failed"
+    ]
+    .iter()
+    .any(|healthy| *healthy);
+
+    let overall_status = if any_failed {
+        if any_healthy {
+            "degraded"
+        } else {
+            "failed"
+        }
     } else {
-        "degraded"
+        "healthy"
     };
 
     Ok(ReconciliationResult {
@@ -433,6 +476,7 @@ mod tests {
             generated_root: root.path().join("Generated"),
             project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
+            profiles: crate::profile::ALL_PROFILES.to_vec(),
         };
 
         let result = run_reconciliation(&database, &config, "not-a-timestamp", Some(""));
@@ -541,6 +585,7 @@ mod tests {
                 project_descriptors: false,
                 ..ProvenanceConfig::default()
             },
+            profiles: crate::profile::ALL_PROFILES.to_vec(),
         };
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);
@@ -617,5 +662,50 @@ mod tests {
         assert_eq!(value["adapters"]["local-ai-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["snapshot-v2"]["status"], "healthy");
         assert_eq!(value["authority"], "observation-only");
+    }
+
+    #[test]
+    fn disabled_profiles_prevent_adapter_execution_pre_collection() {
+        use crate::config::ProvenanceConfig;
+        use crate::profile::Profile;
+        use tempfile::tempdir;
+
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        let config = ObserverConfig {
+            database_path: database.clone(),
+            projects_root: root.path().join("Projects"),
+            generated_root: root.path().join("Generated"),
+            project_metadata_path: root.path().join("projects.json"),
+            provenance: ProvenanceConfig::default(),
+            // Only Core profile is enabled!
+            profiles: vec![Profile::Core],
+        };
+        let paths = core_paths(root.path());
+        seed_minimal_core(&paths);
+
+        let result = run_reconciliation_with_core_paths(
+            &database,
+            &config,
+            "2026-11-26T04:00:00Z",
+            None,
+            &paths,
+            ReconcileSourceOverrides::default(),
+        )
+        .unwrap();
+
+        // Core ran
+        assert!(result.core.is_healthy());
+        // Developer, toolchain, context, local_ai were PRE-COLLECTION FILTERED and disabled!
+        assert!(result.developer.is_disabled());
+        assert_eq!(result.developer.reason_code, Some("profile_disabled"));
+        assert!(result.toolchain.is_disabled());
+        assert_eq!(result.toolchain.reason_code, Some("profile_disabled"));
+        assert!(result.context.is_disabled());
+        assert_eq!(result.context.reason_code, Some("profile_disabled"));
+        assert!(result.local_ai.is_disabled());
+        assert_eq!(result.local_ai.reason_code, Some("profile_disabled"));
+        // Overall status is healthy because no adapter failed
+        assert_eq!(result.overall_status, "healthy");
     }
 }

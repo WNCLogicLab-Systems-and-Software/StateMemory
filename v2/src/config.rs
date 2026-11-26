@@ -37,9 +37,14 @@ pub struct ObserverConfig {
     pub generated_root: PathBuf,
     pub project_metadata_path: PathBuf,
     pub provenance: ProvenanceConfig,
+    pub profiles: Vec<crate::profile::Profile>,
 }
 
 impl ObserverConfig {
+    pub fn is_profile_enabled(&self, profile: crate::profile::Profile) -> bool {
+        self.profiles.contains(&profile)
+    }
+
     pub fn export_root(&self) -> PathBuf {
         self.database_path
             .parent()
@@ -264,7 +269,31 @@ pub fn load_observer_config(
             .or_else(|| json_path(root.get("project_metadata_path")))
             .unwrap_or_else(|| default_config_path().with_file_name("projects.json")),
         provenance,
+        profiles: profiles_from_json(root.get("profiles")),
     })
+}
+
+fn profiles_from_json(value: Option<&serde_json::Value>) -> Vec<crate::profile::Profile> {
+    match value {
+        Some(serde_json::Value::Array(items)) => {
+            let mut list = Vec::new();
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    if let Some(p) = crate::profile::Profile::parse(s) {
+                        if !list.contains(&p) {
+                            list.push(p);
+                        }
+                    }
+                }
+            }
+            if list.is_empty() {
+                crate::profile::DEFAULT_PROFILES.to_vec()
+            } else {
+                list
+            }
+        }
+        _ => crate::profile::DEFAULT_PROFILES.to_vec(),
+    }
 }
 
 pub fn config_history_start(config_path: Option<&Path>) -> Result<Option<String>, ConfigError> {
@@ -434,6 +463,7 @@ mod tests {
             generated_root: root.path().join("Generated"),
             project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
+            profiles: crate::profile::ALL_PROFILES.to_vec(),
         };
         assert_eq!(config.export_root(), root.path().join("state/export"));
     }

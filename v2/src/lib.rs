@@ -29,6 +29,7 @@ pub mod live_server;
 pub mod local_ai_scan;
 pub mod observation;
 pub mod obsidian_semantics;
+pub mod profile;
 pub mod project_metadata;
 pub mod project_outcome;
 pub mod project_views;
@@ -52,30 +53,7 @@ pub mod v2_protocol;
 pub mod v2_snapshot;
 pub mod v2_storage;
 
-/// StateMemory ingestion profiles.
-///
-/// Profiles are additive. `Core` is expected to be enabled for every installation.
-/// Profiles choose collectors; they never relax privacy or authority boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Profile {
-    Core,
-    PersonalDesktop,
-    Developer,
-    Gaming,
-    Ai,
-}
-
-impl Profile {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Core => "core",
-            Self::PersonalDesktop => "personal-desktop",
-            Self::Developer => "developer",
-            Self::Gaming => "gaming",
-            Self::Ai => "ai",
-        }
-    }
-}
+pub use profile::{Profile, ALL_PROFILES, DEFAULT_PROFILES};
 
 /// Static identity for the migration-era daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,9 +70,6 @@ pub const BUILD_INFO: BuildInfo = BuildInfo {
     daemon: "statememoryd",
     authority: "observation-only",
 };
-
-/// Default profile set for the V2 foundation.
-pub const DEFAULT_PROFILES: &[Profile] = &[Profile::Core];
 
 #[cfg(test)]
 mod tests {

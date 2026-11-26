@@ -365,6 +365,7 @@ mod tests {
                 rustup_root: Some(root.join("rustup")),
                 ..ProvenanceConfig::default()
             },
+            profiles: crate::profile::ALL_PROFILES.to_vec(),
         }
     }
 

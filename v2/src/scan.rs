@@ -758,6 +758,7 @@ mod tests {
                 project_descriptors: false,
                 ..ProvenanceConfig::default()
             },
+            profiles: crate::profile::ALL_PROFILES.to_vec(),
         }
     }
 
