@@ -345,6 +345,8 @@ pub fn load_observer_config(
 
     let database_path = database_override
         .map(expand_user_path)
+        .or_else(|| json_path(root.get("database_path")))
+        .or_else(|| json_path(root.get("database")))
         .unwrap_or_else(default_database_path);
     assert_dev_isolation(&database_path)?;
 
@@ -354,11 +356,19 @@ pub fn load_observer_config(
         .unwrap_or_else(default_generated_root);
     assert_dev_isolation(&generated_root)?;
 
-    let first_run_notice_acknowledged = root
-        .get("first_run_notice_acknowledged")
-        .or_else(|| root.get("privacy_acknowledged"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let is_legacy = root.get("profiles").is_none()
+        && (root.get("provenance").is_some() || root.get("projects_root").is_some());
+
+    let first_run_notice_acknowledged = if is_legacy {
+        true
+    } else {
+        root.get("first_run_notice_acknowledged")
+            .or_else(|| root.get("privacy_acknowledged"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+
+    let profiles = profiles_from_json(root.get("profiles"))?;
 
     Ok(ObserverConfig {
         database_path,
@@ -372,9 +382,28 @@ pub fn load_observer_config(
             .or_else(|| json_path(root.get("project_metadata_path")))
             .unwrap_or_else(|| default_config_path().with_file_name("projects.json")),
         provenance,
-        profiles: profiles_from_json(root.get("profiles"))?,
+        profiles,
         first_run_notice_acknowledged,
     })
+}
+
+pub fn enforce_privacy_consent(
+    config: &ObserverConfig,
+    cli_acknowledged: bool,
+) -> Result<(), ConfigError> {
+    if config.first_run_notice_acknowledged || cli_acknowledged {
+        return Ok(());
+    }
+    let non_core = config
+        .profiles
+        .iter()
+        .any(|p| *p != crate::profile::Profile::Core);
+    if non_core {
+        return Err(ConfigError::InvalidMessage(
+            "First-run privacy disclosure and confirmation required before collecting non-core profiles. Pass --acknowledge-privacy or set \"first_run_notice_acknowledged\": true in config.json.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn profiles_from_json(

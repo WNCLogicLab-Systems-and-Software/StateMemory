@@ -68,6 +68,7 @@ pub enum ScanError {
     Snapshot(SnapshotError),
     ProjectMetadata(ProjectMetadataError),
     View(std::io::Error),
+    Lock(crate::database_lock::DatabaseLockError),
 }
 
 impl fmt::Display for ScanError {
@@ -77,6 +78,7 @@ impl fmt::Display for ScanError {
             Self::Snapshot(error) => write!(formatter, "{error}"),
             Self::ProjectMetadata(error) => write!(formatter, "{error}"),
             Self::View(error) => write!(formatter, "{error}"),
+            Self::Lock(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -104,6 +106,12 @@ impl From<ProjectMetadataError> for ScanError {
 impl From<std::io::Error> for ScanError {
     fn from(value: std::io::Error) -> Self {
         Self::View(value)
+    }
+}
+
+impl From<crate::database_lock::DatabaseLockError> for ScanError {
+    fn from(value: crate::database_lock::DatabaseLockError) -> Self {
+        Self::Lock(value)
     }
 }
 
@@ -197,6 +205,7 @@ pub fn run_scan_with_specs(
     runtime_search_path: Option<&str>,
     runtime_specs: &[RuntimeSpec],
 ) -> Result<ScanResult, ScanError> {
+    let _op_lock = crate::database_lock::acquire_operation_lock(database_path)?;
     if !config.is_profile_enabled(crate::profile::Profile::Developer) {
         initialize_database(database_path)?;
         return Ok(ScanResult {
@@ -256,18 +265,23 @@ pub fn run_scan_with_specs(
     let mut changes = 0_usize;
 
     for project in &projects {
+        let mut project = project.clone();
         let subject = project
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_owned();
         if subject.is_empty() {
             continue;
+        }
+        if let Ok(Some(prev)) = get_observed_state(database_path, "project", &subject) {
+            crate::collectors::project::merge_last_known_good_git(&mut project, &prev);
         }
         let outcome = record_observation(
             database_path,
             "project",
-            subject,
-            project,
+            &subject,
+            &project,
             observed_at,
             "project",
             "project_discovered",

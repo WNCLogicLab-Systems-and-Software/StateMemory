@@ -14,6 +14,13 @@ pub struct V2HistorySummary {
 }
 
 pub fn summarize_v2_history(database_path: &Path) -> Result<V2HistorySummary, StorageError> {
+    summarize_v2_history_with_profiles(database_path, None)
+}
+
+pub fn summarize_v2_history_with_profiles(
+    database_path: &Path,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> Result<V2HistorySummary, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
@@ -56,6 +63,13 @@ pub fn summarize_v2_history(database_path: &Path) -> Result<V2HistorySummary, St
 
     for row in rows {
         let (occurred_at, event_type, category, source) = row?;
+        if let Some(profs) = profiles {
+            if !crate::profile::is_state_authorized(profs, &category)
+                && !crate::profile::is_state_authorized(profs, &event_type)
+            {
+                continue;
+            }
+        }
         total += 1;
         if first.is_none() {
             first = Some(occurred_at.clone());

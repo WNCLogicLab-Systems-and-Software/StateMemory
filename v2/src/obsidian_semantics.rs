@@ -26,6 +26,7 @@ enum SemanticType {
     SetupHistory,
     Daily,
     AiOsEvidence,
+    GamingContext,
     BearDashboard,
     BearRuntime,
     BearAuthority,
@@ -47,6 +48,7 @@ impl SemanticType {
             Self::SetupHistory => "setup-history",
             Self::Daily => "daily",
             Self::AiOsEvidence => "ai-os-evidence",
+            Self::GamingContext => "gaming-context",
             Self::BearDashboard => "bear-dashboard",
             Self::BearRuntime => "bear-runtime",
             Self::BearAuthority => "bear-authority",
@@ -397,6 +399,49 @@ fn render_reconciliation_semantic_views(
         generated_files += 1;
     }
 
+    let gaming_states = list_v2_states(database_path, "gaming_platform").unwrap_or_default();
+    let has_gaming = !gaming_states.is_empty()
+        || !list_v2_states(database_path, "gaming_compatibility")
+            .unwrap_or_default()
+            .is_empty()
+        || !list_v2_states(database_path, "gaming_proton")
+            .unwrap_or_default()
+            .is_empty()
+        || !list_v2_states(database_path, "gaming_wine")
+            .unwrap_or_default()
+            .is_empty();
+    if has_gaming {
+        let gaming_path = generated_root.join("Systems").join("Gaming Context.md");
+        let gaming_body = format!(
+            "# 🎮 Gaming Context & Performance Baselines\n\n\
+            Observed gaming platforms, compatibility layers, and hardware acceleration on this workstation.\n\n\
+            ## Observed Evidence\n\
+            - Total observed gaming records: {}\n\
+            - Last verified: {}\n\n\
+            ## Navigation\n\
+            - [[Generated/Computer Map.canvas|Computer Map Canvas]]\n\
+            - [[Generated/Systems/Kubuntu Workstation|Kubuntu Workstation]]\n",
+            gaming_states.len(),
+            observed_at
+        );
+        if write_owned_semantic_page(
+            &gaming_path,
+            Frontmatter {
+                semantic_type: Some(SemanticType::GamingContext),
+                observed_at,
+                id: Some("systems:gaming-context"),
+                version: Some("2.0.0-preview"),
+                last_verified: Some(observed_at),
+                status: Some("healthy"),
+                ..Frontmatter::default()
+            },
+            &gaming_body,
+            &mut touched,
+        )? {
+            generated_files += 1;
+        }
+    }
+
     for (relative, semantic_type) in [
         ("Dashboard.md", SemanticType::BearDashboard),
         ("Systems/BEAR Runtime.md", SemanticType::BearRuntime),
@@ -723,110 +768,7 @@ fn category_filename(category: &str) -> String {
 }
 
 fn state_memory_base() -> &'static str {
-    r#"filters:
-  and:
-    - 'sm_schema == "statememory.obsidian.v1"'
-    - 'sm_generated == true'
-properties:
-  sm_id:
-    displayName: "ID"
-  sm_version:
-    displayName: "Version"
-  sm_last_verified:
-    displayName: "Last verified"
-  sm_type:
-    displayName: "Type"
-  sm_project:
-    displayName: "Project"
-  sm_category:
-    displayName: "Category"
-  sm_status:
-    displayName: "Status"
-  sm_project_types:
-    displayName: "Project types"
-  sm_runtime:
-    displayName: "Runtime"
-  sm_runtime_kind:
-    displayName: "Runtime kind"
-  sm_manager:
-    displayName: "Manager"
-  sm_scope:
-    displayName: "Scope"
-  sm_active_on_path:
-    displayName: "On PATH"
-  sm_date:
-    displayName: "Date"
-  sm_domain:
-    displayName: "Domain"
-  sm_context_coverage:
-    displayName: "Context coverage"
-  sm_toolchain_coverage:
-    displayName: "Toolchain coverage"
-  sm_observed_at:
-    displayName: "Observed"
-views:
-  - type: table
-    name: "Projects"
-    filters:
-      or:
-        - 'sm_type == "project"'
-        - 'sm_type == "project-dashboard"'
-        - 'sm_type == "project-category"'
-    order:
-      - file.name
-      - sm_project
-      - sm_category
-      - sm_status
-      - sm_project_types
-      - sm_observed_at
-  - type: table
-    name: "Runtimes"
-    filters:
-      and:
-        - 'sm_type == "runtime"'
-    order:
-      - file.name
-      - sm_runtime
-      - sm_runtime_kind
-      - sm_manager
-      - sm_scope
-      - sm_active_on_path
-      - sm_project
-      - sm_observed_at
-  - type: table
-    name: "Systems"
-    filters:
-      or:
-        - 'sm_type == "workstation"'
-        - 'sm_type == "provenance"'
-        - 'sm_type == "setup-history"'
-    order:
-      - file.name
-      - sm_type
-      - sm_observed_at
-  - type: table
-    name: "Daily"
-    filters:
-      and:
-        - 'sm_type == "daily"'
-    order:
-      - file.name
-      - sm_date
-      - sm_observed_at
-  - type: table
-    name: "AI OS"
-    filters:
-      or:
-        - 'sm_type == "ai-os-evidence"'
-        - 'sm_domain == "bear"'
-    order:
-      - file.name
-      - sm_type
-      - sm_domain
-      - sm_context_coverage
-      - sm_toolchain_coverage
-      - sm_observed_at
-"#
+    crate::vault_provision::statememory_base_content()
 }
 
 fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {

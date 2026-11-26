@@ -16,14 +16,38 @@ pub struct BoundedCommandResult {
     pub overflow: bool,
 }
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+fn kill_child_and_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        unsafe {
+            let _ = libc::killpg(pid, libc::SIGKILL);
+            let _ = libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Runs a command with a strict timeout and output size limit.
 /// Output is capped at `max_bytes` on both stdout and stderr.
-/// Child processes are terminated cleanly on timeout or overflow.
+/// Child processes and all descendants in their process group are terminated cleanly on timeout or overflow.
 pub fn run_bounded(
     mut command: Command,
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<BoundedCommandResult, std::io::Error> {
+    #[cfg(unix)]
+    unsafe {
+        command.pre_exec(|| {
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,15 +88,13 @@ pub fn run_bounded(
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_child_and_group(&mut child);
                     break;
                 }
                 thread::sleep(poll_interval);
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_and_group(&mut child);
                 return Err(e);
             }
         }

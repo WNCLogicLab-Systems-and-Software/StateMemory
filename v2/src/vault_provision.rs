@@ -163,6 +163,10 @@ pub fn statememory_base_content() -> &'static str {
 properties:
   sm_id:
     displayName: "ID"
+  sm_version:
+    displayName: "Version"
+  sm_last_verified:
+    displayName: "Last verified"
   sm_type:
     displayName: "Type"
   sm_project:
@@ -171,14 +175,26 @@ properties:
     displayName: "Category"
   sm_status:
     displayName: "Status"
+  sm_project_types:
+    displayName: "Project types"
   sm_runtime:
     displayName: "Runtime"
   sm_runtime_kind:
     displayName: "Runtime kind"
   sm_manager:
     displayName: "Manager"
+  sm_scope:
+    displayName: "Scope"
+  sm_active_on_path:
+    displayName: "On PATH"
   sm_date:
     displayName: "Date"
+  sm_domain:
+    displayName: "Domain"
+  sm_context_coverage:
+    displayName: "Context coverage"
+  sm_toolchain_coverage:
+    displayName: "Toolchain coverage"
   sm_observed_at:
     displayName: "Observed"
 views:
@@ -188,11 +204,28 @@ views:
       or:
         - 'sm_type == "project"'
         - 'sm_type == "project-dashboard"'
+        - 'sm_type == "project-category"'
+    order:
+      - file.name
+      - sm_project
+      - sm_category
+      - sm_status
+      - sm_project_types
+      - sm_observed_at
   - type: table
     name: "Runtimes"
     filters:
       and:
         - 'sm_type == "runtime"'
+    order:
+      - file.name
+      - sm_runtime
+      - sm_runtime_kind
+      - sm_manager
+      - sm_scope
+      - sm_active_on_path
+      - sm_project
+      - sm_observed_at
   - type: table
     name: "Systems"
     filters:
@@ -200,11 +233,32 @@ views:
         - 'sm_type == "workstation"'
         - 'sm_type == "provenance"'
         - 'sm_type == "setup-history"'
+    order:
+      - file.name
+      - sm_type
+      - sm_observed_at
   - type: table
     name: "Daily"
     filters:
       and:
         - 'sm_type == "daily"'
+    order:
+      - file.name
+      - sm_date
+      - sm_observed_at
+  - type: table
+    name: "AI OS"
+    filters:
+      or:
+        - 'sm_type == "ai-os-evidence"'
+        - 'sm_domain == "bear"'
+    order:
+      - file.name
+      - sm_type
+      - sm_domain
+      - sm_context_coverage
+      - sm_toolchain_coverage
+      - sm_observed_at
 "#
 }
 
@@ -271,33 +325,65 @@ pub fn provision_vault(
     fs::create_dir_all(&daily_dir)?;
 
     // 3. Native Obsidian Bases (.base)
+    let mut manifest = crate::generated_manifest::GeneratedManifest::load(&generated_root);
+    let now = crate::generated_manifest::utc_now();
+
     let sm_base = views_dir.join("StateMemory.base");
     if !sm_base.exists() {
-        fs::write(&sm_base, statememory_base_content())?;
+        let content = statememory_base_content();
+        fs::write(&sm_base, content)?;
+        manifest.record_file(
+            Path::new("Views/StateMemory.base"),
+            content.as_bytes(),
+            "base:statememory",
+            "core",
+            &now,
+        );
         created_files.push(sm_base.to_string_lossy().into_owned());
     }
 
     let proj_base = views_dir.join("Projects.base");
     if !proj_base.exists() {
-        fs::write(&proj_base, projects_base_content())?;
+        let content = projects_base_content();
+        fs::write(&proj_base, content)?;
+        manifest.record_file(
+            Path::new("Views/Projects.base"),
+            content.as_bytes(),
+            "base:projects",
+            "developer",
+            &now,
+        );
         created_files.push(proj_base.to_string_lossy().into_owned());
     }
 
     let run_base = views_dir.join("Runtimes.base");
     if !run_base.exists() {
-        fs::write(&run_base, runtimes_base_content())?;
+        let content = runtimes_base_content();
+        fs::write(&run_base, content)?;
+        manifest.record_file(
+            Path::new("Views/Runtimes.base"),
+            content.as_bytes(),
+            "base:runtimes",
+            "developer",
+            &now,
+        );
         created_files.push(run_base.to_string_lossy().into_owned());
     }
 
     // 4. Start Here.md
     let start_here = generated_root.join("Start Here.md");
     if !start_here.exists() {
-        let content = r#"---
+        let content = format!(
+            r#"---
 sm_schema: "statememory.obsidian.v1"
+sm_source: "statememory"
 sm_type: "orientation"
 sm_id: "orientation:start-here"
+sm_version: "2.0.0-preview"
 sm_status: "healthy"
 sm_generated: true
+sm_observed_at: "{now}"
+sm_last_verified: "{now}"
 ---
 
 # 🧭 StateMemory Knowledge Base
@@ -317,18 +403,78 @@ Welcome to your local-first computer diagnostics, developer intelligence, and vi
 - [[Generated/Views/StateMemory.base|Unified StateMemory Base]]
 - [[Generated/Views/Projects.base|Projects Base]]
 - [[Generated/Views/Runtimes.base|Runtimes Base]]
-"#;
-        fs::write(&start_here, content)?;
+"#
+        );
+        fs::write(&start_here, &content)?;
+        manifest.record_file(
+            Path::new("Start Here.md"),
+            content.as_bytes(),
+            "orientation:start-here",
+            "core",
+            &now,
+        );
         created_files.push(start_here.to_string_lossy().into_owned());
+    }
+
+    // 5. Systems/Gaming Context.md (when Gaming profile enabled)
+    if active_profiles.contains(&Profile::Gaming) {
+        let gaming_context = systems_dir.join("Gaming Context.md");
+        if !gaming_context.exists() {
+            let content = format!(
+                r#"---
+sm_schema: "statememory.obsidian.v1"
+sm_source: "statememory"
+sm_type: "gaming-context"
+sm_id: "systems:gaming-context"
+sm_version: "2.0.0-preview"
+sm_status: "healthy"
+sm_generated: true
+sm_observed_at: "{now}"
+sm_last_verified: "{now}"
+---
+
+# 🎮 Gaming Context
+
+Hardware acceleration, Proton compatibility runtimes, and local gaming platform evidence observed on this workstation.
+
+## Observed Platforms & Runtimes
+- Steam & Proton compatibility runtimes
+- Wine subsystem environments
+- Vulkan and OpenGL hardware acceleration layers
+
+## Navigation
+- [[Generated/Computer Map.canvas|Computer Map Canvas]]
+- [[Generated/Systems/Kubuntu Workstation|Kubuntu Workstation]]
+"#
+            );
+            fs::write(&gaming_context, &content)?;
+            manifest.record_file(
+                Path::new("Systems/Gaming Context.md"),
+                content.as_bytes(),
+                "systems:gaming-context",
+                "gaming",
+                &now,
+            );
+            created_files.push(gaming_context.to_string_lossy().into_owned());
+        }
     }
 
     // 5. Computer Map.canvas
     let canvas_path = generated_root.join("Computer Map.canvas");
     if !canvas_path.exists() {
         let canvas_content = computer_map_canvas_content_with_profiles(active_profiles);
-        fs::write(&canvas_path, canvas_content)?;
+        fs::write(&canvas_path, &canvas_content)?;
+        manifest.record_file(
+            Path::new("Computer Map.canvas"),
+            canvas_content.as_bytes(),
+            "canvas:computer-map",
+            "core",
+            &now,
+        );
         created_files.push(canvas_path.to_string_lossy().into_owned());
     }
+
+    let _ = manifest.save(&generated_root);
 
     Ok(VaultProvisionResult {
         status: "success".to_string(),

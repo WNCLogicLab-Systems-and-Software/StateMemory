@@ -1,0 +1,28 @@
+filters:
+  and:
+    - 'sm_schema == "statememory.obsidian.v1"'
+    - 'sm_generated == true'
+    - 'sm_type == "runtime"'
+properties:
+  sm_runtime:
+    displayName: "Runtime"
+  sm_runtime_kind:
+    displayName: "Kind"
+  sm_manager:
+    displayName: "Manager"
+  sm_scope:
+    displayName: "Scope"
+  sm_active_on_path:
+    displayName: "On PATH"
+  sm_project:
+    displayName: "Project"
+views:
+  - type: table
+    name: "All Runtimes"
+    order:
+      - file.name
+      - sm_runtime
+      - sm_runtime_kind
+      - sm_manager
+      - sm_scope
+      - sm_active_on_path

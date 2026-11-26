@@ -383,6 +383,39 @@ pub fn git_state(path: &Path) -> Value {
     }
 }
 
+pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: &Value) {
+    let Some(current_git) = current_project.get_mut("git") else {
+        return;
+    };
+    let probe_status = current_git
+        .get("probe_status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if probe_status == "timeout" || probe_status == "permission_denied" || probe_status == "failed"
+    {
+        if let Some(prev_git) = previous_project.get("git") {
+            if prev_git.get("is_repo") == Some(&Value::Bool(true)) {
+                if current_git.get("branch").is_none() || current_git["branch"].is_null() {
+                    current_git["branch"] = prev_git["branch"].clone();
+                }
+                if current_git.get("head").is_none() || current_git["head"].is_null() {
+                    current_git["head"] = prev_git["head"].clone();
+                }
+                if current_git.get("last_commit_at").is_none()
+                    || current_git["last_commit_at"].is_null()
+                {
+                    current_git["last_commit_at"] = prev_git["last_commit_at"].clone();
+                }
+                if current_git.get("remote").is_none() || current_git["remote"].is_null() {
+                    current_git["remote"] = prev_git["remote"].clone();
+                }
+                current_git["is_repo"] = json!(true);
+                current_git["last_known_good_preserved"] = json!(true);
+            }
+        }
+    }
+}
+
 fn sanitize_remote(remote: &str) -> Option<String> {
     let remote = remote.trim();
     if remote.is_empty() {

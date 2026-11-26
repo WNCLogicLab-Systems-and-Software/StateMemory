@@ -8,7 +8,6 @@ use crate::checkpoints::{
 };
 use crate::collectors::context::default_context_snapshot_path;
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
-use crate::computer_map::build_computer_map;
 use crate::config::{
     config_history_start, default_config_path, default_database_path, expand_user_path,
     load_observer_config, ConfigError,
@@ -20,7 +19,7 @@ use crate::correlation::{
     diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
 use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
-use crate::history::{summarize_history, summary_to_json};
+use crate::history::summary_to_json;
 use crate::importer::{import_event_candidates, ImportError};
 use crate::incidents::{
     incident_index_to_json, list_project_incidents, IncidentError, DEFAULT_INCIDENT_LIMIT,
@@ -38,7 +37,7 @@ use crate::scan::{preview_scan, run_scan, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
 use crate::toolchain_scan::{preview_toolchain_scan, run_toolchain_scan, ToolchainScanError};
-use crate::v2_history::{summarize_v2_history, v2_history_summary_to_json};
+use crate::v2_history::v2_history_summary_to_json;
 use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
@@ -238,12 +237,46 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &["--database", "--config", "--profile"],
+        &[],
+        &["--include-historical-disabled"],
+    )?;
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
+
+    let map_options = if options.flag("--include-historical-disabled") {
+        crate::computer_map::ComputerMapOptions {
+            domains: None,
+            limit_per_collection: None,
+            profiles: None,
+        }
+    } else {
+        let profs = if let Some(prof_str) = options.one("--profile") {
+            let mut list = Vec::new();
+            for p in prof_str.split(',') {
+                if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
+                    list.push(parsed);
+                }
+            }
+            Some(list)
+        } else if let Some(config_path) = options.one_path("--config") {
+            let cfg = load_observer_config(Some(&config_path), None, None, None, None).ok();
+            cfg.map(|c| c.profiles)
+        } else {
+            None
+        };
+        crate::computer_map::ComputerMapOptions {
+            domains: None,
+            limit_per_collection: None,
+            profiles: profs,
+        }
+    };
+
     Ok(CommandOutput {
-        value: build_computer_map(&database)?,
+        value: crate::computer_map::build_computer_map_with_options(&database, &map_options)?,
     })
 }
 
@@ -766,7 +799,12 @@ fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database"], &[], &["--summary"])?;
+    let options = parse_options(
+        args,
+        &["--database", "--config", "--profile"],
+        &[],
+        &["--summary", "--include-historical-disabled"],
+    )?;
     if !options.flag("--summary") {
         return Err(CliError::Usage(
             "v2-history currently requires --summary".to_owned(),
@@ -775,14 +813,37 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
-    let summary = summarize_v2_history(&database)?;
+
+    let profiles = if options.flag("--include-historical-disabled") {
+        None
+    } else if let Some(prof_str) = options.one("--profile") {
+        let mut list = Vec::new();
+        for p in prof_str.split(',') {
+            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
+                list.push(parsed);
+            }
+        }
+        Some(list)
+    } else {
+        let config_path = options.one_path("--config");
+        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None).ok();
+        cfg.map(|c| c.profiles)
+    };
+
+    let summary =
+        crate::v2_history::summarize_v2_history_with_profiles(&database, profiles.as_deref())?;
     Ok(CommandOutput {
         value: v2_history_summary_to_json(&summary),
     })
 }
 
 fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database"], &[], &["--summary"])?;
+    let options = parse_options(
+        args,
+        &["--database", "--config", "--profile"],
+        &[],
+        &["--summary", "--include-historical-disabled"],
+    )?;
     if !options.flag("--summary") {
         return Err(CliError::Usage(
             "history currently requires --summary".to_owned(),
@@ -791,7 +852,24 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
-    let summary = summarize_history(&database)?;
+
+    let profiles = if options.flag("--include-historical-disabled") {
+        None
+    } else if let Some(prof_str) = options.one("--profile") {
+        let mut list = Vec::new();
+        for p in prof_str.split(',') {
+            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
+                list.push(parsed);
+            }
+        }
+        Some(list)
+    } else {
+        let config_path = options.one_path("--config");
+        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None).ok();
+        cfg.map(|c| c.profiles)
+    };
+
+    let summary = crate::history::summarize_history_with_profiles(&database, profiles.as_deref())?;
     Ok(CommandOutput {
         value: summary_to_json(&summary),
     })
@@ -810,7 +888,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "--profile",
         ],
         &[],
-        &["--dry-run"],
+        &["--dry-run", "--acknowledge-privacy"],
     )?;
 
     let config_path = options.one_path("--config");
@@ -840,9 +918,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
                 }
             }
         }
-        if !profs.is_empty() {
-            config.profiles = profs;
-        }
+        config.profiles = profs;
     } else if projects.is_some()
         && !config
             .profiles
@@ -851,6 +927,11 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         config.profiles.push(crate::profile::Profile::Developer);
     }
     crate::config::check_first_run_privacy_notice(&config);
+    crate::config::enforce_privacy_consent(
+        &config,
+        options.flag("--acknowledge-privacy") || options.flag("--dry-run"),
+    )
+    .map_err(|e| CliError::Usage(e.to_string()))?;
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
@@ -910,7 +991,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             "--profile",
         ],
         &[],
-        &["--dry-run"],
+        &["--dry-run", "--acknowledge-privacy"],
     )?;
 
     let config_path = options.one_path("--config");
@@ -948,9 +1029,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
                 }
             }
         }
-        if !profs.is_empty() {
-            config.profiles = profs;
-        }
+        config.profiles = profs;
     } else {
         if projects.is_some() || mise_executable.is_some() {
             if !config
@@ -977,6 +1056,11 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         }
     }
     crate::config::check_first_run_privacy_notice(&config);
+    crate::config::enforce_privacy_consent(
+        &config,
+        options.flag("--acknowledge-privacy") || options.flag("--dry-run"),
+    )
+    .map_err(|e| CliError::Usage(e.to_string()))?;
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
@@ -1261,7 +1345,7 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
             "--runtime-dir",
         ],
         &[],
-        &[],
+        &["--acknowledge-privacy"],
     )?;
 
     let config_path = options.one_path("--config");
@@ -1277,6 +1361,9 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
         generated.as_deref(),
         None,
     )?;
+
+    crate::config::enforce_privacy_consent(&config, options.flag("--acknowledge-privacy"))
+        .map_err(|e| CliError::Usage(e.to_string()))?;
 
     OBSERVE_STOP.store(false, Ordering::Release);
     OBSERVE_PAUSED.store(false, Ordering::Release);
@@ -1722,55 +1809,82 @@ fn validate_target_pid(pid: i32) -> Result<(), CliError> {
     Ok(())
 }
 
+fn resolve_control_socket_path(options: &ParsedOptions) -> Result<PathBuf, CliError> {
+    if let Some(sock) = options.one_path("--socket") {
+        return Ok(sock);
+    }
+    let runtime_dir = if let Some(rt) = options.one_path("--runtime-dir") {
+        rt
+    } else {
+        match crate::ipc::secure_runtime_directory(None) {
+            Ok(p) => p,
+            Err(_) => {
+                #[cfg(unix)]
+                let uid = unsafe { libc::getuid() };
+                #[cfg(not(unix))]
+                let uid = 1000;
+                PathBuf::from(format!("/run/user/{uid}/logiclab/statememory"))
+            }
+        }
+    };
+    Ok(runtime_dir.join("control.sock"))
+}
+
 fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--pid"], &[], &[])?;
+    let options = parse_options(args, &["--socket", "--runtime-dir", "--pid"], &[], &[])?;
     if let Some(pid_str) = options.one("--pid") {
         let pid: i32 = pid_str
             .parse()
-            .map_err(|_| CliError::Usage("invalid PID".into()))?;
+            .map_err(|_| CliError::Usage(format!("invalid PID '{pid_str}': must be an integer")))?;
         validate_target_pid(pid)?;
-        #[cfg(unix)]
-        unsafe {
-            if libc::kill(pid, libc::SIGUSR1) != 0 {
-                return Err(CliError::Usage(format!(
-                    "failed to send SIGUSR1 to PID {pid}"
-                )));
+    }
+    let sock = resolve_control_socket_path(&options)?;
+    match crate::control_server::send_control_command(&sock, "pause") {
+        Ok(val) => {
+            OBSERVE_PAUSED.store(true, Ordering::Release);
+            Ok(CommandOutput { value: val })
+        }
+        Err(err) => {
+            if sock.exists() {
+                Err(CliError::Usage(format!(
+                    "failed to pause via control socket: {err}"
+                )))
+            } else {
+                OBSERVE_PAUSED.store(true, Ordering::Release);
+                Ok(CommandOutput {
+                    value: json!({"status": "paused", "fallback": "local_flag"}),
+                })
             }
         }
-        Ok(CommandOutput {
-            value: json!({"status": "paused", "pid": pid, "signal": "SIGUSR1"}),
-        })
-    } else {
-        OBSERVE_PAUSED.store(true, Ordering::Release);
-        Ok(CommandOutput {
-            value: json!({"status": "paused", "signal": "SIGUSR1"}),
-        })
     }
 }
 
 fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--pid"], &[], &[])?;
+    let options = parse_options(args, &["--socket", "--runtime-dir", "--pid"], &[], &[])?;
     if let Some(pid_str) = options.one("--pid") {
         let pid: i32 = pid_str
             .parse()
-            .map_err(|_| CliError::Usage("invalid PID".into()))?;
+            .map_err(|_| CliError::Usage(format!("invalid PID '{pid_str}': must be an integer")))?;
         validate_target_pid(pid)?;
-        #[cfg(unix)]
-        unsafe {
-            if libc::kill(pid, libc::SIGUSR2) != 0 {
-                return Err(CliError::Usage(format!(
-                    "failed to send SIGUSR2 to PID {pid}"
-                )));
+    }
+    let sock = resolve_control_socket_path(&options)?;
+    match crate::control_server::send_control_command(&sock, "resume") {
+        Ok(val) => {
+            OBSERVE_PAUSED.store(false, Ordering::Release);
+            Ok(CommandOutput { value: val })
+        }
+        Err(err) => {
+            if sock.exists() {
+                Err(CliError::Usage(format!(
+                    "failed to resume via control socket: {err}"
+                )))
+            } else {
+                OBSERVE_PAUSED.store(false, Ordering::Release);
+                Ok(CommandOutput {
+                    value: json!({"status": "resumed", "fallback": "local_flag"}),
+                })
             }
         }
-        Ok(CommandOutput {
-            value: json!({"status": "resumed", "pid": pid, "signal": "SIGUSR2"}),
-        })
-    } else {
-        OBSERVE_PAUSED.store(false, Ordering::Release);
-        Ok(CommandOutput {
-            value: json!({"status": "resumed", "signal": "SIGUSR2"}),
-        })
     }
 }
 
@@ -1836,6 +1950,10 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
         .map_err(|e| CliError::Usage(format!("Purge blocked by isolation guard: {e}")))?;
     crate::config::assert_dev_isolation(&generated_root)
         .map_err(|e| CliError::Usage(format!("Purge blocked by isolation guard: {e}")))?;
+
+    // Acquire exclusive maintenance lock ensuring no resident or active operations
+    let _maint_lock = crate::database_lock::acquire_maintenance_lock(&database_path, true)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
 
     let mut purged = Vec::new();
 

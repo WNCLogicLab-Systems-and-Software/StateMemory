@@ -107,6 +107,13 @@ pub fn list_events_by_types(
 }
 
 pub fn summarize_history(database_path: &Path) -> Result<HistorySummary, StorageError> {
+    summarize_history_with_profiles(database_path, None)
+}
+
+pub fn summarize_history_with_profiles(
+    database_path: &Path,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> Result<HistorySummary, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
         "
@@ -133,6 +140,13 @@ pub fn summarize_history(database_path: &Path) -> Result<HistorySummary, Storage
 
     for row in rows {
         let (occurred_at, event_type, category, observation_type) = row?;
+        if let Some(profs) = profiles {
+            if !crate::profile::is_state_authorized(profs, &observation_type)
+                && !crate::profile::is_state_authorized(profs, &category)
+            {
+                continue;
+            }
+        }
         total += 1;
         if first.is_none() {
             first = Some(occurred_at.clone());

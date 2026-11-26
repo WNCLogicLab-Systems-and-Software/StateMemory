@@ -85,7 +85,9 @@ pub fn build_computer_map_with_options(
                 .or_default() += 1;
         }
 
-        if record.state_type.starts_with("gaming-") {
+        if record.state_type.starts_with("gaming-")
+            || Profile::Gaming.matches_state_type(&record.state_type)
+        {
             gaming_collections
                 .entry(record.state_type)
                 .or_default()
@@ -93,7 +95,9 @@ pub fn build_computer_map_with_options(
             continue;
         }
 
-        if record.state_type.starts_with("ai-") {
+        if record.state_type.starts_with("ai-")
+            || Profile::Ai.matches_state_type(&record.state_type)
+        {
             ai_collections
                 .entry(record.state_type)
                 .or_default()
@@ -101,12 +105,16 @@ pub fn build_computer_map_with_options(
             continue;
         }
 
-        if record.state_type.starts_with("core-") {
+        if record.state_type.starts_with("core-")
+            || Profile::Core.matches_state_type(&record.state_type)
+        {
             core_collections
                 .entry(record.state_type)
                 .or_default()
                 .push(item);
-        } else if record.state_type.starts_with("developer-") {
+        } else if record.state_type.starts_with("developer-")
+            || Profile::Developer.matches_state_type(&record.state_type)
+        {
             development_collections
                 .entry(record.state_type)
                 .or_default()

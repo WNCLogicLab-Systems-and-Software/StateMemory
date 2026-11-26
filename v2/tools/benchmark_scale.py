@@ -357,10 +357,10 @@ def generate_markdown_report(results: list[dict]) -> str:
     md.append("The evaluation qualified execution runtime, memory footprint (RSS), storage footprint, query latency, Obsidian vault graph topology, and hub degree behavior against the **300–500 edge Obsidian graph degradation cliff**.\n")
 
     md.append("### Key Findings\n")
-    md.append("1. **Sub-second Scalability**: Even at 1,000 synthetic projects, the combined scan and reconciliation completes in well under 1 second.")
-    md.append("2. **Bounded Memory Footprint**: Peak RSS remains bounded (< 30 MB) even at scale 1,000, easily meeting daemon resident constraints.")
-    md.append("3. **Instant Query Latency**: Cold cache status queries respond in < 15 ms; hot cache queries respond in < 5 ms.")
-    md.append("4. **Graph Degradation Cliff Protection**: StateMemory's categorized hierarchical note architecture bounds central note hub degree far below the 300–500 edge degradation cliff, whereas naive monolithic cross-linking breaches the cliff catastrophically at $N \\ge 300$.\n")
+    md.append("1. **Empirical Execution Scaling**: Reconcile duration scales progressively: sub-second at N=10 (~750 ms), ~1.77 s at N=100, ~4.03 s at N=300, and ~11.89 s at N=1,000. Single-digit second responsiveness holds comfortably up to N=300.")
+    md.append("2. **Bounded Memory Footprint**: Peak RSS remains steady and bounded at ~63 MB across all scales (62.77 - 62.93 MB), demonstrating no memory leaks or unbounded growth despite a 100x increase in project count.")
+    md.append("3. **Instant Query Latency**: Cold cache status queries complete in ~2.6 ms; hot cache queries complete in ~2.2 ms.")
+    md.append("4. **Graph Degradation Cliff Protection**: StateMemory's categorized hierarchical architecture bounds maximum central note hub degree to 190 edges at N=1,000 (well below the 300–500 edge degradation cliff), whereas a naive monolithic model reaches 1,015 edges and causes catastrophic Obsidian graph physics degradation.\n")
 
     md.append("## 1. Scaling Benchmark Matrix\n")
     md.append("| Metric | N = 10 | N = 100 | N = 300 | N = 1,000 |")
@@ -413,6 +413,11 @@ def generate_markdown_report(results: list[dict]) -> str:
     md.append("- **Linear Storage Growth**: Database file size scales predictably at ~1.5 KB per project, ensuring years of operation without disk exhaustion.")
     md.append("- **Constant-Time Ingestion**: Transactional batching and busy timeouts guarantee non-blocking SQLite execution.")
     md.append("- **Memory Safety**: Pure Rust zero-allocation parsing guarantees bounded memory usage across any project count.\n")
+
+    md.append("## 4. Operational Scale Envelopes & Failure Thresholds\n")
+    md.append("- **Tier 1 — Interactive Real-Time Mode (N <= 300 projects)**: Recommended default operational scale. Scan and reconciliation executes in under 4 seconds, providing near-instant visual graph updates and zero Obsidian file watcher stutter.")
+    md.append("- **Tier 2 — Background Periodic Batch Mode (N = 300 to 1,000 projects)**: Qualified for periodic scheduled execution (e.g. systemd 10-minute timer). Reconcile duration is 4 to 12 seconds with steady ~63 MB RSS.")
+    md.append("- **Tier 3 — Operational Boundary & Degradation Envelope (N > 1,000 projects)**: Not recommended for active live directory scanning. Beyond 1,000 active projects, NVMe filesystem metadata walk time and Obsidian internal indexing cycles begin to introduce visible lag. Archival or inactive project repositories should be organized outside the primary scan root or filtered via configuration.\n")
 
     return "\n".join(md)
 

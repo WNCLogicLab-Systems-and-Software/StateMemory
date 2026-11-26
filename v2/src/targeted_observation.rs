@@ -11,7 +11,8 @@ use crate::observation::record_observation;
 use crate::runtime_identity::runtime_subject;
 use crate::snapshot::publish_current_snapshot;
 use crate::storage::{
-    initialize_database, list_collector_coverage, put_collector_coverage, StorageError,
+    get_observed_state, initialize_database, list_collector_coverage, put_collector_coverage,
+    StorageError,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -131,11 +132,16 @@ fn persist_project_result(
         }
         subjects.insert(subject.clone());
 
+        let mut project_record = project.clone();
+        if let Ok(Some(prev)) = get_observed_state(database_path, "project", &subject) {
+            crate::collectors::project::merge_last_known_good_git(&mut project_record, &prev);
+        }
+
         let outcome = record_observation(
             database_path,
             "project",
             &subject,
-            project,
+            &project_record,
             observed_at,
             "project",
             "project_discovered",

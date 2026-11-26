@@ -32,23 +32,25 @@
 
 ---
 
-## 2. Independent Review Remediation Summary (DP-01 to DP-17)
+## 2. Second Independent Review Remediation Summary (DP-01 to DP-17)
 
-| Finding ID | Area | Status | Implementation Summary |
+| Finding ID | Area | Status | Implementation & Verification Summary |
 | :---: | :--- | :---: | :--- |
-| **DP-01** | Privacy & Defaults | **RESOLVED_AND_VERIFIED** | `DEFAULT_PROFILES = &[Profile::Core]`. Omitted/empty profiles default to Core. Safe migration for legacy V1 configs. |
-| **DP-02** | Multi-Layer Gating | **RESOLVED_AND_VERIFIED** | Gated at collection (`reconcile.rs`, `scan.rs`), storage (`storage.rs`), and views (`prune_disabled_profile_views`). |
-| **DP-03** | First-Run Privacy Notice | **RESOLVED_AND_VERIFIED** | `check_first_run_privacy_notice` warns on stderr when non-core profiles active; acknowledgeable via config/flag. |
-| **DP-04** | Data Loss Prevention | **RESOLVED_AND_VERIFIED** | `is_statememory_owned_markdown` validates `sm_source: "statememory"` and `sm_generated: true` frontmatter before deleting. Symlinks skipped. |
-| **DP-05** | Safe Backup & Restore | **RESOLVED_AND_VERIFIED** | `--allow-replace` required to overwrite. Restore defaults to timestamped file. Creates `.statememory-rollback-{nonce}.db` backup on replace. |
-| **DP-06** | Production Path Guards | **RESOLVED_AND_VERIFIED** | `assert_dev_isolation` blocks execution against protected production DB/vault during dev/isolated runs. |
-| **DP-07** | Process Lifecycle Safety | **RESOLVED_AND_VERIFIED** | `pause` and `resume` validate PID > 1, PID != self, and verify `/proc/{pid}/comm` contains `statememory`. |
-| **DP-10** | Bounded Subprocesses | **RESOLVED_AND_VERIFIED** | `run_bounded` streams output capped at 64 KB with 4-second timeout and process killing on overflow. |
-| **DP-11** | Git Probes & Nullable State | **RESOLVED_AND_VERIFIED** | Git probes set `is_repo: null` and `dirty: null` on error/timeout. Detached HEAD and worktrees resolved cleanly. |
-| **DP-12** | Hub-and-Spoke Bounding | **RESOLVED_AND_VERIFIED** | At N > 30 projects, Dashboard renders category hub links and points to `Projects.base` to keep node degree < 300. |
-| **DP-13** | Scaling Qualification | **RESOLVED_AND_VERIFIED** | Empirical benchmark across N=10, 100, 300, 1000. Max hub degree at N=1000 is 190 edges (Cliff: False). |
-| **DP-14** | Telemetry Sync | **RESOLVED_AND_VERIFIED** | `BENCHMARK_REPORT.md` and `benchmark_results.json` synchronized with empirical scale runs. |
-| **DP-15** | Vault File Placement | **RESOLVED_AND_VERIFIED** | New files and attachments placed in `Notes/` and `Attachments/` at vault root, outside `Generated/`. |
-| **DP-16** | Headless Provisioning | **RESOLVED_AND_VERIFIED** | `statememoryd vault-init --no-obsidian` provisions clean notes and bases without `.obsidian/` metadata. |
-| **DP-17** | Vault Idempotency | **RESOLVED_AND_VERIFIED** | Checks file existence before writing in `vault-init` to never overwrite customized user notes. |
+| **DP-01** | Default Profiles Restrict to Core Only | **RESOLVED_AND_VERIFIED** | `DEFAULT_PROFILES = &[Profile::Core]`. Missing or explicit empty `[]` profile array defaults strictly to Core only. Tested in `privacy_e2e::test_privacy_configuration_edge_cases` and `lifecycle_e2e`. |
+| **DP-02** | Multi-Layer Profile Gating | **RESOLVED_AND_VERIFIED** | Gated at collection (`reconcile.rs`, `scan.rs`), storage (`storage.rs`, `v2_storage.rs`), and views (`computer_map.rs`, `generated_cleanup.rs`). AI and gaming canary states strictly gated by profile. Verified in `privacy_e2e::test_eight_step_privacy_lifecycle`. |
+| **DP-03** | First-Run Privacy Consent Lifecycle | **RESOLVED_AND_VERIFIED** | Non-core collection strictly blocked until consent acknowledged via `first_run_notice_acknowledged: true` or `--acknowledge-privacy`. Verified in Step 2 of `lifecycle_e2e`. |
+| **DP-04** | Cryptographic Manifest-Backed Ownership | **RESOLVED_AND_VERIFIED** | Created `v2/src/generated_manifest.rs` tracking `.statememory-manifest.json` with SHA-256 digests. Purge and cleanup verify cryptographic hash before deletion. Verified in `manifest_safety` (5 tests). |
+| **DP-05** | Human Content Protection | **RESOLVED_AND_VERIFIED** | Removed heuristic substring checks. Human notes and human-modified generated notes are strictly preserved during purge and detail pruning. Verified in `manifest_safety::human_modified_generated_markdown_is_protected_from_purge`. |
+| **DP-06** | Secure Daemon Socket Permissions & Authentication | **RESOLVED_AND_VERIFIED** | Sockets created with `0600` permissions; connections authenticated via `SO_PEERCRED` (`libc::getuid() == peer.uid`). Verified in `control_server::tests::control_server_lifecycle_and_actions`. |
+| **DP-07** | Database Lifecycle & Self-Lock Deadlock Fix | **RESOLVED_AND_VERIFIED** | Extracted `backup_database_internal` executing atomic `VACUUM INTO`, PRAGMA integrity check, and fsync without re-acquiring shared operation lock when holding exclusive maintenance lock. Verified in `doctor::tests::backup_and_restore_cycle_preserves_database_integrity`. |
+| **DP-08** | Sidecar Cleanup & fsync on Restore | **RESOLVED_AND_VERIFIED** | `restore_database` removes stale `-wal` and `-shm` sidecars, runs PRAGMA integrity check, and calls `file.sync_all()` on restored database. Verified in Step 11 of `lifecycle_e2e`. |
+| **DP-09** | Local Control Socket for Process Control | **RESOLVED_AND_VERIFIED** | Implemented `v2/src/control_server.rs` listening on `<runtime_dir>/control.sock` with JSON protocol (`pause`, `resume`, `status`). Wired into `resident_service.rs` and CLI. Optional `--pid` strictly validated (>1, !=self, proc name). Verified in `control_server` and `lifecycle_e2e`. |
+| **DP-10** | Subprocess Group Isolation & Orphan Prevention | **RESOLVED_AND_VERIFIED** | In `v2/src/bounded_process.rs`, set process group via `libc::setpgid(0, 0)` in `pre_exec`. On timeout or byte limit overflow, calls `libc::killpg(pid, SIGKILL)` to terminate child and inherited pipe-holding descendants. |
+| **DP-11** | Degraded Git Probe Last-Known-Good Preservation | **RESOLVED_AND_VERIFIED** | Implemented `merge_last_known_good_git` in `v2/src/collectors/project.rs`. When git probe times out or fails, preserves prior branch/head/commit/remote with `last_known_good_preserved: true`. Verified in `scan.rs` and `targeted_observation.rs`. |
+| **DP-12** | Honest Benchmark Characterization | **RESOLVED_AND_VERIFIED** | Removed inaccurate "sub-second at 1000 projects" claims. Reconciled documentation and benchmark tool to empirical progression: N=10 (~0.75s), N=100 (~1.77s), N=300 (~4.03s), N=1000 (~11.89s) with steady ~63 MB RSS. Verified in `docs/v2/BENCHMARK_REPORT.md`. |
+| **DP-13** | Graph Congestion Metrics | **RESOLVED_AND_VERIFIED** | `benchmark_scale.py` reports total nodes, edges, density, and maximum hub degree. Empirically proven max hub degree at N=1000 is 190 edges (well below 300–500 degradation cliff), whereas naive model reaches 1015 edges. |
+| **DP-14** | Explicit Scale Failure Envelopes | **RESOLVED_AND_VERIFIED** | Formally defined operational envelopes in `BENCHMARK_REPORT.md`: Tier 1 Interactive (N<=300, <=4s), Tier 2 Periodic Batch (N=300..1000, 4..12s), Tier 3 Archival Boundary (N>1000). |
+| **DP-15** | Demonstration Vault Provisioning | **RESOLVED_AND_VERIFIED** | Created `v2/tools/generate_demo_vault.py` producing self-contained `demo_vault/` with native Bases, Canvas, manifest, and representative projects. Verified clean (0 broken links, 0 frontmatter issues) via `vault-verify`. |
+| **DP-16** | 17-Step Operational Lifecycle Qualification | **RESOLVED_AND_VERIFIED** | Comprehensive end-to-end integration test `v2/tests/lifecycle_e2e.rs` successfully verifies all 17 phases from install through consent, observation, vault provisioning, resident daemon, control socket, backup, restore, restart, uninstall, reinstall, purge protection, to production isolation. |
+| **DP-17** | Visual Knowledge Structure Acceptance | **OWNER_ACCEPTANCE_REQUIRED** | Visual ergonomics and graph view aesthetics require human owner evaluation. Created `docs/v2/VISUAL_ACCEPTANCE_INSTRUCTIONS.md` for owner inspection in Obsidian. Status strictly declared as `OWNER_ACCEPTANCE_REQUIRED`. |
 

@@ -13,7 +13,6 @@ use crate::obsidian_semantics::render_reconciliation_semantic_views_safely;
 use crate::scan::{run_scan, ScanResult};
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
-use crate::v2_snapshot::publish_v2_snapshot;
 use crate::v2_storage::v2_current_revision;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -192,6 +191,12 @@ where
         code: "invalid_observed_at",
     })?;
 
+    let _op_lock = crate::database_lock::acquire_operation_lock(database_path).map_err(|_| {
+        ReconcileError {
+            code: "database_locked",
+        }
+    })?;
+
     let mut compatibility = if config.is_profile_enabled(crate::profile::Profile::Developer) {
         match run_scan(database_path, config, observed_at, runtime_search_path) {
             Ok(result) => {
@@ -206,9 +211,13 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let core = match core_runner(database_path, observed_at) {
-        Ok(result) => AdapterOutcome::healthy(core_metrics(&result)),
-        Err(_) => AdapterOutcome::failed("core_v2_scan_failed"),
+    let core = if config.is_profile_enabled(crate::profile::Profile::Core) {
+        match core_runner(database_path, observed_at) {
+            Ok(result) => AdapterOutcome::healthy(core_metrics(&result)),
+            Err(_) => AdapterOutcome::failed("core_v2_scan_failed"),
+        }
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
     };
 
     let developer = if config.is_profile_enabled(crate::profile::Profile::Developer) {
@@ -320,7 +329,12 @@ where
         || local_ai.is_healthy()
         || gaming.is_healthy()
     {
-        match publish_v2_snapshot(database_path, &snapshot_path, observed_at) {
+        match crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+            database_path,
+            &snapshot_path,
+            observed_at,
+            Some(&config.profiles),
+        ) {
             Ok(path) => AdapterOutcome::healthy(json!({
                 "path": path.to_string_lossy(),
                 "v2_revision": v2_current_revision(database_path).ok(),

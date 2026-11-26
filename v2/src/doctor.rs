@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
@@ -402,6 +402,17 @@ pub fn backup_database(
     destination_path: &Path,
     allow_replace: bool,
 ) -> Result<Value, DoctorError> {
+    let _op_lock = crate::database_lock::acquire_operation_lock(database_path)
+        .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
+
+    backup_database_internal(database_path, destination_path, allow_replace)
+}
+
+pub fn backup_database_internal(
+    database_path: &Path,
+    destination_path: &Path,
+    allow_replace: bool,
+) -> Result<Value, DoctorError> {
     if !database_path.is_file() {
         return Err(DoctorError::Storage(StorageError::Invalid(
             "database file not found",
@@ -560,6 +571,10 @@ pub fn restore_database(
     })?;
     fs::create_dir_all(parent)?;
 
+    // Acquire exclusive maintenance lock before touching target database
+    let _maint_lock = crate::database_lock::acquire_maintenance_lock(target_database_path, true)
+        .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
+
     // Unique temporary path for atomic restore
     let pid = std::process::id();
     let nonce = std::time::SystemTime::now()
@@ -567,10 +582,10 @@ pub fn restore_database(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
 
-    // If target exists, take a rollback backup before touching it
+    // If target exists, take a consistent SQLite rollback backup before replacing
     let rollback_path = if target_database_path.exists() {
         let rollback_dest = parent.join(format!(".statememory-rollback-{pid}-{nonce}.db"));
-        fs::copy(target_database_path, &rollback_dest)?;
+        backup_database_internal(target_database_path, &rollback_dest, true)?;
         #[cfg(unix)]
         let _ = fs::set_permissions(&rollback_dest, fs::Permissions::from_mode(0o600));
         Some(rollback_dest)
@@ -605,6 +620,16 @@ pub fn restore_database(
         return Err(DoctorError::Storage(err));
     }
 
+    // Clean up any stale WAL/SHM sidecars of target database before replacement
+    let wal_path = PathBuf::from(format!("{}-wal", target_database_path.to_string_lossy()));
+    let shm_path = PathBuf::from(format!("{}-shm", target_database_path.to_string_lossy()));
+    if wal_path.exists() {
+        let _ = fs::remove_file(&wal_path);
+    }
+    if shm_path.exists() {
+        let _ = fs::remove_file(&shm_path);
+    }
+
     // Atomic publication to target
     fs::rename(&temp_target, target_database_path).map_err(|e| {
         let _ = fs::remove_file(&temp_target);
@@ -621,6 +646,11 @@ pub fn restore_database(
         .open(target_database_path)
     {
         let _ = file.sync_all();
+    }
+
+    // Call fsync on parent directory to ensure directory entry durability
+    if let Ok(dir_file) = fs::File::open(parent) {
+        let _ = dir_file.sync_all();
     }
 
     let bytes = fs::metadata(target_database_path)

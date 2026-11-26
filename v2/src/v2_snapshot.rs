@@ -63,8 +63,21 @@ pub fn build_v2_snapshot(
     database_path: &Path,
     generated_at: &str,
 ) -> Result<Value, V2SnapshotError> {
+    build_v2_snapshot_with_profiles(database_path, generated_at, None)
+}
+
+pub fn build_v2_snapshot_with_profiles(
+    database_path: &Path,
+    generated_at: &str,
+    active_profiles: Option<&[crate::profile::Profile]>,
+) -> Result<Value, V2SnapshotError> {
     let mut coverage = Map::new();
     for record in list_v2_coverage(database_path)? {
+        if let Some(profs) = active_profiles {
+            if !crate::profile::is_collector_authorized(profs, &record.collector_id) {
+                continue;
+            }
+        }
         coverage.insert(
             record.collector_id,
             json!({
@@ -77,6 +90,11 @@ pub fn build_v2_snapshot(
 
     let mut grouped = BTreeMap::<String, Vec<Value>>::new();
     for record in list_all_v2_states(database_path)? {
+        if let Some(profs) = active_profiles {
+            if !crate::profile::is_state_authorized(profs, &record.state_type) {
+                continue;
+            }
+        }
         grouped
             .entry(record.state_type.clone())
             .or_default()
@@ -93,7 +111,12 @@ pub fn build_v2_snapshot(
         });
     }
 
-    let profiles = snapshot_profiles(&grouped, &coverage);
+    let mut profiles = snapshot_profiles(&grouped, &coverage);
+    if let Some(profs) = active_profiles {
+        let allowed: Vec<String> = profs.iter().map(|p| p.as_str().to_string()).collect();
+        profiles.retain(|p| allowed.iter().any(|a| a == p));
+    }
+
     let v1_revision = current_revision(database_path)?;
     let v2_revision = v2_current_revision(database_path)?;
     let snapshot = json!({
@@ -121,7 +144,16 @@ pub fn publish_v2_snapshot(
     export_path: &Path,
     generated_at: &str,
 ) -> Result<PathBuf, V2SnapshotError> {
-    let snapshot = build_v2_snapshot(database_path, generated_at)?;
+    publish_v2_snapshot_with_profiles(database_path, export_path, generated_at, None)
+}
+
+pub fn publish_v2_snapshot_with_profiles(
+    database_path: &Path,
+    export_path: &Path,
+    generated_at: &str,
+    active_profiles: Option<&[crate::profile::Profile]>,
+) -> Result<PathBuf, V2SnapshotError> {
+    let snapshot = build_v2_snapshot_with_profiles(database_path, generated_at, active_profiles)?;
     let payload = serde_json::to_vec(&snapshot)?;
     if payload.len() > MAX_V2_SNAPSHOT_BYTES {
         return Err(V2SnapshotError::TooLarge);

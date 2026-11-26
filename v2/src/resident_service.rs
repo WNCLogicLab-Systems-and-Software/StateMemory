@@ -25,6 +25,8 @@ pub enum ResidentServiceError {
     Live(LiveServerError),
     Bear(BearIngestError),
     Observer(ResidentObserverError),
+    Lock(crate::database_lock::DatabaseLockError),
+    Control(crate::control_server::ControlServerError),
 }
 
 impl fmt::Display for ResidentServiceError {
@@ -36,6 +38,8 @@ impl fmt::Display for ResidentServiceError {
             Self::Live(error) => write!(formatter, "{error}"),
             Self::Bear(error) => write!(formatter, "{error}"),
             Self::Observer(error) => write!(formatter, "{error}"),
+            Self::Lock(error) => write!(formatter, "{error}"),
+            Self::Control(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -78,6 +82,18 @@ impl From<ResidentObserverError> for ResidentServiceError {
     }
 }
 
+impl From<crate::database_lock::DatabaseLockError> for ResidentServiceError {
+    fn from(value: crate::database_lock::DatabaseLockError) -> Self {
+        Self::Lock(value)
+    }
+}
+
+impl From<crate::control_server::ControlServerError> for ResidentServiceError {
+    fn from(value: crate::control_server::ControlServerError) -> Self {
+        Self::Control(value)
+    }
+}
+
 pub fn run_resident_service(
     config: ObserverConfig,
     stop: &AtomicBool,
@@ -92,6 +108,7 @@ pub fn run_resident_service_with_pause(
     paused: Option<&AtomicBool>,
     runtime_dir: Option<&Path>,
 ) -> Result<(), ResidentServiceError> {
+    let _resident_lock = crate::database_lock::acquire_resident_lock(&config.database_path)?;
     initialize_database(&config.database_path)?;
 
     let resolved_runtime_dir = match runtime_dir {
@@ -106,6 +123,7 @@ pub fn run_resident_service_with_pause(
     };
     let live_socket_path = resolved_runtime_dir.join("live.sock");
     let bear_socket_path = resolved_runtime_dir.join("bear-provenance.sock");
+    let control_socket_path = resolved_runtime_dir.join("control.sock");
     let export_path = config.export_root().join("current-v1.json");
 
     let startup_observed_at = utc_now();
@@ -127,10 +145,22 @@ pub fn run_resident_service_with_pause(
 
     let mut live_server = LiveEventServer::new(live_socket_path);
     let mut bear_server = BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
+    let paused_state = std::sync::Arc::new(AtomicBool::new(
+        paused.map(|p| p.load(Ordering::Acquire)).unwrap_or(false),
+    ));
+    let mut control_server = crate::control_server::ControlServer::new(
+        control_socket_path,
+        std::sync::Arc::clone(&paused_state),
+    );
     let mut observer = ResidentObserver::new(config.clone(), 250);
 
     live_server.start()?;
     if let Err(error) = bear_server.start() {
+        live_server.close();
+        return Err(error.into());
+    }
+    if let Err(error) = control_server.start() {
+        bear_server.close();
         live_server.close();
         return Err(error.into());
     }
@@ -140,12 +170,14 @@ pub fn run_resident_service_with_pause(
         let render_thread = scope.spawn(|| {
             render_bear_changes(&config, stop, &render_stop);
         });
-        let observer_result = observer.run_with_pause(stop, paused, Some(&live_server));
+        let observer_result =
+            observer.run_with_pause(stop, Some(&paused_state), Some(&live_server));
         render_stop.store(true, Ordering::Release);
         let _ = render_thread.join();
         observer_result
     });
 
+    control_server.close();
     bear_server.close();
     live_server.close();
     observer.close();

@@ -66,6 +66,110 @@ impl Profile {
             Self::Work => "Work workspace boundaries, enterprise projects, and project outcomes",
         }
     }
+
+    pub fn matches_collector(self, collector_id: &str) -> bool {
+        let id = collector_id.to_lowercase();
+        match self {
+            Self::Core => {
+                id.starts_with("core_")
+                    || id.starts_with("core-")
+                    || id == "apt"
+                    || id == "systemd"
+                    || id == "core"
+            }
+            Self::Developer => {
+                id.starts_with("developer")
+                    || id.starts_with("toolchain")
+                    || id.starts_with("project")
+                    || id.starts_with("runtime")
+                    || id == "nvm"
+                    || id == "uv"
+                    || id == "rustup"
+                    || id == "mise"
+            }
+            Self::Gaming => {
+                id.starts_with("gaming")
+                    || id.contains("steam")
+                    || id.contains("proton")
+                    || id.contains("wine")
+            }
+            Self::Ai => {
+                id.starts_with("local_ai")
+                    || id.starts_with("local-ai")
+                    || id.contains("ollama")
+                    || id.contains("vllm")
+            }
+            Self::PersonalDesktop => {
+                id.starts_with("context") || id.contains("desktop") || id.contains("window")
+            }
+            Self::Work => id.starts_with("work") || id.contains("incident"),
+        }
+    }
+
+    pub fn matches_state_type(self, state_type: &str) -> bool {
+        let st = state_type.to_lowercase();
+        match self {
+            Self::Core => {
+                st.starts_with("core-")
+                    || st.starts_with("core_")
+                    || st == "system_hardware"
+                    || st == "display_device"
+                    || st == "storage_device"
+                    || st == "graphics_device"
+                    || st == "operating_system"
+                    || st == "core_os"
+                    || st == "hardware"
+                    || st == "system"
+                    || st == "apt"
+                    || st == "systemd"
+            }
+            Self::Developer => {
+                st.starts_with("developer-")
+                    || st.starts_with("developer_")
+                    || st == "git_repository"
+                    || st == "developer_runtime"
+                    || st == "toolchain_installation"
+                    || st == "project_metadata"
+                    || st == "project"
+                    || st == "runtime"
+                    || st == "project_environment"
+                    || st == "project_descriptor"
+                    || st == "project_descriptors"
+            }
+            Self::Gaming => {
+                st.starts_with("gaming-")
+                    || st.starts_with("gaming_")
+                    || st == "gaming_resource"
+                    || st == "steam_library"
+                    || st == "proton_prefix"
+                    || st.contains("steam")
+                    || st.contains("game")
+            }
+            Self::Ai => {
+                st.starts_with("ai-")
+                    || st.starts_with("ai_")
+                    || st == "local_ai_service"
+                    || st == "local_ai_model"
+                    || st.contains("ai_")
+                    || st.contains("ollama")
+            }
+            Self::PersonalDesktop => {
+                st.starts_with("desktop-")
+                    || st == "desktop_activity"
+                    || st == "window_context"
+                    || st.contains("context")
+            }
+            Self::Work => st.starts_with("work-") || st == "work_workspace" || st == "incident",
+        }
+    }
+}
+
+pub fn is_collector_authorized(profiles: &[Profile], collector_id: &str) -> bool {
+    profiles.iter().any(|p| p.matches_collector(collector_id))
+}
+
+pub fn is_state_authorized(profiles: &[Profile], state_type: &str) -> bool {
+    profiles.iter().any(|p| p.matches_state_type(state_type))
 }
 
 impl fmt::Display for Profile {
