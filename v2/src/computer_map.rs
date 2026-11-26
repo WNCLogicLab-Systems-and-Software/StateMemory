@@ -60,6 +60,7 @@ pub fn build_computer_map_with_options(
     let mut core_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut development_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut ai_collections = BTreeMap::<String, Vec<Value>>::new();
+    let mut gaming_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut toolchain_counts = BTreeMap::<String, usize>::new();
 
     for record in v2_states {
@@ -80,6 +81,14 @@ pub fn build_computer_map_with_options(
             *toolchain_counts
                 .entry(record.state_type.clone())
                 .or_default() += 1;
+        }
+
+        if record.state_type.starts_with("gaming-") {
+            gaming_collections
+                .entry(record.state_type)
+                .or_default()
+                .push(item);
+            continue;
         }
 
         if record.state_type.starts_with("ai-") {
@@ -147,6 +156,7 @@ pub fn build_computer_map_with_options(
     sort_collections(&mut core_collections, options.limit_per_collection);
     sort_collections(&mut development_collections, options.limit_per_collection);
     sort_collections(&mut ai_collections, options.limit_per_collection);
+    sort_collections(&mut gaming_collections, options.limit_per_collection);
 
     let core_coverage = v2_coverage
         .iter()
@@ -211,6 +221,20 @@ pub fn build_computer_map_with_options(
         })
         .collect::<Vec<_>>();
 
+    let gaming_coverage = v2_coverage
+        .iter()
+        .filter(|record| record.collector_id.starts_with("gaming-"))
+        .map(|record| {
+            json!({
+                "collector_id": record.collector_id,
+                "source_namespace": "v2",
+                "coverage_status": record.coverage_status,
+                "observed_at": record.observed_at,
+                "reason_code": record.reason_code,
+            })
+        })
+        .collect::<Vec<_>>();
+
     let core_status = aggregate_status(
         v2_coverage
             .iter()
@@ -235,6 +259,12 @@ pub fn build_computer_map_with_options(
             .filter(|record| AI_V2_COVERAGE.contains(&record.collector_id.as_str()))
             .map(|record| record.coverage_status.as_str()),
     );
+    let gaming_status = aggregate_status(
+        v2_coverage
+            .iter()
+            .filter(|record| record.collector_id.starts_with("gaming-"))
+            .map(|record| record.coverage_status.as_str()),
+    );
 
     let all_domains = [
         (
@@ -251,7 +281,14 @@ pub fn build_computer_map_with_options(
                 development_collections,
             ),
         ),
-        ("gaming", unavailable_domain("adapter-not-implemented")),
+        (
+            "gaming",
+            if gaming_coverage.is_empty() {
+                unavailable_domain("adapter-not-implemented")
+            } else {
+                implemented_domain(gaming_status, gaming_coverage, gaming_collections)
+            },
+        ),
         (
             "ai",
             implemented_domain(ai_status, ai_coverage, ai_collections),
@@ -893,5 +930,39 @@ mod tests {
         assert!(nodes.iter().any(|n| n["id"] == "workstation"));
         assert!(nodes.iter().any(|n| n["id"] == "projects"));
         assert!(edges.iter().any(|e| e["id"] == "edge-start-workstation"));
+    }
+
+    #[test]
+    fn gaming_domain_becomes_implemented_when_gaming_coverage_present() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state/statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+
+        put_v2_coverage(
+            &database,
+            "gaming-platform",
+            "healthy",
+            "2026-09-22T22:30:00Z",
+            None,
+        )
+        .unwrap();
+
+        put_v2_state(
+            &database,
+            "gaming-platform",
+            "platform:steam:native",
+            "2026-09-22T22:30:00Z",
+            &json!({"install_type": "native", "installed": true}),
+        )
+        .unwrap();
+
+        let map = build_computer_map(&database).unwrap();
+        let gaming = &map["domains"]["gaming"];
+        assert_eq!(gaming["implemented"], true);
+        assert_eq!(gaming["coverage_status"], "healthy");
+        let collections = gaming["collections"]["gaming-platform"].as_array().unwrap();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0]["subject"], "platform:steam:native");
     }
 }

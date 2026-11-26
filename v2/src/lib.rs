@@ -18,6 +18,7 @@ pub mod correlation;
 pub mod coverage;
 pub mod daily_views;
 pub mod developer_scan;
+pub mod gaming_scan;
 pub mod generated_cleanup;
 pub mod history;
 pub mod importer;

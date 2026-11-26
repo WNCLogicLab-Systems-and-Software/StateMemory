@@ -76,6 +76,7 @@ pub struct ReconciliationResult {
     pub toolchain: AdapterOutcome,
     pub context: AdapterOutcome,
     pub local_ai: AdapterOutcome,
+    pub gaming: AdapterOutcome,
     pub v2_snapshot: AdapterOutcome,
     pub snapshot_path: PathBuf,
 }
@@ -93,6 +94,7 @@ impl ReconciliationResult {
                 "toolchain-v2": self.toolchain.to_json(),
                 "context-v2": self.context.to_json(),
                 "local-ai-v2": self.local_ai.to_json(),
+                "gaming-v2": self.gaming.to_json(),
                 "snapshot-v2": self.v2_snapshot.to_json(),
             },
             "snapshot_path": self.snapshot_path.to_string_lossy(),
@@ -253,6 +255,19 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
+    let gaming = if config.is_profile_enabled(crate::profile::Profile::Gaming) {
+        match crate::gaming_scan::run_gaming_scan_deferred_snapshot(database_path, observed_at) {
+            Ok(result) => AdapterOutcome::healthy(json!({
+                "evidence": result.evidence,
+                "changes": result.changes,
+                "removals": result.removals,
+            })),
+            Err(_) => AdapterOutcome::failed("gaming_v2_scan_failed"),
+        }
+    } else {
+        AdapterOutcome::disabled("profile_disabled")
+    };
+
     let semantic = render_reconciliation_semantic_views_safely(
         &config.generated_root,
         database_path,
@@ -291,6 +306,7 @@ where
         || toolchain.is_healthy()
         || context.is_healthy()
         || local_ai.is_healthy()
+        || gaming.is_healthy()
     {
         match publish_v2_snapshot(database_path, &snapshot_path, observed_at) {
             Ok(path) => AdapterOutcome::healthy(json!({
@@ -310,6 +326,7 @@ where
         toolchain.status == "failed",
         context.status == "failed",
         local_ai.status == "failed",
+        gaming.status == "failed",
         v2_snapshot.status == "failed",
     ]
     .iter()
@@ -322,6 +339,7 @@ where
         toolchain.is_healthy(),
         context.is_healthy(),
         local_ai.is_healthy(),
+        gaming.is_healthy(),
         v2_snapshot.is_healthy(),
     ]
     .iter()
@@ -345,6 +363,7 @@ where
         toolchain,
         context,
         local_ai,
+        gaming,
         v2_snapshot,
         snapshot_path,
     })
@@ -616,6 +635,7 @@ mod tests {
         assert!(result.toolchain.is_healthy());
         assert!(result.context.is_healthy());
         assert!(result.local_ai.is_healthy());
+        assert!(result.gaming.is_healthy());
         assert!(result.v2_snapshot.is_healthy());
 
         let v1_path = database.parent().unwrap().join("export/current-v1.json");
@@ -627,7 +647,7 @@ mod tests {
         assert_eq!(v2["protocol"], "logiclab-statememory-v2");
         assert!(v2["states"]["core-os"].is_array());
         assert!(v2["states"]["developer-descriptors"].is_array());
-        assert_eq!(v2["profiles"], json!(["ai", "core", "developer"]));
+        assert_eq!(v2["profiles"], json!(["ai", "core", "developer", "gaming"]));
         assert_eq!(
             v2["coverage"]["ai-ollama-installed"]["coverage_status"],
             "healthy"
@@ -648,6 +668,7 @@ mod tests {
             toolchain: AdapterOutcome::healthy(json!({"evidence": 2})),
             context: AdapterOutcome::healthy(json!({"evidence": 1})),
             local_ai: AdapterOutcome::healthy(json!({"evidence": 0})),
+            gaming: AdapterOutcome::healthy(json!({"evidence": 1})),
             v2_snapshot: AdapterOutcome::healthy(json!({"v2_revision": 4})),
             snapshot_path: PathBuf::from("/tmp/current-v2.json"),
         };
@@ -660,6 +681,7 @@ mod tests {
         assert_eq!(value["adapters"]["toolchain-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["context-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["local-ai-v2"]["status"], "healthy");
+        assert_eq!(value["adapters"]["gaming-v2"]["status"], "healthy");
         assert_eq!(value["adapters"]["snapshot-v2"]["status"], "healthy");
         assert_eq!(value["authority"], "observation-only");
     }
@@ -696,7 +718,7 @@ mod tests {
 
         // Core ran
         assert!(result.core.is_healthy());
-        // Developer, toolchain, context, local_ai were PRE-COLLECTION FILTERED and disabled!
+        // Developer, toolchain, context, local_ai, gaming were PRE-COLLECTION FILTERED and disabled!
         assert!(result.developer.is_disabled());
         assert_eq!(result.developer.reason_code, Some("profile_disabled"));
         assert!(result.toolchain.is_disabled());
@@ -705,6 +727,8 @@ mod tests {
         assert_eq!(result.context.reason_code, Some("profile_disabled"));
         assert!(result.local_ai.is_disabled());
         assert_eq!(result.local_ai.reason_code, Some("profile_disabled"));
+        assert!(result.gaming.is_disabled());
+        assert_eq!(result.gaming.reason_code, Some("profile_disabled"));
         // Overall status is healthy because no adapter failed
         assert_eq!(result.overall_status, "healthy");
     }

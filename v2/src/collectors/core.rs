@@ -309,7 +309,7 @@ pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
     let mut evidence = Vec::new();
     let mut partial = false;
 
-    for card in cards {
+    for card in &cards {
         let Some(name) = card.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
@@ -332,9 +332,21 @@ pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
             }
         }
 
-        if let Some(driver) = symlink_basename(&device_root.join("driver")) {
-            state.insert("driver".to_owned(), Value::String(driver));
-        }
+        let driver = symlink_basename(&device_root.join("driver"));
+        state.insert("driver_bound".to_owned(), Value::Bool(driver.is_some()));
+        state.insert(
+            "driver".to_owned(),
+            driver.map(Value::String).unwrap_or(Value::Null),
+        );
+        let render_count = count_card_render_nodes(card, &paths.drm_root, cards.len());
+        state.insert(
+            "render_node_present".to_owned(),
+            Value::Bool(render_count > 0),
+        );
+        state.insert(
+            "render_node_count".to_owned(),
+            Value::Number((render_count as u64).into()),
+        );
 
         evidence.push(CoreEvidence {
             subject: format!("graphics:{name}"),
@@ -408,9 +420,29 @@ pub fn collect_displays(paths: &CorePaths) -> CoreCollectorResult {
                 state.insert("preferred_mode".to_owned(), Value::String(first.clone()));
             }
             state.insert(
+                "usable_mode_count".to_owned(),
+                Value::Number((modes.len() as u64).into()),
+            );
+            state.insert(
+                "has_usable_modes".to_owned(),
+                Value::Bool(!modes.is_empty()),
+            );
+            state.insert(
                 "reported_mode_count".to_owned(),
                 Value::Number((modes.len() as u64).into()),
             );
+        }
+        match fs::metadata(connector.join("edid")) {
+            Ok(metadata) if metadata.is_file() => {
+                state.insert("edid_present".to_owned(), Value::Bool(true));
+                state.insert(
+                    "edid_byte_count".to_owned(),
+                    Value::Number(metadata.len().into()),
+                );
+            }
+            _ => {
+                state.insert("edid_present".to_owned(), Value::Bool(false));
+            }
         }
 
         evidence.push(CoreEvidence {
@@ -1396,6 +1428,71 @@ fn is_drm_card_name(name: &str) -> bool {
     !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+fn is_drm_render_node_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("renderD") else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn count_card_render_nodes(card: &Path, drm_root: &Path, card_count: usize) -> usize {
+    let device_drm = card.join("device/drm");
+    if let Ok(entries) = fs::read_dir(&device_drm) {
+        let count = entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_drm_render_node_name)
+            })
+            .count();
+        if count > 0 {
+            return count;
+        }
+    }
+
+    if let (Ok(card_dev), Ok(entries)) = (
+        fs::canonicalize(card.join("device")),
+        fs::read_dir(drm_root),
+    ) {
+        let count = entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                let name = entry.file_name();
+                let is_render = name.to_str().is_some_and(is_drm_render_node_name);
+                if !is_render {
+                    return false;
+                }
+                if let Ok(render_dev) = fs::canonicalize(entry.path().join("device")) {
+                    render_dev == card_dev
+                } else {
+                    false
+                }
+            })
+            .count();
+        if count > 0 {
+            return count;
+        }
+    }
+
+    if card_count == 1 {
+        if let Ok(entries) = fs::read_dir(drm_root) {
+            return entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(is_drm_render_node_name)
+                })
+                .count();
+        }
+    }
+
+    0
+}
+
 fn symlink_basename(path: &Path) -> Option<String> {
     fs::read_link(path)
         .ok()
@@ -1555,6 +1652,129 @@ mod tests {
         assert!(serialized.contains("nvidia"));
         assert!(!serialized.contains("must-not-be-read"));
         assert!(!serialized.contains("serial"));
+    }
+
+    #[test]
+    fn graphics_collector_records_unbound_driver_and_render_node_state() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let card = paths.drm_root.join("card0");
+        write(&card.join("device/vendor"), "0x10de\n");
+        write(&card.join("device/device"), "0x2d04\n");
+        fs::create_dir_all(paths.drm_root.join("renderD128")).unwrap();
+
+        let result = collect_graphics(&paths);
+
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let state = result.evidence[0].state.as_object().unwrap();
+        assert_eq!(state["driver_bound"], false);
+        assert_eq!(state["driver"], Value::Null);
+        assert_eq!(state["render_node_count"], 1);
+        assert_eq!(state["render_node_present"], true);
+    }
+
+    #[test]
+    fn graphics_collector_records_multiple_cards_and_partial_disappearing_card() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let card0 = paths.drm_root.join("card0");
+        write(&card0.join("device/vendor"), "0x1002\n");
+        write(&card0.join("device/device"), "0x73bf\n");
+        let drivers = root.path().join("sys/bus/pci/drivers/amdgpu");
+        fs::create_dir_all(&drivers).unwrap();
+        std::os::unix::fs::symlink(&drivers, card0.join("device/driver")).unwrap();
+
+        let card1 = paths.drm_root.join("card1");
+        write(&card1.join("device/device"), "0x2d04\n");
+
+        let result = collect_graphics(&paths);
+
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("partial-device-metadata"));
+        assert_eq!(result.evidence.len(), 2);
+        assert_eq!(result.evidence[0].subject, "graphics:card0");
+        assert_eq!(result.evidence[1].subject, "graphics:card1");
+        assert_eq!(result.evidence[0].state["driver_bound"], true);
+        assert_eq!(result.evidence[0].state["driver"], "amdgpu");
+        assert_eq!(result.evidence[1].state["driver_bound"], false);
+    }
+
+    #[test]
+    fn graphics_collector_attributes_render_nodes_per_gpu_not_globally() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let card0 = paths.drm_root.join("card0");
+        write(&card0.join("device/vendor"), "0x10de\n");
+        write(&card0.join("device/device"), "0x2d04\n");
+        fs::create_dir_all(card0.join("device/drm/renderD128")).unwrap();
+
+        let card1 = paths.drm_root.join("card1");
+        write(&card1.join("device/vendor"), "0x1002\n");
+        write(&card1.join("device/device"), "0x73bf\n");
+        fs::create_dir_all(card1.join("device/drm/renderD129")).unwrap();
+
+        let card2 = paths.drm_root.join("card2");
+        write(&card2.join("device/vendor"), "0x8086\n");
+        write(&card2.join("device/device"), "0x9bc5\n");
+
+        let result = collect_graphics(&paths);
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 3);
+        assert_eq!(result.evidence[0].state["render_node_count"], 1);
+        assert_eq!(result.evidence[0].state["render_node_present"], true);
+        assert_eq!(result.evidence[1].state["render_node_count"], 1);
+        assert_eq!(result.evidence[1].state["render_node_present"], true);
+        assert_eq!(result.evidence[2].state["render_node_count"], 0);
+        assert_eq!(result.evidence[2].state["render_node_present"], false);
+    }
+
+    #[test]
+    fn display_collector_records_connected_zero_modes_and_bounded_edid_metadata() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let connector = paths.drm_root.join("card0-HDMI-A-1");
+        write(&connector.join("status"), "connected\n");
+        write(&connector.join("enabled"), "enabled\n");
+        write(&connector.join("modes"), "\n");
+        write(&connector.join("edid"), "raw-edid-must-not-be-persisted");
+
+        let result = collect_displays(&paths);
+
+        assert!(result.complete);
+        assert_eq!(result.evidence.len(), 1);
+        let state = result.evidence[0].state.as_object().unwrap();
+        assert_eq!(state["status"], "connected");
+        assert_eq!(state["usable_mode_count"], 0);
+        assert_eq!(state["has_usable_modes"], false);
+        assert_eq!(state["edid_present"], true);
+        assert_eq!(state["edid_byte_count"], 30);
+        let serialized = result.evidence[0].state.to_string();
+        assert!(!serialized.contains("raw-edid-must-not-be-persisted"));
+    }
+
+    #[test]
+    fn display_collector_handles_multiple_connectors_and_missing_metadata_as_degraded() {
+        let root = tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let connected = paths.drm_root.join("card0-DP-1");
+        write(&connected.join("status"), "connected\n");
+        write(&connected.join("modes"), "2560x1440\n1920x1080\n");
+
+        let degraded = paths.drm_root.join("card0-HDMI-A-1");
+        fs::create_dir_all(&degraded).unwrap();
+
+        let result = collect_displays(&paths);
+
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("partial-display-metadata"));
+        assert_eq!(result.evidence.len(), 2);
+        assert_eq!(result.evidence[0].subject, "display:card0-DP-1");
+        assert_eq!(result.evidence[0].state["usable_mode_count"], 2);
+        assert_eq!(result.evidence[0].state["has_usable_modes"], true);
+        assert_eq!(result.evidence[0].state["edid_present"], false);
+        assert_eq!(result.evidence[1].subject, "display:card0-HDMI-A-1");
+        assert_eq!(result.evidence[1].state["edid_present"], false);
     }
 
     #[test]
@@ -1741,7 +1961,7 @@ mod tests {
         let serialized = result.evidence[0].state.to_string();
         assert!(serialized.contains("2560x1440"));
         assert!(!serialized.contains("must-not-be-read"));
-        assert!(!serialized.contains("edid"));
+        assert_eq!(result.evidence[0].state["edid_present"], true);
     }
 
     #[test]
