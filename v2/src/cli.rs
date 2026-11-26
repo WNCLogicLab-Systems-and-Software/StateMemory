@@ -43,8 +43,8 @@ use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1589,7 +1589,9 @@ fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
         #[cfg(unix)]
         unsafe {
             if libc::kill(pid, libc::SIGUSR1) != 0 {
-                return Err(CliError::Usage(format!("failed to send SIGUSR1 to PID {pid}")));
+                return Err(CliError::Usage(format!(
+                    "failed to send SIGUSR1 to PID {pid}"
+                )));
             }
         }
         Ok(CommandOutput {
@@ -1612,7 +1614,9 @@ fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
         #[cfg(unix)]
         unsafe {
             if libc::kill(pid, libc::SIGUSR2) != 0 {
-                return Err(CliError::Usage(format!("failed to send SIGUSR2 to PID {pid}")));
+                return Err(CliError::Usage(format!(
+                    "failed to send SIGUSR2 to PID {pid}"
+                )));
             }
         }
         Ok(CommandOutput {
@@ -1629,7 +1633,12 @@ fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
 fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--config", "--database", "--generated-root", "--confirm-purge"],
+        &[
+            "--config",
+            "--database",
+            "--generated-root",
+            "--confirm-purge",
+        ],
         &[],
         &[],
     )?;
@@ -1663,7 +1672,9 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
         )
     };
 
-    let database_path = options.one_path("--database").unwrap_or(config.database_path);
+    let database_path = options
+        .one_path("--database")
+        .unwrap_or(config.database_path);
     let generated_root = options
         .one_path("--generated-root")
         .unwrap_or(config.generated_root);
@@ -2653,7 +2664,9 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
 
     #[test]
     fn purge_subcommand_rejects_protected_production_database() {
-        let prod_db = expand_user_path(Path::new("~/.local/state/logiclab/statememory/statememory.db"));
+        let prod_db = expand_user_path(Path::new(
+            "~/.local/state/logiclab/statememory/statememory.db",
+        ));
         let root = tempdir().unwrap();
         let gen = root.path().join("Generated");
 
@@ -2668,7 +2681,10 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         ])
         .unwrap_err();
 
-        assert!(err.to_string().contains("protected production path") || err.to_string().contains("isolation guard"));
+        assert!(
+            err.to_string().contains("protected production path")
+                || err.to_string().contains("isolation guard")
+        );
     }
 
     #[test]
@@ -2703,4 +2719,3 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         assert!(!gen.exists());
     }
 }
-

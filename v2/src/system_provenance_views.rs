@@ -58,7 +58,9 @@ pub fn render_system_provenance_view(
         "|---|---|---|---|---|---|".to_owned(),
     ]);
 
-    for runtime in runtimes {
+    const MAX_PROVENANCE_ROWS: usize = 50;
+
+    for runtime in runtimes.iter().take(MAX_PROVENANCE_ROWS) {
         let name = runtime_name(runtime);
         let duplicate_count = duplicate_names.get(&name).copied().unwrap_or(1);
         let filename = runtime_detail_filename(runtime, duplicate_count);
@@ -98,6 +100,12 @@ pub fn render_system_provenance_view(
     }
     if runtimes.is_empty() {
         lines.push("| — | — | — | — | — | — |".to_owned());
+    } else if runtimes.len() > MAX_PROVENANCE_ROWS {
+        lines.push(String::new());
+        lines.push(format!(
+            "> [!note] Bounded view: showing 50 of {} runtime installations. See [[Generated/Systems/Kubuntu Workstation|Workstation]] or [[Views/Runtimes.base|Runtimes Base]] for all.",
+            runtimes.len()
+        ));
     }
 
     lines.extend([
@@ -131,7 +139,8 @@ pub fn render_system_provenance_view(
                 .unwrap_or_default()
                 .to_lowercase()
         });
-        for project in sorted_projects {
+        let total_projects = sorted_projects.len();
+        for project in sorted_projects.into_iter().take(MAX_PROVENANCE_ROWS) {
             let name = project
                 .get("name")
                 .and_then(Value::as_str)
@@ -171,6 +180,13 @@ pub fn render_system_provenance_view(
             lines.push(format!(
                 "| {project_link} | {descriptor_names} | {} |",
                 table_text(&requirements)
+            ));
+        }
+        if total_projects > MAX_PROVENANCE_ROWS {
+            lines.push(String::new());
+            lines.push(format!(
+                "> [!note] Bounded view: showing 50 of {} project definitions to preserve graph aesthetics. See [[Generated/Projects/Dashboard|Projects Dashboard]] or [[Views/Projects.base|Projects Base]] for all.",
+                total_projects
             ));
         }
     }

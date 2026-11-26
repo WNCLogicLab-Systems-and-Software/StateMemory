@@ -73,9 +73,7 @@ pub fn prune_disabled_profile_views(
     let mut removed = Vec::new();
 
     if !enabled_profiles.contains(&crate::profile::Profile::Developer) {
-        let dev_paths = [
-            generated_root.join("Projects").join("Dashboard.md"),
-        ];
+        let dev_paths = [generated_root.join("Projects").join("Dashboard.md")];
         for path in dev_paths {
             if path.is_file() {
                 fs::remove_file(&path)?;
@@ -91,7 +89,8 @@ pub fn prune_disabled_profile_views(
                 for entry in fs::read_dir(&dir)? {
                     let entry = entry?;
                     let path = entry.path();
-                    if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                    if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md")
+                    {
                         fs::remove_file(&path)?;
                         removed.push(path);
                     }

@@ -1,7 +1,7 @@
 use crate::computer_map::computer_map_canvas_content_with_profiles;
 use crate::profile::{Profile, ALL_PROFILES};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fs;
 use std::path::Path;
 
@@ -219,7 +219,7 @@ pub fn provision_vault(
         ));
     }
 
-    let active_profiles = profiles.unwrap_or(&ALL_PROFILES);
+    let active_profiles = profiles.unwrap_or(ALL_PROFILES);
     let mut created_files = Vec::new();
 
     // 1. .obsidian configuration directory
@@ -328,6 +328,7 @@ Welcome to your local-first computer diagnostics, developer intelligence, and vi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use tempfile::tempdir;
 
     #[test]
@@ -342,7 +343,9 @@ mod tests {
         assert!(vault_root.join(".obsidian/graph.json").is_file());
         assert!(vault_root.join("Generated/Start Here.md").is_file());
         assert!(vault_root.join("Generated/Computer Map.canvas").is_file());
-        assert!(vault_root.join("Generated/Views/StateMemory.base").is_file());
+        assert!(vault_root
+            .join("Generated/Views/StateMemory.base")
+            .is_file());
         assert!(vault_root.join("Generated/Views/Projects.base").is_file());
         assert!(vault_root.join("Generated/Views/Runtimes.base").is_file());
 

@@ -295,10 +295,8 @@ pub fn collect_steam_library(paths: &GamingPaths) -> GamingCollectorResult {
                         if let Ok(content) = fs::read_to_string(&path) {
                             if let Some((appid, title, install_dir)) = parse_appmanifest(&content) {
                                 if seen_appids.insert(appid.clone()) {
-                                    let compat_version_path = steamapps
-                                        .join("compatdata")
-                                        .join(&appid)
-                                        .join("version");
+                                    let compat_version_path =
+                                        steamapps.join("compatdata").join(&appid).join("version");
                                     let proton_version = if compat_version_path.is_file() {
                                         fs::read_to_string(&compat_version_path)
                                             .map(|v| v.trim().to_string())

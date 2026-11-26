@@ -217,14 +217,13 @@ pub fn is_production_path(path: &Path) -> bool {
 }
 
 pub fn assert_dev_isolation(path: &Path) -> Result<(), ConfigError> {
-    if nonempty_env("STATEMEMORY_ISOLATED").as_deref() == Some("1")
-        || nonempty_env("STATEMEMORY_DEV").as_deref() == Some("1")
+    if (nonempty_env("STATEMEMORY_ISOLATED").as_deref() == Some("1")
+        || nonempty_env("STATEMEMORY_DEV").as_deref() == Some("1"))
+        && is_production_path(path)
     {
-        if is_production_path(path) {
-            return Err(ConfigError::Invalid(
-                "CRITICAL ISOLATION VIOLATION: Execution targeted protected production path in isolated development mode!",
-            ));
-        }
+        return Err(ConfigError::Invalid(
+            "CRITICAL ISOLATION VIOLATION: Execution targeted protected production path in isolated development mode!",
+        ));
     }
     Ok(())
 }

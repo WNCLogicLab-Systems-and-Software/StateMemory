@@ -429,7 +429,9 @@ pub fn backup_database(
     let src = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     src.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     let temp_dest_str = temp_destination.to_str().ok_or_else(|| {
-        DoctorError::InvalidBackup("temporary destination path cannot convert to string".to_string())
+        DoctorError::InvalidBackup(
+            "temporary destination path cannot convert to string".to_string(),
+        )
     })?;
 
     let backup_res = src.execute("VACUUM INTO ?;", [temp_dest_str]);
@@ -530,7 +532,9 @@ pub fn restore_database(
     }
 
     let temp_target_str = temp_target.to_str().ok_or_else(|| {
-        DoctorError::InvalidBackup("temporary restore target path cannot convert to string".to_string())
+        DoctorError::InvalidBackup(
+            "temporary restore target path cannot convert to string".to_string(),
+        )
     })?;
 
     let restore_res = src.execute("VACUUM INTO ?;", [temp_target_str]);
@@ -626,7 +630,8 @@ mod tests {
         backup_database(&src_db, &backup_file).unwrap();
 
         std::env::set_var("STATEMEMORY_ISOLATED", "1");
-        let prod_db = std::path::PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
+        let prod_db =
+            std::path::PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
         let res = restore_database(&backup_file, &prod_db);
         assert!(res.is_err());
         std::env::remove_var("STATEMEMORY_ISOLATED");

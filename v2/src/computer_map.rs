@@ -416,7 +416,7 @@ fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>, limit: Optio
 }
 
 pub fn render_computer_map_canvas(generated_root: &Path) -> std::io::Result<PathBuf> {
-    render_computer_map_canvas_with_profiles(generated_root, &ALL_PROFILES)
+    render_computer_map_canvas_with_profiles(generated_root, ALL_PROFILES)
 }
 
 pub fn render_computer_map_canvas_with_profiles(
@@ -430,7 +430,7 @@ pub fn render_computer_map_canvas_with_profiles(
 }
 
 pub fn computer_map_canvas_content() -> String {
-    computer_map_canvas_content_with_profiles(&ALL_PROFILES)
+    computer_map_canvas_content_with_profiles(ALL_PROFILES)
 }
 
 pub fn computer_map_canvas_content_with_profiles(profiles: &[Profile]) -> String {
