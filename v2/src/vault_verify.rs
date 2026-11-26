@@ -431,8 +431,15 @@ fn verify_single_wikilink(
     file_index: &HashSet<String>,
     report: &mut VaultVerificationReport,
 ) {
-    let target_part = link_text.split('|').next().unwrap_or("").trim();
-    let file_part = target_part.split('#').next().unwrap_or("").trim();
+    let normalized = link_text.replace(r"\|", "|");
+    let target_part = normalized.split('|').next().unwrap_or("").trim();
+    let file_part = target_part
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('\\')
+        .trim();
 
     // Intra-file links like [[#Section]] are always valid
     if file_part.is_empty() {

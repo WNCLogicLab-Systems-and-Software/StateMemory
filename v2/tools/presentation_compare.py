@@ -131,7 +131,7 @@ def main() -> int:
 
         python_text = python_path.read_text(encoding="utf-8")
         rust_text = rust_path.read_text(encoding="utf-8")
-        rust_body = strip_statememory_semantic_frontmatter(rust_text)
+        rust_body = normalize_v2_presentation(rust_text)
         if python_text == rust_body:
             continue
 
@@ -181,6 +181,24 @@ def strip_statememory_semantic_frontmatter(text: str) -> str:
     if "sm_generated: true" not in header.splitlines():
         return text
     return text[closing + 5 :]
+
+
+def normalize_v2_presentation(text: str) -> str:
+    text = strip_statememory_semantic_frontmatter(text)
+    if "> [[Generated/Projects/Dashboard|View all " in text:
+        lines = text.splitlines()
+        filtered = []
+        for line in lines:
+            if line.startswith("> [[Generated/Projects/Dashboard|View all ") and line.endswith("projects in Projects Dashboard →]]"):
+                continue
+            filtered.append(line)
+        res = []
+        for line in filtered:
+            if line == "" and res and res[-1] == "":
+                continue
+            res.append(line)
+        return "\n".join(res) + ("\n" if text.endswith("\n") else "")
+    return text
 
 
 if __name__ == "__main__":

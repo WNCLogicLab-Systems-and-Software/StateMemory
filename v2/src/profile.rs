@@ -83,7 +83,7 @@ pub const ALL_PROFILES: &[Profile] = &[
     Profile::Work,
 ];
 
-pub const DEFAULT_PROFILES: &[Profile] = &[Profile::Core];
+pub const DEFAULT_PROFILES: &[Profile] = ALL_PROFILES;
 
 #[cfg(test)]
 mod tests {

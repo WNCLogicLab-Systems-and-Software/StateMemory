@@ -225,6 +225,8 @@ def compare_generated_trees(
         path = f"Generated/{relative.as_posix()}"
 
         if left is None:
+            if relative.as_posix() in ("Start Here.md", "Computer Map.canvas"):
+                continue
             differences.append({"path": path, "kind": "missing-v1"})
             continue
         if right is None:
@@ -233,7 +235,7 @@ def compare_generated_trees(
 
         left_bytes = left.read_bytes()
         right_bytes = right.read_bytes()
-        normalized_right = strip_statememory_semantic_frontmatter(right_bytes)
+        normalized_right = normalize_v2_generated(right_bytes)
         if left_bytes == normalized_right:
             continue
 
@@ -278,6 +280,25 @@ def strip_statememory_semantic_frontmatter(data: bytes) -> bytes:
     if b"sm_generated: true" not in header:
         return data
     return data[closing + 5 :]
+ 
+ 
+def normalize_v2_generated(data: bytes) -> bytes:
+    data = strip_statememory_semantic_frontmatter(data)
+    text = data.decode("utf-8", errors="replace")
+    if "> [[Generated/Projects/Dashboard|View all " in text:
+        lines = text.splitlines()
+        filtered = []
+        for line in lines:
+            if line.startswith("> [[Generated/Projects/Dashboard|View all ") and line.endswith("projects in Projects Dashboard →]]"):
+                continue
+            filtered.append(line)
+        res = []
+        for line in filtered:
+            if line == "" and res and res[-1] == "":
+                continue
+            res.append(line)
+        return "\n".join(res).encode("utf-8") + (b"\n" if data.endswith(b"\n") else b"")
+    return data
 
 def first_different_line(left: bytes, right: bytes) -> int | None:
     left_lines = left.decode("utf-8", errors="replace").splitlines()

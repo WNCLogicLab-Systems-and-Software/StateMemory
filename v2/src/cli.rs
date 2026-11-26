@@ -1448,17 +1448,26 @@ fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--destination"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &["--database", "--destination", "--output", "--out"],
+        &[],
+        &[],
+    )?;
     let database = options
         .one_path("--database")
         .unwrap_or_else(default_database_path);
 
-    let destination = options.one_path("--destination").unwrap_or_else(|| {
-        let now: DateTime<Utc> = SystemTime::now().into();
-        let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let parent = database.parent().unwrap_or_else(|| Path::new("."));
-        parent.join(format!("backups/statememory-{timestamp}.db"))
-    });
+    let destination = options
+        .one_path("--destination")
+        .or_else(|| options.one_path("--output"))
+        .or_else(|| options.one_path("--out"))
+        .unwrap_or_else(|| {
+            let now: DateTime<Utc> = SystemTime::now().into();
+            let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+            let parent = database.parent().unwrap_or_else(|| Path::new("."));
+            parent.join(format!("backups/statememory-{timestamp}.db"))
+        });
 
     let res = crate::doctor::backup_database(&database, &destination)
         .map_err(|e| CliError::Usage(format!("backup failed: {e}")))?;
@@ -1467,13 +1476,20 @@ fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--backup-path", "--database"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &["--backup-path", "--backup", "--database", "--target"],
+        &[],
+        &[],
+    )?;
     let backup_path = options
         .one_path("--backup-path")
+        .or_else(|| options.one_path("--backup"))
         .ok_or_else(|| CliError::Usage("missing required option: --backup-path".to_string()))?;
 
     let database = options
         .one_path("--database")
+        .or_else(|| options.one_path("--target"))
         .unwrap_or_else(default_database_path);
 
     let res = crate::doctor::restore_database(&backup_path, &database)

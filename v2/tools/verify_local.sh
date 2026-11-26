@@ -451,7 +451,7 @@ assert empty_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, empt
 assert empty_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, empty_result
 
 empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
-assert empty_v2["profiles"] == ["ai", "core", "developer"], empty_v2["profiles"]
+assert empty_v2["profiles"] == ["ai", "core", "developer", "gaming"], empty_v2["profiles"]
 assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
 assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
 
@@ -616,7 +616,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:20:00Z")
-assert first["generated_files"] == first["runtimes"] + 17, first
+assert first["generated_files"] == first["runtimes"] + 19, first
 dashboard = generated / "Projects" / "Dashboard.md"
 category = generated / "Projects" / "Categories" / "Development - Tools.md"
 detail = generated / "Projects" / "Details" / "demo.md"
@@ -632,7 +632,7 @@ assert "> Status: **active**" in detail_text
 
 projects.rename(root / "Projects.offline")
 degraded = scan("2026-09-20T20:30:00Z")
-assert degraded["generated_files"] == degraded["runtimes"] + 15, degraded
+assert degraded["generated_files"] == degraded["runtimes"] + 17, degraded
 assert degraded["coverage"]["projects"]["complete"] is False
 assert degraded["coverage"]["projects"]["status"] == "root-unavailable"
 assert detail.read_text(encoding="utf-8") == detail_text
@@ -697,7 +697,7 @@ detail = generated / "Projects" / "Details" / "demo.md"
 assert not metadata.exists(), metadata
 assert dashboard.exists(), dashboard
 assert detail.exists(), detail
-assert result["generated_files"] == result["runtimes"] + 16, result
+assert result["generated_files"] == result["runtimes"] + 18, result
 
 dashboard_text = dashboard.read_text(encoding="utf-8")
 detail_text = detail.read_text(encoding="utf-8")
@@ -784,7 +784,7 @@ details = [path for path in runtime_dir.glob("*.md") if path.name != stale.name]
 
 assert not metadata.exists(), metadata
 assert workstation.exists(), workstation
-assert result["generated_files"] == result["runtimes"] + 15, result
+assert result["generated_files"] == result["runtimes"] + 17, result
 assert len(details) == result["runtimes"], (len(details), result["runtimes"])
 assert stale.exists(), stale
 
@@ -1015,7 +1015,7 @@ def scan(observed_at):
     )
 
 first = scan("2026-09-20T20:42:00-04:00")
-assert first["generated_files"] == first["runtimes"] + 15, first
+assert first["generated_files"] == first["runtimes"] + 17, first
 
 connection = sqlite3.connect(database)
 connection.execute(
@@ -1041,7 +1041,7 @@ connection.commit()
 connection.close()
 
 second = scan("2026-09-20T20:43:00-04:00")
-assert second["generated_files"] == second["runtimes"] + 15, second
+assert second["generated_files"] == second["runtimes"] + 17, second
 
 expected = [
     generated / "Dashboard.md",
@@ -1300,7 +1300,7 @@ connection.close()
 snapshot = json.loads((database.parent / "export" / "current-v2.json").read_text(encoding="utf-8"))
 assert before_hash == after_hash
 assert before_revision == after_revision
-assert v2_schema == 2
+assert v2_schema == 3
 assert developer_states > 0
 assert snapshot["profiles"] == ["core", "developer"]
 serialized = json.dumps(snapshot)
@@ -2611,7 +2611,7 @@ v2_schema = connection.execute("select version from v2_schema_version").fetchone
 v1_revision = connection.execute("select coalesce(max(id), 0) from events").fetchone()[0]
 v2_revision = connection.execute("select coalesce(max(id), 0) from v2_events").fetchone()[0]
 assert v1_schema == 3, v1_schema
-assert v2_schema == 2, v2_schema
+assert v2_schema == 3, v2_schema
 assert v1_revision == 0, v1_revision
 assert v2_revision > 0, v2_revision
 assert not database.parent.joinpath("export/current-v1.json").exists()

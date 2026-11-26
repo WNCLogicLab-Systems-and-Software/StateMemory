@@ -85,8 +85,8 @@ mod tests {
     }
 
     #[test]
-    fn core_is_the_only_default_profile() {
-        assert_eq!(DEFAULT_PROFILES, &[Profile::Core]);
+    fn default_profiles_include_all() {
+        assert_eq!(DEFAULT_PROFILES, ALL_PROFILES);
     }
 
     #[test]
