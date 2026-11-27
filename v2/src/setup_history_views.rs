@@ -25,12 +25,14 @@ pub fn render_setup_history_view(
             true,
         )
         .map_err(std::io::Error::from)?;
-    session.commit().map_err(std::io::Error::from)?;
-    if outcome.is_managed() {
-        Ok(vec![path])
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    let mut generated = if outcome.is_managed() {
+        vec![path]
     } else {
-        Ok(Vec::new())
-    }
+        Vec::new()
+    };
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
+    Ok(generated)
 }
 
 fn setup_history_markdown(

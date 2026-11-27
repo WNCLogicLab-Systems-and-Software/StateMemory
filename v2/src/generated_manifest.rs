@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
@@ -82,15 +86,27 @@ impl From<GeneratedError> for std::io::Error {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ManifestFileEntry {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uncommitted_create: bool,
     pub generated_at: String,
     pub resource_identity: String,
     pub profile: String,
     pub schema_version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StagedTempEntry {
+    pub target_key: String,
+    pub expected_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +115,8 @@ pub struct GeneratedManifest {
     pub generator: String,
     pub updated_at: String,
     pub files: BTreeMap<String, ManifestFileEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub staged_temps: BTreeMap<String, StagedTempEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +153,27 @@ pub struct OwnershipConflict {
     pub kind: ConflictKind,
 }
 
+pub fn exclude_conflicted_paths(
+    generated_root: &Path,
+    paths: &mut Vec<PathBuf>,
+    conflicts: &[OwnershipConflict],
+) {
+    if conflicts.is_empty() {
+        return;
+    }
+    let conflict_keys: BTreeSet<&str> = conflicts
+        .iter()
+        .map(|conflict| conflict.relative_path.as_str())
+        .collect();
+    paths.retain(|path| {
+        let Ok(rel) = path.strip_prefix(generated_root) else {
+            return true;
+        };
+        let key = normalize_rel_path(rel);
+        !conflict_keys.contains(key.as_str())
+    });
+}
+
 pub fn utc_now() -> String {
     let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
     now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -147,6 +186,7 @@ impl Default for GeneratedManifest {
             generator: "statememory-v2".to_owned(),
             updated_at: utc_now(),
             files: BTreeMap::new(),
+            staged_temps: BTreeMap::new(),
         }
     }
 }
@@ -545,23 +585,29 @@ fn ensure_confined_parent_dirs(
     Ok(Some(full_path))
 }
 
-fn sync_dir(dir: &Path) {
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
+fn sync_dir(dir: &Path) -> Result<(), GeneratedError> {
+    #[cfg(test)]
+    tests::check_injected_sync_dir_error()?;
+
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY);
     }
+    let handle = opts.open(dir)?;
+    #[cfg(test)]
+    tests::check_injected_sync_all_error()?;
+    handle.sync_all()?;
+    Ok(())
 }
 
-fn write_atomic_temp_and_sync(
-    parent: &Path,
-    leaf_hint: &str,
-    content: &[u8],
-) -> Result<PathBuf, GeneratedError> {
+fn allocate_temp_path(parent: &Path, leaf_hint: &str) -> Result<(String, PathBuf), GeneratedError> {
     let pid = std::process::id();
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let seq = TEMP_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
     let sanitized_hint: String = leaf_hint
         .chars()
         .map(|c| {
@@ -573,9 +619,21 @@ fn write_atomic_temp_and_sync(
         })
         .take(32)
         .collect();
-    let temp_name = format!("{TEMP_FILE_PREFIX}{sanitized_hint}-{pid}-{nonce}-{seq}");
-    let temp_path = parent.join(temp_name);
+    loop {
+        let seq = TEMP_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_name = format!("{TEMP_FILE_PREFIX}{sanitized_hint}-{pid}-{nonce}-{seq}");
+        let temp_path = parent.join(&temp_name);
+        match fs::symlink_metadata(&temp_path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((temp_name, temp_path));
+            }
+            Ok(_) => continue,
+            Err(err) => return Err(GeneratedError::Io(err)),
+        }
+    }
+}
 
+fn write_temp_file_and_sync(temp_path: &Path, content: &[u8]) -> Result<(), GeneratedError> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -584,39 +642,62 @@ fn write_atomic_temp_and_sync(
         opts.custom_flags(libc::O_NOFOLLOW);
     }
 
-    let mut file = opts.open(&temp_path)?;
+    let mut file = opts.open(temp_path)?;
     if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
         drop(file);
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(temp_path);
         return Err(GeneratedError::Io(err));
     }
+    Ok(())
+}
+
+fn write_atomic_temp_and_sync(
+    parent: &Path,
+    leaf_hint: &str,
+    content: &[u8],
+) -> Result<PathBuf, GeneratedError> {
+    let (_, temp_path) = allocate_temp_path(parent, leaf_hint)?;
+    write_temp_file_and_sync(&temp_path, content)?;
     Ok(temp_path)
 }
 
-fn sweep_orphaned_temp_files(dir: &Path) -> Result<(), GeneratedError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(GeneratedError::Io(err)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
-            continue;
+fn publish_temp_noreplace(temp_path: &Path, full_path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let c_temp = CString::new(temp_path.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in temp path")
+        })?;
+        let c_full = CString::new(full_path.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in target path")
+        })?;
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                c_temp.as_ptr(),
+                libc::AT_FDCWD,
+                c_full.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
         }
-        if meta.is_dir() {
-            sweep_orphaned_temp_files(&path)?;
-        } else if meta.is_file() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with(TEMP_FILE_PREFIX) {
-                    let _ = fs::remove_file(&path);
-                }
-            }
+        let err = std::io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL)) {
+            fs::hard_link(temp_path, full_path)?;
+            let _ = fs::remove_file(temp_path);
+            return Ok(());
         }
+        Err(err)
     }
-    Ok(())
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        fs::hard_link(temp_path, full_path)?;
+        let _ = fs::remove_file(temp_path);
+        Ok(())
+    }
 }
 
 fn open_lockfile(path: &Path) -> Result<File, GeneratedError> {
@@ -752,18 +833,18 @@ impl GeneratedManifest {
         }
 
         for (key, entry) in &self.files {
-            if key.is_empty()
-                || key.starts_with('/')
-                || key.contains('\\')
-                || key.contains('\0')
-                || key
+            let valid_key = !key.is_empty()
+                && !key.starts_with('/')
+                && !key.contains('\\')
+                && !key.contains('\0')
+                && !key
                     .split('/')
                     .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-                || key
+                && !key
                     .rsplit('/')
                     .next()
-                    .is_some_and(is_reserved_generated_leaf)
-            {
+                    .is_some_and(is_reserved_generated_leaf);
+            if !valid_key {
                 return Err(GeneratedError::CorruptManifest {
                     path: manifest_path.to_path_buf(),
                     reason: format!("unsafe manifest file key '{key}'"),
@@ -785,6 +866,51 @@ impl GeneratedManifest {
             }
         }
 
+        for (temp_key, temp_entry) in &self.staged_temps {
+            let valid_temp_syntax = !temp_key.is_empty()
+                && !temp_key.starts_with('/')
+                && !temp_key.contains('\\')
+                && !temp_key.contains('\0')
+                && !temp_key
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..");
+            let temp_leaf = temp_key.rsplit('/').next().unwrap_or("");
+            if !valid_temp_syntax
+                || !temp_leaf.starts_with(TEMP_FILE_PREFIX)
+                || temp_leaf == MANIFEST_FILENAME
+                || temp_leaf == MANIFEST_LOCK_FILENAME
+            {
+                return Err(GeneratedError::CorruptManifest {
+                    path: manifest_path.to_path_buf(),
+                    reason: format!("unsafe staged_temps key '{temp_key}'"),
+                });
+            }
+            let target = &temp_entry.target_key;
+            let valid_target = !target.is_empty()
+                && !target.starts_with('/')
+                && !target.contains('\\')
+                && !target.contains('\0')
+                && !target
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+                && !target
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(is_reserved_generated_leaf);
+            if !valid_target {
+                return Err(GeneratedError::CorruptManifest {
+                    path: manifest_path.to_path_buf(),
+                    reason: format!("unsafe staged_temps target_key '{target}'"),
+                });
+            }
+            if !is_valid_sha256_hex(&temp_entry.expected_sha256) {
+                return Err(GeneratedError::CorruptManifest {
+                    path: manifest_path.to_path_buf(),
+                    reason: format!("invalid staged_temps sha256 digest for '{temp_key}'"),
+                });
+            }
+        }
+
         Ok(())
     }
 
@@ -795,6 +921,7 @@ impl GeneratedManifest {
                 reason: "failed to prepare generated root".to_owned(),
             });
         };
+        let _lock = ManifestLockGuard::acquire(&abs_root)?;
         self.save_validated(&abs_root)
     }
 
@@ -822,7 +949,7 @@ impl GeneratedManifest {
             let _ = fs::remove_file(&temp_path);
             return Err(GeneratedError::Io(err));
         }
-        sync_dir(abs_root);
+        sync_dir(abs_root)?;
         Ok(())
     }
 
@@ -841,6 +968,7 @@ impl GeneratedManifest {
             ManifestFileEntry {
                 sha256,
                 pending_sha256: None,
+                uncommitted_create: false,
                 generated_at: timestamp.to_owned(),
                 resource_identity: resource_identity.to_owned(),
                 profile: profile.to_owned(),
@@ -913,14 +1041,21 @@ impl GeneratedManifest {
 
 #[derive(Debug)]
 struct StagedWrite {
+    clean_rel: PathBuf,
     key: String,
-    temp_path: PathBuf,
     full_path: PathBuf,
+    content: Vec<u8>,
     new_sha256: String,
     previous_sha256: Option<String>,
     resource_identity: String,
     profile: String,
     generated_at: String,
+}
+
+struct PreparedWrite {
+    write: StagedWrite,
+    temp_rel_key: String,
+    temp_path: PathBuf,
 }
 
 pub struct GeneratedSession {
@@ -946,10 +1081,14 @@ impl GeneratedSession {
         };
 
         let lock = ManifestLockGuard::acquire(&abs_root)?;
-        sweep_orphaned_temp_files(&abs_root)?;
-        let (mut manifest, manifest_existed) = GeneratedManifest::load_from_root(&abs_root)?;
-        let manifest_dirty =
-            reconcile_interrupted_entries(&abs_root, &canonical_root, &mut manifest)?;
+        // Validate manifest strictly before performing any recovery mutations.
+        let (mut manifest, mut manifest_existed) = GeneratedManifest::load_from_root(&abs_root)?;
+        let mut manifest_dirty = false;
+        if reconcile_interrupted_state(&abs_root, &canonical_root, &mut manifest)? {
+            manifest.save_validated(&abs_root)?;
+            manifest_existed = true;
+            manifest_dirty = false;
+        }
 
         Ok(Self {
             raw_root: generated_root.to_path_buf(),
@@ -1100,24 +1239,13 @@ impl GeneratedSession {
         let (clean_rel, key) = validate_relative_target(&self.abs_root, &self.raw_root, target)?;
         let new_sha = compute_sha256(content);
 
-        // If already staged in this same session, verify and replace staged temp file.
+        // If already staged in this same session, replace the buffered payload in memory.
         if let Some(existing_idx) = self.staged_writes.iter().position(|w| w.key == key) {
             if self.staged_writes[existing_idx].new_sha256 == new_sha {
                 return Ok(WriteOutcome::Written);
             }
-            let parent = self.staged_writes[existing_idx]
-                .full_path
-                .parent()
-                .expect("staged write has parent")
-                .to_path_buf();
-            let leaf = clean_rel
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("generated");
-            let temp_path = write_atomic_temp_and_sync(&parent, leaf, content)?;
             let old = &mut self.staged_writes[existing_idx];
-            let _ = fs::remove_file(&old.temp_path);
-            old.temp_path = temp_path;
+            old.content = content.to_vec();
             old.new_sha256 = new_sha;
             old.resource_identity = resource_identity.to_owned();
             old.profile = profile.to_owned();
@@ -1181,22 +1309,18 @@ impl GeneratedSession {
             Err(err) => return Err(GeneratedError::Io(err)),
         };
 
-        let parent = full_path
-            .parent()
-            .ok_or_else(|| GeneratedError::UnsafePath {
-                path: full_path.clone(),
+        if full_path.parent().is_none() {
+            return Err(GeneratedError::UnsafePath {
+                path: full_path,
                 reason: "target has no parent directory".to_owned(),
-            })?;
-        let leaf = clean_rel
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("generated");
-        let temp_path = write_atomic_temp_and_sync(parent, leaf, content)?;
+            });
+        }
 
         self.staged_writes.push(StagedWrite {
+            clean_rel,
             key,
-            temp_path,
             full_path,
+            content: content.to_vec(),
             new_sha256: new_sha,
             previous_sha256,
             resource_identity: resource_identity.to_owned(),
@@ -1303,7 +1427,11 @@ impl GeneratedSession {
                 removed.push(self.raw_root.join(key));
             }
         }
-        let _ = fs::remove_dir(&dir_path);
+        if fs::remove_dir(&dir_path).is_ok() {
+            if let Some(parent) = dir_path.parent() {
+                sync_dir(parent)?;
+            }
+        }
         removed.sort();
         Ok(removed)
     }
@@ -1363,12 +1491,12 @@ impl GeneratedSession {
             return Ok(false);
         }
         fs::remove_file(full_path)?;
-        if let Some(parent) = full_path.parent() {
-            sync_dir(parent);
-        }
         self.manifest.files.remove(key);
         self.manifest.updated_at = utc_now();
         self.manifest_dirty = true;
+        if let Some(parent) = full_path.parent() {
+            sync_dir(parent)?;
+        }
         Ok(true)
     }
 
@@ -1401,6 +1529,26 @@ impl GeneratedSession {
         });
     }
 
+    fn abort_pending_writes(
+        &mut self,
+        remaining: &[PreparedWrite],
+        prior_files: &BTreeMap<String, ManifestFileEntry>,
+    ) {
+        for item in remaining {
+            let _ = fs::remove_file(&item.temp_path);
+            self.manifest.staged_temps.remove(&item.temp_rel_key);
+            if let Some(prev) = prior_files.get(&item.write.key) {
+                self.manifest
+                    .files
+                    .insert(item.write.key.clone(), prev.clone());
+            } else {
+                self.manifest.files.remove(&item.write.key);
+            }
+        }
+        self.manifest.updated_at = utc_now();
+        let _ = self.manifest.save_validated(&self.abs_root);
+    }
+
     pub fn flush(&mut self) -> Result<(), GeneratedError> {
         if self.staged_writes.is_empty() {
             if self.manifest_dirty {
@@ -1411,69 +1559,244 @@ impl GeneratedSession {
             return Ok(());
         }
 
-        // Write-ahead intent journal: record pending_sha256 before renaming temp files.
+        let prior_files = self.manifest.files.clone();
         let staged = std::mem::take(&mut self.staged_writes);
-        for write in &staged {
-            let sha_before = write
-                .previous_sha256
-                .clone()
-                .unwrap_or_else(|| write.new_sha256.clone());
+
+        let mut prepared = Vec::with_capacity(staged.len());
+        for write in staged {
+            let parent = write
+                .full_path
+                .parent()
+                .ok_or_else(|| GeneratedError::UnsafePath {
+                    path: write.full_path.clone(),
+                    reason: "target has no parent directory".to_owned(),
+                })?;
+            let leaf = write
+                .clean_rel
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("generated");
+            let (temp_name, temp_path) = allocate_temp_path(parent, leaf)?;
+            let rel_parent = write.clean_rel.parent().unwrap_or_else(|| Path::new(""));
+            let temp_rel = if rel_parent.as_os_str().is_empty() {
+                PathBuf::from(&temp_name)
+            } else {
+                rel_parent.join(&temp_name)
+            };
+            let temp_rel_key = normalize_rel_path(&temp_rel);
+            prepared.push(PreparedWrite {
+                write,
+                temp_rel_key,
+                temp_path,
+            });
+        }
+
+        // Phase 1: Write-ahead intent journal recording pending_sha256 and owned temp paths
+        // before materializing any temporary files on disk.
+        for item in &prepared {
+            self.manifest.staged_temps.insert(
+                item.temp_rel_key.clone(),
+                StagedTempEntry {
+                    target_key: item.write.key.clone(),
+                    expected_sha256: item.write.new_sha256.clone(),
+                },
+            );
+            let (sha_before, uncommitted_create) = match &item.write.previous_sha256 {
+                Some(prev) => (prev.clone(), false),
+                None => (item.write.new_sha256.clone(), true),
+            };
             self.manifest.files.insert(
-                write.key.clone(),
+                item.write.key.clone(),
                 ManifestFileEntry {
                     sha256: sha_before,
-                    pending_sha256: Some(write.new_sha256.clone()),
-                    generated_at: write.generated_at.clone(),
-                    resource_identity: write.resource_identity.clone(),
-                    profile: write.profile.clone(),
+                    pending_sha256: Some(item.write.new_sha256.clone()),
+                    uncommitted_create,
+                    generated_at: item.write.generated_at.clone(),
+                    resource_identity: item.write.resource_identity.clone(),
+                    profile: item.write.profile.clone(),
                     schema_version: 1,
                 },
             );
         }
         self.manifest.updated_at = utc_now();
         if let Err(err) = self.manifest.save_validated(&self.abs_root) {
-            for write in &staged {
-                let _ = fs::remove_file(&write.temp_path);
-            }
+            self.manifest.files = prior_files;
+            self.manifest.staged_temps.clear();
             return Err(err);
         }
         self.manifest_existed = true;
 
-        // Atomically rename staged files into place and clear pending_sha256.
-        let mut rename_err: Option<GeneratedError> = None;
-        for (idx, write) in staged.iter().enumerate() {
-            if let Ok(meta) = fs::symlink_metadata(&write.full_path) {
-                if meta.file_type().is_symlink() {
-                    rename_err = Some(GeneratedError::SymlinkEscape {
-                        path: write.full_path.clone(),
-                    });
-                    for rem in &staged[idx..] {
-                        let _ = fs::remove_file(&rem.temp_path);
+        // Phase 2: Write and sync each manifest-registered temporary file.
+        for (idx, item) in prepared.iter().enumerate() {
+            let confined = ensure_confined_parent_dirs(
+                &self.abs_root,
+                &self.canonical_root,
+                &item.write.clean_rel,
+                false,
+            );
+            let prep_err = match confined {
+                Err(err) => Some(err),
+                Ok(None) => Some(GeneratedError::UnsafePath {
+                    path: item.write.full_path.clone(),
+                    reason: "target parent directory removed before staging".to_owned(),
+                }),
+                Ok(Some(_)) => write_temp_file_and_sync(&item.temp_path, &item.write.content).err(),
+            };
+            if let Some(err) = prep_err {
+                for created in &prepared[..idx] {
+                    let _ = fs::remove_file(&created.temp_path);
+                }
+                let _ = fs::remove_file(&item.temp_path);
+                self.manifest.files = prior_files;
+                self.manifest.staged_temps.clear();
+                self.manifest.updated_at = utc_now();
+                let _ = self.manifest.save_validated(&self.abs_root);
+                return Err(err);
+            }
+        }
+
+        // Phase 3: Immediately before each replacement, revalidate containment and ownership.
+        for (idx, item) in prepared.iter().enumerate() {
+            let revalidated_full_path = match ensure_confined_parent_dirs(
+                &self.abs_root,
+                &self.canonical_root,
+                &item.write.clean_rel,
+                false,
+            ) {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    let err = GeneratedError::UnsafePath {
+                        path: item.write.full_path.clone(),
+                        reason: "target parent directory disappeared before publication".to_owned(),
+                    };
+                    self.abort_pending_writes(&prepared[idx..], &prior_files);
+                    return Err(err);
+                }
+                Err(err) => {
+                    self.abort_pending_writes(&prepared[idx..], &prior_files);
+                    return Err(err);
+                }
+            };
+
+            match item.write.previous_sha256.as_deref() {
+                None => match publish_temp_noreplace(&item.temp_path, &revalidated_full_path) {
+                    Ok(()) => {
+                        self.manifest.staged_temps.remove(&item.temp_rel_key);
+                        if let Some(entry) = self.manifest.files.get_mut(&item.write.key) {
+                            entry.sha256 = item.write.new_sha256.clone();
+                            entry.pending_sha256 = None;
+                            entry.uncommitted_create = false;
+                        }
+                        if let Some(parent) = revalidated_full_path.parent() {
+                            if let Err(sync_err) = sync_dir(parent) {
+                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
+                                return Err(sync_err);
+                            }
+                        }
                     }
-                    break;
-                }
-            }
-            if let Err(err) = fs::rename(&write.temp_path, &write.full_path) {
-                rename_err = Some(GeneratedError::Io(err));
-                for rem in &staged[idx..] {
-                    let _ = fs::remove_file(&rem.temp_path);
-                }
-                break;
-            }
-            if let Some(parent) = write.full_path.parent() {
-                sync_dir(parent);
-            }
-            if let Some(entry) = self.manifest.files.get_mut(&write.key) {
-                entry.sha256 = write.new_sha256.clone();
-                entry.pending_sha256 = None;
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let _ = fs::remove_file(&item.temp_path);
+                        self.manifest.staged_temps.remove(&item.temp_rel_key);
+                        if let Some(prev) = prior_files.get(&item.write.key) {
+                            self.manifest
+                                .files
+                                .insert(item.write.key.clone(), prev.clone());
+                        } else {
+                            self.manifest.files.remove(&item.write.key);
+                        }
+                        match fs::symlink_metadata(&revalidated_full_path) {
+                            Ok(meta) if meta.file_type().is_symlink() => {
+                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
+                                return Err(GeneratedError::SymlinkEscape {
+                                    path: revalidated_full_path,
+                                });
+                            }
+                            Ok(meta) if !meta.is_file() => {
+                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
+                                return Err(GeneratedError::UnsafePath {
+                                    path: revalidated_full_path,
+                                    reason: "newly created target is not a regular file".to_owned(),
+                                });
+                            }
+                            Ok(_) | Err(_) => {
+                                self.record_conflict(
+                                    &item.write.key,
+                                    &revalidated_full_path,
+                                    ConflictKind::UnmanifestedExistingFile,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.abort_pending_writes(&prepared[idx..], &prior_files);
+                        return Err(GeneratedError::Io(err));
+                    }
+                },
+                Some(expected_prev_sha) => match compute_file_sha256(&revalidated_full_path) {
+                    Ok(ref current_sha) if current_sha == expected_prev_sha => {
+                        if let Err(err) = fs::rename(&item.temp_path, &revalidated_full_path) {
+                            self.abort_pending_writes(&prepared[idx..], &prior_files);
+                            return Err(GeneratedError::Io(err));
+                        }
+                        self.manifest.staged_temps.remove(&item.temp_rel_key);
+                        if let Some(entry) = self.manifest.files.get_mut(&item.write.key) {
+                            entry.sha256 = item.write.new_sha256.clone();
+                            entry.pending_sha256 = None;
+                            entry.uncommitted_create = false;
+                        }
+                        if let Some(parent) = revalidated_full_path.parent() {
+                            if let Err(sync_err) = sync_dir(parent) {
+                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
+                                return Err(sync_err);
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        let _ = fs::remove_file(&item.temp_path);
+                        self.manifest.staged_temps.remove(&item.temp_rel_key);
+                        if let Some(prev) = prior_files.get(&item.write.key) {
+                            self.manifest
+                                .files
+                                .insert(item.write.key.clone(), prev.clone());
+                        }
+                        self.record_conflict(
+                            &item.write.key,
+                            &revalidated_full_path,
+                            ConflictKind::HumanModifiedGeneratedFile,
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        let _ = fs::remove_file(&item.temp_path);
+                        self.manifest.staged_temps.remove(&item.temp_rel_key);
+                        self.manifest.files.remove(&item.write.key);
+                        self.record_conflict(
+                            &item.write.key,
+                            &revalidated_full_path,
+                            ConflictKind::HumanModifiedGeneratedFile,
+                        );
+                    }
+                    Err(err) => {
+                        let classified = match fs::symlink_metadata(&revalidated_full_path) {
+                            Ok(meta) if meta.file_type().is_symlink() => {
+                                GeneratedError::SymlinkEscape {
+                                    path: revalidated_full_path,
+                                }
+                            }
+                            Ok(meta) if !meta.is_file() => GeneratedError::UnsafePath {
+                                path: revalidated_full_path,
+                                reason: "target is no longer a regular file".to_owned(),
+                            },
+                            _ => GeneratedError::Io(err),
+                        };
+                        self.abort_pending_writes(&prepared[idx..], &prior_files);
+                        return Err(classified);
+                    }
+                },
             }
         }
 
-        if let Some(err) = rename_err {
-            let _ = self.manifest.save_validated(&self.abs_root);
-            return Err(err);
-        }
-
+        // Phase 4: Final durable manifest save.
+        self.manifest.staged_temps.clear();
         self.manifest.updated_at = utc_now();
         self.manifest.save_validated(&self.abs_root)?;
         self.manifest_dirty = false;
@@ -1488,18 +1811,44 @@ impl GeneratedSession {
 
 impl Drop for GeneratedSession {
     fn drop(&mut self) {
-        for write in self.staged_writes.drain(..) {
-            let _ = fs::remove_file(&write.temp_path);
-        }
+        self.staged_writes.clear();
     }
 }
 
-fn reconcile_interrupted_entries(
+fn reconcile_interrupted_state(
     abs_root: &Path,
     canonical_root: &Path,
     manifest: &mut GeneratedManifest,
 ) -> Result<bool, GeneratedError> {
     let mut dirty = false;
+
+    let mut unrenamed_targets = BTreeSet::new();
+    let staged_keys: Vec<(String, StagedTempEntry)> = manifest
+        .staged_temps
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (temp_key, temp_entry) in &staged_keys {
+        let rel_path = Path::new(temp_key);
+        if let Some(full_temp_path) =
+            ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?
+        {
+            match fs::symlink_metadata(&full_temp_path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(GeneratedError::SymlinkEscape {
+                        path: full_temp_path,
+                    });
+                }
+                Ok(meta) if meta.is_file() => {
+                    unrenamed_targets.insert(temp_entry.target_key.clone());
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(GeneratedError::Io(err)),
+            }
+        }
+    }
+
     let keys: Vec<String> = manifest
         .files
         .iter()
@@ -1531,35 +1880,83 @@ fn reconcile_interrupted_entries(
             None => None,
         };
 
-        match disk_sha {
-            Some(ref sha) if sha == pending => {
-                // Rename landed before final manifest commit; promote pending_sha256.
-                if let Some(m) = manifest.files.get_mut(&key) {
-                    m.sha256 = pending.clone();
-                    m.pending_sha256 = None;
+        if entry.uncommitted_create {
+            match disk_sha {
+                Some(ref sha) if sha == pending && !unrenamed_targets.contains(&key) => {
+                    if let Some(m) = manifest.files.get_mut(&key) {
+                        m.sha256 = pending.clone();
+                        m.pending_sha256 = None;
+                        m.uncommitted_create = false;
+                    }
+                    dirty = true;
                 }
-                dirty = true;
-            }
-            Some(ref sha) if sha == &entry.sha256 => {
-                // Pre-rename state intact on disk; clear pending intent.
-                if let Some(m) = manifest.files.get_mut(&key) {
-                    m.pending_sha256 = None;
+                _ => {
+                    // Target never landed from our create intent (or an external file appeared
+                    // while our staged temp remained unrenamed); drop unmanifested ownership claim.
+                    manifest.files.remove(&key);
+                    dirty = true;
                 }
-                dirty = true;
             }
-            Some(_) => {
-                // Disk content matches neither old nor pending -> preserve user edit.
-                if let Some(m) = manifest.files.get_mut(&key) {
-                    m.pending_sha256 = None;
+        } else {
+            match disk_sha {
+                Some(ref sha) if sha == pending => {
+                    // Rename landed before final manifest commit; promote pending_sha256.
+                    if let Some(m) = manifest.files.get_mut(&key) {
+                        m.sha256 = pending.clone();
+                        m.pending_sha256 = None;
+                    }
+                    dirty = true;
                 }
-                dirty = true;
-            }
-            None => {
-                // Target was never created on disk -> drop unlanded entry.
-                manifest.files.remove(&key);
-                dirty = true;
+                Some(ref sha) if sha == &entry.sha256 => {
+                    // Pre-rename state intact on disk; clear pending intent.
+                    if let Some(m) = manifest.files.get_mut(&key) {
+                        m.pending_sha256 = None;
+                    }
+                    dirty = true;
+                }
+                Some(_) => {
+                    // Disk content matches neither old nor pending -> preserve user edit.
+                    if let Some(m) = manifest.files.get_mut(&key) {
+                        m.pending_sha256 = None;
+                    }
+                    dirty = true;
+                }
+                None => {
+                    // Target no longer exists on disk -> drop entry.
+                    manifest.files.remove(&key);
+                    dirty = true;
+                }
             }
         }
+    }
+
+    // Only unlink temporary files explicitly registered in the validated manifest.
+    if !manifest.staged_temps.is_empty() {
+        let tracked = std::mem::take(&mut manifest.staged_temps);
+        for (temp_key, _) in tracked {
+            let rel_path = Path::new(&temp_key);
+            if let Some(full_temp_path) =
+                ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?
+            {
+                match fs::symlink_metadata(&full_temp_path) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(GeneratedError::SymlinkEscape {
+                            path: full_temp_path,
+                        });
+                    }
+                    Ok(meta) if meta.is_file() => {
+                        fs::remove_file(&full_temp_path)?;
+                        if let Some(parent) = full_temp_path.parent() {
+                            sync_dir(parent)?;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(GeneratedError::Io(err)),
+                }
+            }
+        }
+        dirty = true;
     }
 
     if dirty {
@@ -1576,6 +1973,7 @@ pub fn publish_manifest_file(
     profile: &str,
     timestamp: &str,
 ) -> Result<WriteOutcome, GeneratedError> {
+    let (_, key) = validate_relative_target(generated_root, generated_root, rel_path)?;
     let mut session = GeneratedSession::open(generated_root)?;
     let outcome = session.stage_file(
         rel_path,
@@ -1585,7 +1983,13 @@ pub fn publish_manifest_file(
         timestamp,
         false,
     )?;
-    session.commit()?;
+    let conflicts = session.commit()?;
+    if let Some(conflict) = conflicts.into_iter().find(|c| c.relative_path == key) {
+        return Ok(match conflict.kind {
+            ConflictKind::HumanModifiedGeneratedFile => WriteOutcome::PreservedUserModification,
+            ConflictKind::UnmanifestedExistingFile => WriteOutcome::PreservedUnmanifested,
+        });
+    }
     Ok(outcome)
 }
 
@@ -1672,7 +2076,7 @@ pub fn write_new_confined_vault_file(
             file.write_all(content)?;
             file.sync_all()?;
             if let Some(parent) = full_path.parent() {
-                sync_dir(parent);
+                sync_dir(parent)?;
             }
             Ok(true)
         }
@@ -1684,24 +2088,30 @@ pub fn write_new_confined_vault_file(
 pub(crate) fn safe_purge_generated_root_locked(
     root: &Path,
 ) -> Result<Vec<PathBuf>, GeneratedError> {
-    let Some((abs_root, _canonical_root)) = validate_generated_root(root, false)? else {
+    let Some((abs_root, canonical_root)) = validate_generated_root(root, false)? else {
         return Ok(Vec::new());
     };
 
     let mut purged = Vec::new();
-    let lock = ManifestLockGuard::acquire(&abs_root)?;
-    sweep_orphaned_temp_files(&abs_root)?;
+    let _lock = ManifestLockGuard::acquire(&abs_root)?;
+    // Validate the manifest before performing any recovery or purge mutations.
     let (mut manifest, manifest_existed) = GeneratedManifest::load_from_root(&abs_root)?;
+    let reconciled_dirty = reconcile_interrupted_state(&abs_root, &canonical_root, &mut manifest)?;
 
     let mut preserved_entries = false;
-    purge_recursive(
+    if let Err(err) = purge_recursive(
         &abs_root,
         &abs_root,
         root,
         &mut manifest,
         &mut purged,
         &mut preserved_entries,
-    )?;
+    ) {
+        if (manifest_existed || reconciled_dirty) && !purged.is_empty() {
+            let _ = manifest.save_validated(&abs_root);
+        }
+        return Err(err);
+    }
 
     if !preserved_entries {
         let manifest_path = GeneratedManifest::manifest_path(&abs_root);
@@ -1710,18 +2120,16 @@ pub(crate) fn safe_purge_generated_root_locked(
                 if !meta.file_type().is_symlink() && meta.is_file() {
                     fs::remove_file(&manifest_path)?;
                     purged.push(root.join(MANIFEST_FILENAME));
+                    sync_dir(&abs_root)?;
                 }
             }
+        } else if reconciled_dirty {
+            sync_dir(&abs_root)?;
         }
-        let lock_path = abs_root.join(MANIFEST_LOCK_FILENAME);
-        let _ = fs::remove_file(&lock_path);
-        drop(lock);
-        if fs::remove_dir(&abs_root).is_ok() {
-            // Root directory removed cleanly.
-        }
-    } else if manifest_existed {
+        // Retain the managed root directory and .statememory-manifest.lock so concurrent
+        // lock holders always contend on the same stable lock-file inode.
+    } else if manifest_existed || reconciled_dirty {
         manifest.save_validated(&abs_root)?;
-        drop(lock);
     }
 
     purged.sort();
@@ -1736,6 +2144,7 @@ fn purge_recursive(
     purged: &mut Vec<PathBuf>,
     preserved_entries: &mut bool,
 ) -> Result<(), GeneratedError> {
+    let mut dir_mutated = false;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -1759,6 +2168,7 @@ fn purge_recursive(
             if !sub_preserved && fs::remove_dir(&path).is_ok() {
                 let rel = path.strip_prefix(abs_root).unwrap_or(&path);
                 purged.push(raw_root.join(rel));
+                dir_mutated = true;
             } else {
                 *preserved_entries = true;
             }
@@ -1789,6 +2199,7 @@ fn purge_recursive(
                 manifest.files.remove(&key);
                 manifest.updated_at = utc_now();
                 purged.push(raw_root.join(rel));
+                dir_mutated = true;
             } else {
                 eprintln!(
                     "StateMemory safety: Preserving user or modified file in purge: {}",
@@ -1800,13 +2211,96 @@ fn purge_recursive(
             *preserved_entries = true;
         }
     }
+    if dir_mutated {
+        sync_dir(dir)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use tempfile::tempdir;
+
+    thread_local! {
+        static INJECTED_SYNC_DIR_CALLS: Cell<usize> = const { Cell::new(0) };
+        static FAIL_SYNC_DIR_ON_CALL: Cell<Option<usize>> = const { Cell::new(None) };
+        static FAIL_SYNC_ALL_ON_CALL: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn check_injected_sync_dir_error() -> Result<(), GeneratedError> {
+        let call = INJECTED_SYNC_DIR_CALLS.with(|c| {
+            let next = c.get() + 1;
+            c.set(next);
+            next
+        });
+        if FAIL_SYNC_DIR_ON_CALL.with(|f| f.get()) == Some(call) {
+            return Err(GeneratedError::Io(std::io::Error::other(format!(
+                "injected sync_dir open failure on call {call}"
+            ))));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_injected_sync_all_error() -> Result<(), GeneratedError> {
+        let call = INJECTED_SYNC_DIR_CALLS.with(|c| c.get());
+        if FAIL_SYNC_ALL_ON_CALL.with(|f| f.get()) == Some(call) {
+            return Err(GeneratedError::Io(std::io::Error::other(format!(
+                "injected sync_dir sync_all failure on call {call}"
+            ))));
+        }
+        Ok(())
+    }
+
+    struct SyncInjectionGuard;
+
+    impl SyncInjectionGuard {
+        fn fail_sync_dir_on(call: usize) -> Self {
+            INJECTED_SYNC_DIR_CALLS.with(|c| c.set(0));
+            FAIL_SYNC_DIR_ON_CALL.with(|f| f.set(Some(call)));
+            FAIL_SYNC_ALL_ON_CALL.with(|f| f.set(None));
+            Self
+        }
+
+        fn fail_sync_all_on(call: usize) -> Self {
+            INJECTED_SYNC_DIR_CALLS.with(|c| c.set(0));
+            FAIL_SYNC_DIR_ON_CALL.with(|f| f.set(None));
+            FAIL_SYNC_ALL_ON_CALL.with(|f| f.set(Some(call)));
+            Self
+        }
+    }
+
+    impl Drop for SyncInjectionGuard {
+        fn drop(&mut self) {
+            INJECTED_SYNC_DIR_CALLS.with(|c| c.set(0));
+            FAIL_SYNC_DIR_ON_CALL.with(|f| f.set(None));
+            FAIL_SYNC_ALL_ON_CALL.with(|f| f.set(None));
+        }
+    }
+
+    fn count_temp_files(dir: &Path) -> usize {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut total = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if meta.is_dir() {
+                    total += count_temp_files(&path);
+                } else if meta.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(TEMP_FILE_PREFIX))
+                {
+                    total += 1;
+                }
+            }
+        }
+        total
+    }
 
     #[test]
     fn manifest_round_trip_and_sha256_verification() {
@@ -1893,5 +2387,217 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, GeneratedError::CorruptManifest { .. }));
         assert!(!root.join("Dashboard.md").exists());
+    }
+
+    #[test]
+    fn sync_failure_during_staging_manifest_save_propagates_and_leaves_clean_state() {
+        let dir = tempdir().unwrap();
+        let gen = dir.path().join("Generated");
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/demo.md"),
+            b"# v1\n",
+            "project:demo",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+
+        let mut session = GeneratedSession::open(&gen).unwrap();
+        session
+            .stage_file(
+                Path::new("Projects/Details/demo.md"),
+                b"# v2\n",
+                "project:demo",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap();
+
+        let err = {
+            let _guard = SyncInjectionGuard::fail_sync_all_on(1);
+            session.commit().unwrap_err()
+        };
+        assert!(matches!(err, GeneratedError::Io(_)));
+        assert_eq!(
+            fs::read_to_string(gen.join("Projects/Details/demo.md")).unwrap(),
+            "# v1\n"
+        );
+        assert_eq!(count_temp_files(&gen), 0);
+
+        let reopened = GeneratedSession::open(&gen).unwrap();
+        assert!(reopened.manifest().staged_temps.is_empty());
+        assert_eq!(
+            reopened
+                .manifest()
+                .files
+                .get("Projects/Details/demo.md")
+                .unwrap()
+                .sha256,
+            compute_sha256(b"# v1\n")
+        );
+    }
+
+    #[test]
+    fn sync_failure_on_parent_dir_after_rename_propagates_and_recovers_manifest() {
+        let dir = tempdir().unwrap();
+        let gen = dir.path().join("Generated");
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/a.md"),
+            b"# a v1\n",
+            "project:a",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/b.md"),
+            b"# b v1\n",
+            "project:b",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+
+        let mut session = GeneratedSession::open(&gen).unwrap();
+        session
+            .stage_file(
+                Path::new("Projects/Details/a.md"),
+                b"# a v2\n",
+                "project:a",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap();
+        session
+            .stage_file(
+                Path::new("Projects/Details/b.md"),
+                b"# b v2\n",
+                "project:b",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap();
+
+        // Call 1 = staging manifest sync; Call 2 = parent dir sync after renaming a.md.
+        let err = {
+            let _guard = SyncInjectionGuard::fail_sync_dir_on(2);
+            session.commit().unwrap_err()
+        };
+        assert!(matches!(err, GeneratedError::Io(_)));
+        assert_eq!(count_temp_files(&gen), 0);
+
+        let reopened = GeneratedSession::open(&gen).unwrap();
+        assert!(reopened.manifest().staged_temps.is_empty());
+        assert_eq!(
+            fs::read_to_string(gen.join("Projects/Details/a.md")).unwrap(),
+            "# a v2\n"
+        );
+        assert_eq!(
+            fs::read_to_string(gen.join("Projects/Details/b.md")).unwrap(),
+            "# b v1\n"
+        );
+        assert!(reopened
+            .manifest()
+            .is_file_owned_and_unmodified(&gen, Path::new("Projects/Details/a.md")));
+        assert!(reopened
+            .manifest()
+            .is_file_owned_and_unmodified(&gen, Path::new("Projects/Details/b.md")));
+    }
+
+    #[test]
+    fn sync_failure_on_final_manifest_save_propagates_and_recovers_on_next_open() {
+        let dir = tempdir().unwrap();
+        let gen = dir.path().join("Generated");
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/demo.md"),
+            b"# v1\n",
+            "project:demo",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+
+        let mut session = GeneratedSession::open(&gen).unwrap();
+        session
+            .stage_file(
+                Path::new("Projects/Details/demo.md"),
+                b"# v2\n",
+                "project:demo",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap();
+
+        // Call 1 = staging manifest sync, Call 2 = target parent dir sync, Call 3 = final manifest sync.
+        let err = {
+            let _guard = SyncInjectionGuard::fail_sync_all_on(3);
+            session.commit().unwrap_err()
+        };
+        assert!(matches!(err, GeneratedError::Io(_)));
+
+        let reopened = GeneratedSession::open(&gen).unwrap();
+        assert!(reopened.manifest().staged_temps.is_empty());
+        assert!(reopened
+            .manifest()
+            .files
+            .get("Projects/Details/demo.md")
+            .unwrap()
+            .pending_sha256
+            .is_none());
+        assert!(reopened
+            .manifest()
+            .is_file_owned_and_unmodified(&gen, Path::new("Projects/Details/demo.md")));
+        assert_eq!(
+            fs::read_to_string(gen.join("Projects/Details/demo.md")).unwrap(),
+            "# v2\n"
+        );
+    }
+
+    #[test]
+    fn sync_failure_during_cleanup_and_purge_propagates_errors() {
+        let dir = tempdir().unwrap();
+        let gen = dir.path().join("Generated");
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/a.md"),
+            b"# a\n",
+            "project:a",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/b.md"),
+            b"# b\n",
+            "project:b",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+
+        let mut session = GeneratedSession::open(&gen).unwrap();
+        let remove_err = {
+            let _guard = SyncInjectionGuard::fail_sync_dir_on(1);
+            session
+                .remove_owned_relative_file(Path::new("Projects/Details/a.md"), Some("project:"))
+                .unwrap_err()
+        };
+        assert!(matches!(remove_err, GeneratedError::Io(_)));
+        drop(session);
+
+        let purge_err = {
+            let _guard = SyncInjectionGuard::fail_sync_all_on(1);
+            safe_purge_generated_root_locked(&gen).unwrap_err()
+        };
+        assert!(matches!(purge_err, GeneratedError::Io(_)));
     }
 }

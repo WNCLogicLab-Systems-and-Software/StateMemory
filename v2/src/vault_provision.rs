@@ -449,7 +449,12 @@ Hardware acceleration, Proton compatibility runtimes, and local gaming platform 
         "core",
     )?;
 
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    let conflict_full_paths: std::collections::BTreeSet<String> = conflicts
+        .iter()
+        .map(|c| c.full_path.to_string_lossy().into_owned())
+        .collect();
+    created_files.retain(|p| !conflict_full_paths.contains(p));
 
     Ok(VaultProvisionResult {
         status: "success".to_string(),

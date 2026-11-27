@@ -3027,7 +3027,10 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         assert!(user_note.exists());
         assert!(gen.exists());
 
-        // Now remove the user note and purge again: directory is safely removed once empty
+        // Now remove the user note and purge again: owned manifest/content are removed while the
+        // managed root and stable manifest lockfile remain to preserve lock-inode identity.
+        let lock_file = gen.join(crate::generated_manifest::MANIFEST_LOCK_FILENAME);
+        let lock_before = fs::metadata(&lock_file).unwrap();
         fs::remove_file(&user_note).unwrap();
         let out2 = execute(&[
             "purge".to_owned(),
@@ -3040,7 +3043,18 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         ])
         .unwrap();
         assert_eq!(out2.value["status"], "purged");
-        assert!(!gen.exists());
+        assert!(gen.exists());
+        assert!(!gen
+            .join(crate::generated_manifest::MANIFEST_FILENAME)
+            .exists());
+        assert!(lock_file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let lock_after = fs::metadata(&lock_file).unwrap();
+            assert_eq!(lock_before.dev(), lock_after.dev());
+            assert_eq!(lock_before.ino(), lock_after.ino());
+        }
     }
 
     #[test]

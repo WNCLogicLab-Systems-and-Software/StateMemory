@@ -359,7 +359,8 @@ pub fn render_obsidian_semantic_views_with_profiles(
         generated.push(base_path);
     }
 
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
 
     Ok(generated)
 }
@@ -586,14 +587,20 @@ fn render_reconciliation_semantic_views(
             false,
         )
         .map_err(std::io::Error::from)?;
-    if base_outcome == WriteOutcome::Written && !base_existed {
-        generated_files += 1;
-    }
+    let base_created = base_outcome == WriteOutcome::Written && !base_existed;
     if base_outcome.is_managed() {
         touched.push(base_path);
     }
 
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    if base_created
+        && !conflicts
+            .iter()
+            .any(|c| c.relative_path == "Views/StateMemory.base")
+    {
+        generated_files += 1;
+    }
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut touched, &conflicts);
 
     Ok(ReconciliationSemanticResult {
         status: "healthy",

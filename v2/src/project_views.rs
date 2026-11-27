@@ -77,7 +77,8 @@ pub fn render_project_base_views(
         }
     }
 
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
     Ok(generated)
 }
 
@@ -442,7 +443,8 @@ pub fn render_project_metadata_views(
         }
     }
 
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
     Ok(generated)
 }
 

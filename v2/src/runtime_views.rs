@@ -80,7 +80,8 @@ pub fn render_runtime_views_with_cleanup(
         }
     }
 
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
     Ok(generated)
 }
 

@@ -150,7 +150,8 @@ pub fn render_bear_views(
             paths.push(generated_root.join(rel));
         }
     }
-    session.commit()?;
+    let conflicts = session.commit()?;
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut paths, &conflicts);
     paths.sort();
     Ok(paths)
 }

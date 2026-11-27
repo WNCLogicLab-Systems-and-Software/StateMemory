@@ -8,7 +8,8 @@ use statememory::generated_cleanup::{
 };
 use statememory::generated_manifest::{
     compute_sha256, publish_manifest_file, ConflictKind, GeneratedError, GeneratedManifest,
-    GeneratedSession, WriteOutcome, MANIFEST_FILENAME, TEMP_FILE_PREFIX,
+    GeneratedSession, StagedTempEntry, WriteOutcome, MANIFEST_FILENAME, MANIFEST_LOCK_FILENAME,
+    TEMP_FILE_PREFIX,
 };
 use statememory::profile::{Profile, ALL_PROFILES};
 use statememory::project_metadata::ProjectMetadata;
@@ -624,25 +625,43 @@ fn interrupted_publication_recovers_and_cleans_orphaned_temps() {
     )
     .unwrap();
 
-    // 2. Simulate crash after writing temp + pending_sha256 before rename
+    // 2. Simulate crash after registering staged_temps + pending_sha256 before rename, alongside
+    // an unmanifested foreign file sharing the reserved temp prefix.
     let v2 = b"# Demo v2\n";
-    let orphan_tmp = gen.join(format!(
-        "Projects/Details/{TEMP_FILE_PREFIX}demo.md-999-1-0"
+    let tracked_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-999-1-0");
+    let tracked_tmp = gen.join(&tracked_rel);
+    fs::write(&tracked_tmp, v2).unwrap();
+
+    let foreign_tmp = gen.join(format!(
+        "Projects/Details/{TEMP_FILE_PREFIX}foreign-draft.md"
     ));
-    fs::write(&orphan_tmp, v2).unwrap();
+    fs::write(&foreign_tmp, b"foreign user draft").unwrap();
 
     let mut m = GeneratedManifest::load(&gen).unwrap();
     m.files
         .get_mut("Projects/Details/demo.md")
         .unwrap()
         .pending_sha256 = Some(compute_sha256(v2));
+    m.staged_temps.insert(
+        tracked_rel,
+        StagedTempEntry {
+            target_key: "Projects/Details/demo.md".to_owned(),
+            expected_sha256: compute_sha256(v2),
+        },
+    );
     m.save(&gen).unwrap();
 
     let mut session = GeneratedSession::open(&gen).unwrap();
     assert!(
-        !orphan_tmp.exists(),
-        "orphaned temp file must be swept on session open"
+        !tracked_tmp.exists(),
+        "manifest-registered staged temp file must be cleaned up on session open"
     );
+    assert_eq!(
+        fs::read(&foreign_tmp).unwrap(),
+        b"foreign user draft",
+        "unmanifested foreign file matching temp prefix must be preserved"
+    );
+    assert!(session.manifest().staged_temps.is_empty());
     assert_eq!(
         session
             .manifest()
@@ -776,16 +795,467 @@ fn verified_generated_files_are_correctly_purged() {
     let sm_base = gen.join("Views/StateMemory.base");
     let canvas = gen.join("Computer Map.canvas");
     let start_here = gen.join("Start Here.md");
+    let lock_file = gen.join(MANIFEST_LOCK_FILENAME);
 
     assert!(sm_base.exists());
     assert!(canvas.exists());
     assert!(start_here.exists());
+    assert!(lock_file.exists());
+    let lock_before = fs::metadata(&lock_file).unwrap();
 
     let purged = safe_purge_generated_directory(&gen).unwrap();
     assert!(!sm_base.exists());
     assert!(!canvas.exists());
     assert!(!start_here.exists());
-    assert!(!gen.exists());
+    assert!(!gen.join(MANIFEST_FILENAME).exists());
+    assert!(gen.exists());
+    assert!(lock_file.exists());
+    let lock_after = fs::metadata(&lock_file).unwrap();
+    assert_eq!(lock_before.dev(), lock_after.dev());
+    assert_eq!(lock_before.ino(), lock_after.ino());
     assert!(purged.iter().any(|p| p.ends_with("StateMemory.base")));
     assert!(purged.iter().any(|p| p.ends_with("Computer Map.canvas")));
+}
+
+fn count_temp_files_recursive(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_dir() {
+                count += count_temp_files_recursive(&path);
+            } else if meta.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(TEMP_FILE_PREFIX))
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn publication_time_revalidation_preserves_intervening_edits_and_creations() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let gen = root.join("Generated");
+
+    // Subcase A: Owned file modified by human between stage_file and commit.
+    let rel_existing = Path::new("Projects/Details/demo.md");
+    let v1 = b"# Demo v1\n";
+    let v2 = b"# Demo v2\n";
+    let human_edit = b"# Demo v1\n## Human edit between stage and commit\n";
+    publish_manifest_file(
+        &gen,
+        rel_existing,
+        v1,
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let mut session = GeneratedSession::open(&gen).unwrap();
+    assert_eq!(
+        session
+            .stage_file(
+                rel_existing,
+                v2,
+                "project:demo",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap(),
+        WriteOutcome::Written
+    );
+
+    // Subcase B: Absent target created by human between stage_file and commit.
+    let rel_new = Path::new("Projects/Details/brand-new.md");
+    let generated_new = b"# Generated brand-new\n";
+    let human_new = b"# Human authored brand-new document\n";
+    assert_eq!(
+        session
+            .stage_file(
+                rel_new,
+                generated_new,
+                "project:brand-new",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap(),
+        WriteOutcome::Written
+    );
+
+    // Non-cooperating external actor creates/modifies destinations prior to commit.
+    fs::write(gen.join(rel_existing), human_edit).unwrap();
+    fs::write(gen.join(rel_new), human_new).unwrap();
+
+    let conflicts = session.commit().unwrap();
+    assert_eq!(conflicts.len(), 2);
+    assert!(conflicts.iter().any(|c| {
+        c.relative_path == "Projects/Details/demo.md"
+            && c.kind == ConflictKind::HumanModifiedGeneratedFile
+    }));
+    assert!(conflicts.iter().any(|c| {
+        c.relative_path == "Projects/Details/brand-new.md"
+            && c.kind == ConflictKind::UnmanifestedExistingFile
+    }));
+
+    assert_eq!(fs::read(gen.join(rel_existing)).unwrap(), human_edit);
+    assert_eq!(fs::read(gen.join(rel_new)).unwrap(), human_new);
+    assert_eq!(count_temp_files_recursive(&gen), 0);
+
+    let manifest = GeneratedManifest::load(&gen).unwrap();
+    assert!(manifest.staged_temps.is_empty());
+    let demo_entry = manifest.files.get("Projects/Details/demo.md").unwrap();
+    assert_eq!(demo_entry.sha256, compute_sha256(v1));
+    assert_eq!(demo_entry.pending_sha256, None);
+    assert!(
+        !manifest.files.contains_key("Projects/Details/brand-new.md"),
+        "refused create must not claim manifest ownership"
+    );
+
+    // Subsequent session & purge continue to preserve both documents.
+    let mut follow_up = GeneratedSession::open(&gen).unwrap();
+    assert_eq!(
+        follow_up
+            .stage_file(
+                rel_existing,
+                v2,
+                "project:demo",
+                "developer",
+                "2026-09-20T12:02:00Z",
+                false,
+            )
+            .unwrap(),
+        WriteOutcome::PreservedUserModification
+    );
+    assert_eq!(
+        follow_up
+            .stage_file(
+                rel_new,
+                generated_new,
+                "project:brand-new",
+                "developer",
+                "2026-09-20T12:02:00Z",
+                false,
+            )
+            .unwrap(),
+        WriteOutcome::PreservedUnmanifested
+    );
+    drop(follow_up);
+
+    // Subcase C: Symlink swap between stage_file and commit fails closed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = root.join("outside-target.md");
+        fs::write(&outside, "DO NOT OVERWRITE").unwrap();
+
+        let sym_rel = Path::new("Projects/Details/symrace.md");
+        let mut sym_session = GeneratedSession::open(&gen).unwrap();
+        assert_eq!(
+            sym_session
+                .stage_file(
+                    sym_rel,
+                    b"pwned",
+                    "project:symrace",
+                    "developer",
+                    "2026-09-20T12:03:00Z",
+                    false,
+                )
+                .unwrap(),
+            WriteOutcome::Written
+        );
+        symlink(&outside, gen.join(sym_rel)).unwrap();
+        let err = sym_session.commit().unwrap_err();
+        assert!(matches!(err, GeneratedError::SymlinkEscape { .. }));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "DO NOT OVERWRITE");
+        assert_eq!(count_temp_files_recursive(&gen), 0);
+
+        let clean = GeneratedSession::open(&gen).unwrap();
+        assert!(clean.manifest().staged_temps.is_empty());
+        assert!(!clean
+            .manifest()
+            .files
+            .contains_key("Projects/Details/symrace.md"));
+    }
+}
+
+#[test]
+fn foreign_temp_prefixed_files_and_corrupt_manifests_cause_zero_deletions() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let gen = root.join("Generated");
+
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/owned.md"),
+        b"# Owned\n",
+        "project:owned",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let foreign_root = gen.join(format!("{TEMP_FILE_PREFIX}user-scratch.md"));
+    let foreign_nested = gen.join(format!("Projects/Details/{TEMP_FILE_PREFIX}editor-swap.md"));
+    fs::write(&foreign_root, b"root scratch").unwrap();
+    fs::write(&foreign_nested, b"nested swap").unwrap();
+
+    // Session open preserves unregistered temp-prefixed files.
+    let session = GeneratedSession::open(&gen).unwrap();
+    session.commit().unwrap();
+    assert_eq!(fs::read(&foreign_root).unwrap(), b"root scratch");
+    assert_eq!(fs::read(&foreign_nested).unwrap(), b"nested swap");
+
+    // Purge removes owned file while preserving foreign temp-prefixed files.
+    safe_purge_generated_directory(&gen).unwrap();
+    assert!(!gen.join("Projects/Details/owned.md").exists());
+    assert_eq!(fs::read(&foreign_root).unwrap(), b"root scratch");
+    assert_eq!(fs::read(&foreign_nested).unwrap(), b"nested swap");
+
+    // Corrupt manifest alongside both foreign temp-prefixed files and existing notes causes ZERO deletions.
+    let note2 = gen.join("Projects/Details/note2.md");
+    fs::write(&note2, b"important note").unwrap();
+    let corrupt_bytes = br#"{"manifest_version": 1, "staged_temps": {"../escape": {"target_key": "a.md", "expected_sha256": "dead"}}}"#;
+    fs::write(gen.join(MANIFEST_FILENAME), corrupt_bytes).unwrap();
+
+    assert!(matches!(
+        GeneratedSession::open(&gen),
+        Err(GeneratedError::CorruptManifest { .. })
+    ));
+    assert!(safe_purge_generated_directory(&gen).is_err());
+
+    let corrupt_json = b"{broken json";
+    fs::write(gen.join(MANIFEST_FILENAME), corrupt_json).unwrap();
+    assert!(matches!(
+        GeneratedSession::open(&gen),
+        Err(GeneratedError::CorruptManifest { .. })
+    ));
+    assert!(safe_purge_generated_directory(&gen).is_err());
+
+    assert_eq!(fs::read(gen.join(MANIFEST_FILENAME)).unwrap(), corrupt_json);
+    assert_eq!(fs::read(&foreign_root).unwrap(), b"root scratch");
+    assert_eq!(fs::read(&foreign_nested).unwrap(), b"nested swap");
+    assert_eq!(fs::read(&note2).unwrap(), b"important note");
+}
+
+#[test]
+fn multi_proc_lock_worker_entrypoint() {
+    let Ok(gen_dir) = std::env::var("SM_MULTI_PROC_LOCK_TEST_DIR") else {
+        return;
+    };
+    let role = std::env::var("SM_MULTI_PROC_ROLE").unwrap();
+    let gen = Path::new(&gen_dir);
+
+    if let Some(worker_id) = role.strip_prefix("writer-") {
+        for round in 0..15 {
+            let mut session = GeneratedSession::open(gen).unwrap();
+            let rel = Path::new("Projects/Details").join(format!("proc-{worker_id}.md"));
+            let outcome = session
+                .stage_file(
+                    &rel,
+                    format!("# Process {worker_id} round {round}\n").as_bytes(),
+                    &format!("project:proc-{worker_id}"),
+                    "developer",
+                    "2026-09-20T12:00:00Z",
+                    false,
+                )
+                .unwrap();
+            assert!(outcome.is_managed());
+            let shared = session
+                .stage_file(
+                    Path::new("Projects/Dashboard.md"),
+                    format!("# Proc Shared {worker_id}-{round}\n").as_bytes(),
+                    "project-dashboard",
+                    "developer",
+                    "2026-09-20T12:00:00Z",
+                    false,
+                )
+                .unwrap();
+            assert!(shared.is_managed());
+            let conflicts = session.commit().unwrap();
+            assert!(conflicts.is_empty());
+        }
+    } else if role.starts_with("purger-") {
+        for _ in 0..15 {
+            safe_purge_generated_directory(gen).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn concurrent_purge_and_generation_across_processes_and_fds_preserves_lock_identity() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+
+    // Seed initial file and record lockfile inode identity.
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/seed.md"),
+        b"# Seed\n",
+        "project:seed",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+    let lock_file = gen.join(MANIFEST_LOCK_FILENAME);
+    let initial_lock_meta = fs::metadata(&lock_file).unwrap();
+
+    let exe = std::env::current_exe().unwrap();
+    let mut children = Vec::new();
+
+    for w in 0..4 {
+        let child = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "multi_proc_lock_worker_entrypoint",
+                "--nocapture",
+            ])
+            .env("SM_MULTI_PROC_LOCK_TEST_DIR", &gen)
+            .env("SM_MULTI_PROC_ROLE", format!("writer-{w}"))
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+
+    for p in 0..2 {
+        let child = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "multi_proc_lock_worker_entrypoint",
+                "--nocapture",
+            ])
+            .env("SM_MULTI_PROC_LOCK_TEST_DIR", &gen)
+            .env("SM_MULTI_PROC_ROLE", format!("purger-{p}"))
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+
+    // Concurrently run in-process threads opening independent lock descriptors too.
+    std::thread::scope(|scope| {
+        for tid in 0..2 {
+            let gen_ref = &gen;
+            scope.spawn(move || {
+                for round in 0..10 {
+                    let mut session = GeneratedSession::open(gen_ref).unwrap();
+                    let rel = Path::new("Projects/Details").join(format!("thread-{tid}.md"));
+                    let outcome = session
+                        .stage_file(
+                            &rel,
+                            format!("# Thread {tid} round {round}\n").as_bytes(),
+                            &format!("project:thread-{tid}"),
+                            "developer",
+                            "2026-09-20T12:00:00Z",
+                            false,
+                        )
+                        .unwrap();
+                    assert!(outcome.is_managed());
+                    assert!(session.commit().unwrap().is_empty());
+                }
+            });
+        }
+    });
+
+    for mut child in children {
+        let status = child.wait().unwrap();
+        assert!(status.success(), "child worker exited with {status}");
+    }
+
+    // Lockfile inode and generated root must remain identical across concurrent purges & writes.
+    assert!(gen.exists());
+    let final_lock_meta = fs::metadata(&lock_file).unwrap();
+    assert_eq!(initial_lock_meta.dev(), final_lock_meta.dev());
+    assert_eq!(initial_lock_meta.ino(), final_lock_meta.ino());
+    assert_eq!(count_temp_files_recursive(&gen), 0);
+
+    // Every entry in manifest (if manifest currently exists) must be valid and unmodified on disk.
+    let manifest = GeneratedManifest::load(&gen).unwrap();
+    assert!(manifest.staged_temps.is_empty());
+    for (key, entry) in &manifest.files {
+        assert_eq!(entry.pending_sha256, None);
+        assert!(manifest.is_file_owned_and_unmodified(&gen, Path::new(key)));
+    }
+
+    // Subsequent write/verify round-trip must succeed cleanly.
+    let outcome = publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/post-race.md"),
+        b"# Post Race\n",
+        "project:post-race",
+        "developer",
+        "2026-09-20T12:05:00Z",
+    )
+    .unwrap();
+    assert!(outcome.is_managed());
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_sync_permission_failure_propagates_and_recovers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestore(std::path::PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    let rel = Path::new("Projects/Details/demo.md");
+    let details_dir = gen.join("Projects/Details");
+
+    publish_manifest_file(
+        &gen,
+        rel,
+        b"# Demo v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let mut session = GeneratedSession::open(&gen).unwrap();
+    assert_eq!(
+        session
+            .stage_file(
+                rel,
+                b"# Demo v2\n",
+                "project:demo",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap(),
+        WriteOutcome::Written
+    );
+
+    // Remove read permission on Projects/Details (0o300): rename can execute while
+    // opening the directory read-only for sync_dir fails with PermissionDenied.
+    let original_mode = fs::metadata(&details_dir).unwrap().permissions().mode();
+    let restore = ModeRestore(details_dir.clone(), original_mode);
+    fs::set_permissions(&details_dir, fs::Permissions::from_mode(0o300)).unwrap();
+
+    let err = session.commit().unwrap_err();
+    assert!(matches!(err, GeneratedError::Io(_)));
+
+    drop(restore);
+
+    let reopened = GeneratedSession::open(&gen).unwrap();
+    assert!(reopened.manifest().staged_temps.is_empty());
+    assert!(reopened.manifest().is_file_owned_and_unmodified(&gen, rel));
+    assert_eq!(fs::read_to_string(gen.join(rel)).unwrap(), "# Demo v2\n");
 }

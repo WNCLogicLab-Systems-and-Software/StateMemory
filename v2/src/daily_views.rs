@@ -50,7 +50,8 @@ pub fn render_daily_views(
     if outcome2.is_managed() {
         generated.push(dated_path);
     }
-    session.commit().map_err(std::io::Error::from)?;
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
     Ok(generated)
 }
 
