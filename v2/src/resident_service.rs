@@ -14,6 +14,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -166,9 +167,10 @@ pub fn run_resident_service_with_pause(
     }
 
     let render_stop = AtomicBool::new(false);
+    let paused_clone = Arc::clone(&paused_state);
     let result = thread::scope(|scope| {
         let render_thread = scope.spawn(|| {
-            render_bear_changes(&config, stop, &render_stop);
+            render_bear_changes(&config, stop, &render_stop, &paused_clone);
         });
         let observer_result =
             observer.run_with_pause(stop, Some(&paused_state), Some(&live_server));
@@ -184,13 +186,22 @@ pub fn run_resident_service_with_pause(
     result.map_err(ResidentServiceError::from)
 }
 
-fn render_bear_changes(config: &ObserverConfig, stop: &AtomicBool, render_stop: &AtomicBool) {
+fn render_bear_changes(
+    config: &ObserverConfig,
+    stop: &AtomicBool,
+    render_stop: &AtomicBool,
+    paused: &AtomicBool,
+) {
     let mut rendered_event_id = latest_bear_event_id(&config.database_path).unwrap_or(0);
 
     while !stop.load(Ordering::Acquire) && !render_stop.load(Ordering::Acquire) {
         thread::sleep(Duration::from_secs(1));
         if stop.load(Ordering::Acquire) || render_stop.load(Ordering::Acquire) {
             break;
+        }
+
+        if paused.load(Ordering::Acquire) {
+            continue;
         }
 
         let Ok(current_event_id) = latest_bear_event_id(&config.database_path) else {

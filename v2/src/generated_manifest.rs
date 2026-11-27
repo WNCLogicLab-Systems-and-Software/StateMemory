@@ -185,6 +185,111 @@ impl GeneratedManifest {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Written,
+    PreservedUserModification,
+    PreservedUnmanifested,
+}
+
+pub fn publish_manifest_file(
+    generated_root: &Path,
+    rel_path: &Path,
+    content: &[u8],
+    resource_identity: &str,
+    profile: &str,
+    timestamp: &str,
+    manifest: &mut GeneratedManifest,
+) -> std::io::Result<WriteOutcome> {
+    let rel_path = if rel_path.is_absolute() {
+        rel_path.strip_prefix(generated_root).unwrap_or(rel_path)
+    } else {
+        rel_path
+    };
+    let full_path = generated_root.join(rel_path);
+    if full_path.exists() {
+        let key = normalize_rel_path(rel_path);
+        if let Some(entry) = manifest.files.get(&key) {
+            let disk_sha = compute_file_sha256(&full_path)?;
+            if disk_sha != entry.sha256 {
+                eprintln!(
+                    "StateMemory safety: Preserving human-modified file in generated directory: {}",
+                    full_path.display()
+                );
+                return Ok(WriteOutcome::PreservedUserModification);
+            }
+        } else {
+            let key_str = normalize_rel_path(rel_path);
+            let has_foreign_frontmatter = if full_path.extension().and_then(|e| e.to_str())
+                == Some("md")
+            {
+                if let Ok(existing) = fs::read_to_string(&full_path) {
+                    existing.starts_with("---\n")
+                        && crate::obsidian_semantics::without_owned_frontmatter(&existing).is_none()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            let is_sm_target = key_str == "Dashboard.md"
+                || key_str == "Start Here.md"
+                || key_str == "Computer Map.canvas"
+                || key_str.starts_with("Views/")
+                || key_str.starts_with("Projects/")
+                || key_str.starts_with("Systems/")
+                || key_str.starts_with("Daily/")
+                || key_str.starts_with("Provenance/");
+
+            let is_sm_owned = if full_path.extension().and_then(|e| e.to_str()) == Some("md") {
+                crate::generated_cleanup::is_statememory_owned_markdown(&full_path)
+            } else {
+                false
+            };
+
+            if has_foreign_frontmatter || (!is_sm_owned && !is_sm_target) {
+                eprintln!(
+                    "StateMemory safety: Refusing to overwrite unmanifested file: {}",
+                    full_path.display()
+                );
+                return Ok(WriteOutcome::PreservedUnmanifested);
+            }
+        }
+    }
+
+    if let Some(parent) = full_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_path = full_path.with_extension(format!("tmp-{pid}-{nonce}"));
+    fs::write(&temp_path, content)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    if let Ok(file) = fs::OpenOptions::new().read(true).open(&temp_path) {
+        let _ = file.sync_all();
+    }
+
+    fs::rename(&temp_path, &full_path)?;
+
+    if let Ok(file) = fs::OpenOptions::new().read(true).open(&full_path) {
+        let _ = file.sync_all();
+    }
+
+    manifest.record_file(rel_path, content, resource_identity, profile, timestamp);
+    Ok(WriteOutcome::Written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

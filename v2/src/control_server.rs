@@ -114,7 +114,8 @@ impl Drop for ControlServer {
 }
 
 fn handle_control_client(stream: &mut UnixStream, paused: &AtomicBool) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    use std::io::Read;
+    let mut reader = BufReader::new(stream.try_clone().unwrap()).take(4096);
     let mut line = String::new();
     if reader.read_line(&mut line).is_ok() {
         let req: Value = serde_json::from_str(line.trim()).unwrap_or(json!({}));
@@ -187,7 +188,8 @@ pub fn send_control_command(socket_path: &Path, action: &str) -> Result<Value, S
         .map_err(|e| format!("failed to send control request: {e}"))?;
     stream.flush().map_err(|e| format!("flush failed: {e}"))?;
 
-    let mut reader = BufReader::new(stream);
+    use std::io::Read;
+    let mut reader = BufReader::new(stream).take(4096);
     let mut line = String::new();
     reader
         .read_line(&mut line)

@@ -16,7 +16,8 @@ use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
 use crate::runtime_views::render_runtime_views_with_cleanup;
 use crate::setup_history_views::render_setup_history_view;
 use crate::snapshot::{
-    persist_periodic_scan_coverage, publish_current_snapshot, PeriodicCoverageInput, SnapshotError,
+    persist_periodic_scan_coverage, publish_current_snapshot_with_profiles, PeriodicCoverageInput,
+    SnapshotError,
 };
 use crate::storage::{
     delete_observed_state, get_observed_state, initialize_database, list_observed_states,
@@ -514,10 +515,11 @@ pub fn run_scan_with_specs(
     let generated_files = generated_paths.len();
 
     persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
-    publish_current_snapshot(
+    publish_current_snapshot_with_profiles(
         database_path,
         &config.export_root().join("current-v1.json"),
         observed_at,
+        Some(&config.profiles),
     )?;
 
     Ok(ScanResult {

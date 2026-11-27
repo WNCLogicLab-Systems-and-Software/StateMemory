@@ -201,12 +201,12 @@ fn test_privacy_configuration_edge_cases() {
         "Missing profiles must default to Core"
     );
 
-    // 2. Explicitly empty profile selection -> defaults to Core (fails safe)
+    // 2. Explicitly empty profile selection -> remains empty (zero collection)
     fs::write(&cfg_file, r#"{"profiles": []}"#).unwrap();
     let cfg_empty = load_observer_config(Some(&cfg_file), None, None, None, None).unwrap();
-    assert_eq!(
-        cfg_empty.profiles, DEFAULT_PROFILES,
-        "Explicitly empty profile array must default to Core"
+    assert!(
+        cfg_empty.profiles.is_empty(),
+        "Explicitly empty profile array must remain empty"
     );
 
     // 3. Invalid profile selection -> fails closed

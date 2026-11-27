@@ -19,14 +19,11 @@ pub struct BoundedCommandResult {
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-fn kill_child_and_group(child: &mut std::process::Child) {
+fn kill_child_and_group(pid: i32, child: &mut std::process::Child) {
     #[cfg(unix)]
-    {
-        let pid = child.id() as i32;
-        unsafe {
-            let _ = libc::killpg(pid, libc::SIGKILL);
-            let _ = libc::kill(-pid, libc::SIGKILL);
-        }
+    unsafe {
+        let _ = libc::killpg(pid, libc::SIGKILL);
+        let _ = libc::kill(-pid, libc::SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -53,6 +50,7 @@ pub fn run_bounded(
         .stderr(Stdio::piped())
         .spawn()?;
 
+    let child_pid = child.id() as i32;
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
 
@@ -80,24 +78,34 @@ pub fn run_bounded(
     let mut exit_code = None;
 
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_code = status.code();
-                break;
-            }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    timed_out = true;
-                    kill_child_and_group(&mut child);
-                    break;
+        if exit_code.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exit_code = status.code();
                 }
-                thread::sleep(poll_interval);
-            }
-            Err(e) => {
-                kill_child_and_group(&mut child);
-                return Err(e);
+                Ok(None) => {}
+                Err(e) => {
+                    kill_child_and_group(child_pid, &mut child);
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(e);
+                }
             }
         }
+
+        let readers_finished = stdout_handle.is_finished() && stderr_handle.is_finished();
+
+        if exit_code.is_some() && readers_finished {
+            break;
+        }
+
+        if start.elapsed() >= timeout {
+            timed_out = true;
+            kill_child_and_group(child_pid, &mut child);
+            break;
+        }
+
+        thread::sleep(poll_interval);
     }
 
     let raw_stdout = stdout_handle.join().unwrap_or_default();
@@ -165,5 +173,21 @@ mod tests {
         assert!(!res.success);
         assert!(res.overflow);
         assert!(res.stdout.len() <= 16);
+    }
+
+    #[test]
+    fn run_bounded_descendant_pipe_retention_does_not_hang() {
+        let mut cmd = Command::new("sh");
+        // Spawns background sleep inheriting stdout/stderr while parent exits immediately
+        cmd.arg("-c").arg("(sleep 5 >&1) & exit 0");
+        let start = Instant::now();
+        let res = run_bounded(cmd, Duration::from_millis(150), 1024).unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "Command should terminate promptly at deadline instead of blocking on descendant pipe (elapsed: {elapsed:?})"
+        );
+        assert!(res.timed_out, "Command should be marked timed_out");
     }
 }

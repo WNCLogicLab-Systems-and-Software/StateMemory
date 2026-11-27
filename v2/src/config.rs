@@ -391,16 +391,17 @@ pub fn enforce_privacy_consent(
     config: &ObserverConfig,
     cli_acknowledged: bool,
 ) -> Result<(), ConfigError> {
-    if config.first_run_notice_acknowledged || cli_acknowledged {
+    if cli_acknowledged || config.first_run_notice_acknowledged {
         return Ok(());
     }
     let non_core = config
         .profiles
         .iter()
         .any(|p| *p != crate::profile::Profile::Core);
-    if non_core {
+    let new_installation = !config.database_path.is_file();
+    if non_core || new_installation {
         return Err(ConfigError::InvalidMessage(
-            "First-run privacy disclosure and confirmation required before collecting non-core profiles. Pass --acknowledge-privacy or set \"first_run_notice_acknowledged\": true in config.json.".to_string(),
+            "First-run privacy disclosure and confirmation required before observation begins. Pass --acknowledge-privacy or set \"first_run_notice_acknowledged\": true in config.json.".to_string(),
         ));
     }
     Ok(())
@@ -427,12 +428,7 @@ pub fn profiles_from_json(
                     list.push(p);
                 }
             }
-            if list.is_empty() {
-                // Empty profile list: default to Core only
-                Ok(crate::profile::DEFAULT_PROFILES.to_vec())
-            } else {
-                Ok(list)
-            }
+            Ok(list)
         }
         Some(_) => Err(ConfigError::Invalid("profiles must be an array of strings")),
     }
@@ -685,10 +681,10 @@ mod tests {
             vec![crate::profile::Profile::Core]
         );
 
-        // Explicit empty array [] defaults to Core only
+        // Explicit empty array [] remains empty
         assert_eq!(
             profiles_from_json(Some(&serde_json::json!([]))).unwrap(),
-            vec![crate::profile::Profile::Core]
+            Vec::<crate::profile::Profile>::new()
         );
 
         // Invalid profile name rejects configuration

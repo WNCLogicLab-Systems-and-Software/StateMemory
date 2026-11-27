@@ -72,6 +72,14 @@ pub fn build_current_snapshot(
     database_path: &Path,
     generated_at: &str,
 ) -> Result<Value, SnapshotError> {
+    build_current_snapshot_with_profiles(database_path, generated_at, None)
+}
+
+pub fn build_current_snapshot_with_profiles(
+    database_path: &Path,
+    generated_at: &str,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> Result<Value, SnapshotError> {
     let coverage_records = list_collector_coverage(database_path)?;
     let coverage_by_id: HashMap<String, CoverageRecord> = coverage_records
         .iter()
@@ -113,11 +121,17 @@ pub fn build_current_snapshot(
         ("environments", Vec::new()),
     ]);
 
+    let dev_enabled = profiles
+        .map(|p| p.contains(&crate::profile::Profile::Developer))
+        .unwrap_or(true);
+
     for record in list_observed_state_records(database_path)? {
         match record.state_type.as_str() {
-            "project" => append_project(&mut states, &record, &coverage_by_id),
-            "runtime" => append_runtime(&mut states, &record, &coverage_by_id),
-            "project_environment" => append_environment(&mut states, &record, &coverage_by_id),
+            "project" if dev_enabled => append_project(&mut states, &record, &coverage_by_id),
+            "runtime" if dev_enabled => append_runtime(&mut states, &record, &coverage_by_id),
+            "project_environment" if dev_enabled => {
+                append_environment(&mut states, &record, &coverage_by_id)
+            }
             _ => {}
         }
     }
@@ -220,7 +234,16 @@ pub fn publish_current_snapshot(
     export_path: &Path,
     generated_at: &str,
 ) -> Result<PathBuf, SnapshotError> {
-    let candidate = build_current_snapshot(database_path, generated_at)?;
+    publish_current_snapshot_with_profiles(database_path, export_path, generated_at, None)
+}
+
+pub fn publish_current_snapshot_with_profiles(
+    database_path: &Path,
+    export_path: &Path,
+    generated_at: &str,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> Result<PathBuf, SnapshotError> {
+    let candidate = build_current_snapshot_with_profiles(database_path, generated_at, profiles)?;
     let payload = canonical_json_bytes(&candidate);
     if payload.len() > MAX_SNAPSHOT_BYTES {
         return Err(SnapshotError::Protocol(ProtocolValidationError {

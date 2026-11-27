@@ -23,16 +23,6 @@ use tempfile::tempdir;
 
 #[test]
 fn test_seventeen_step_lifecycle_qualification() {
-    // Record baseline production state before running the lifecycle test
-    let prod_db = PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
-    let prod_vault = PathBuf::from("/home/dad/Knowledge/LogicLab");
-    let prod_db_mtime = if prod_db.exists() {
-        fs::metadata(&prod_db).and_then(|m| m.modified()).ok()
-    } else {
-        None
-    };
-    let prod_vault_exists = prod_vault.exists();
-
     // =========================================================================
     // Step 1: Fresh Install / Setup
     // =========================================================================
@@ -97,12 +87,12 @@ fn test_seventeen_step_lifecycle_qualification() {
         "default profile list must be Core only"
     );
 
-    // Explicit empty array defaults strictly to Core only
+    // Explicit empty array must remain empty (zero collection)
     let empty_arr = json!([]);
     let empty_profiles = profiles_from_json(Some(&empty_arr)).expect("parse empty array");
-    assert_eq!(
-        empty_profiles, DEFAULT_PROFILES,
-        "empty profile array must default to Core only"
+    assert!(
+        empty_profiles.is_empty(),
+        "empty profile array must remain empty"
     );
 
     // Configure all profiles
@@ -284,10 +274,10 @@ fn test_seventeen_step_lifecycle_qualification() {
     // Verify restored database integrity and data matches
     let source_states = list_all_v2_states(&db_path).expect("list source states");
     let restored_states = list_all_v2_states(&restore_target).expect("list restored states");
+    assert!(!source_states.is_empty(), "source states must not be empty");
     assert_eq!(
-        restored_states.len(),
-        source_states.len(),
-        "restored database must contain identical states to source at backup time"
+        restored_states, source_states,
+        "restored database must contain identical state records to source at backup time"
     );
 
     // =========================================================================
@@ -369,9 +359,8 @@ fn test_seventeen_step_lifecycle_qualification() {
     // New installation reconnects to existing database
     let reinstalled_states = list_all_v2_states(&db_path).expect("query existing history");
     assert_eq!(
-        reinstalled_states.len(),
-        source_states.len(),
-        "reinstallation must preserve all historical states"
+        reinstalled_states, source_states,
+        "reinstallation must preserve all historical state records"
     );
 
     // =========================================================================
@@ -415,18 +404,42 @@ fn test_seventeen_step_lifecycle_qualification() {
     );
 
     // =========================================================================
-    // Step 17: Verify Production Paths Were Never Touched
+    // Step 17: Verify Sandbox Isolation and Production Safeguards
     // =========================================================================
-    assert_eq!(
-        prod_vault.exists(),
-        prod_vault_exists,
-        "Production vault existence changed!"
+    // Verify all test paths reside strictly within the temporary sandbox directory
+    assert!(
+        db_path.starts_with(root),
+        "database must reside within test sandbox"
     );
-    if prod_db.exists() {
-        let current_mtime = fs::metadata(&prod_db).and_then(|m| m.modified()).ok();
-        assert_eq!(
-            prod_db_mtime, current_mtime,
-            "Production database was modified during testing!"
-        );
-    }
+    assert!(
+        restore_target.starts_with(root),
+        "restore target must reside within test sandbox"
+    );
+    assert!(
+        backup_file.starts_with(root),
+        "backup file must reside within test sandbox"
+    );
+    assert!(
+        generated_root.starts_with(root),
+        "generated root must reside within test sandbox"
+    );
+
+    // Verify assert_dev_isolation allows sandbox paths and rejects production path
+    std::env::set_var("STATEMEMORY_DEV", "1");
+    let prod_path = PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
+    assert!(
+        statememory::config::is_production_path(&prod_path),
+        "must detect production DB as production"
+    );
+    assert!(
+        !statememory::config::is_production_path(&db_path),
+        "sandbox DB must not be identified as production"
+    );
+    assert!(statememory::config::assert_dev_isolation(&db_path).is_ok());
+    assert!(statememory::config::assert_dev_isolation(&restore_target).is_ok());
+    assert!(statememory::config::assert_dev_isolation(&generated_root).is_ok());
+    assert!(
+        statememory::config::assert_dev_isolation(&prod_path).is_err(),
+        "assert_dev_isolation must strictly reject production database path"
+    );
 }

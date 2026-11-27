@@ -1179,6 +1179,33 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
+    if OBSERVE_PAUSED.load(Ordering::Acquire) {
+        return Ok(CommandOutput {
+            value: json!({
+                "status": "skipped",
+                "reason": "observer_paused",
+                "message": "Reconciliation skipped because observer is paused",
+            }),
+        });
+    }
+
+    if let Ok(runtime_dir) = crate::ipc::secure_runtime_directory(None) {
+        let control_sock = runtime_dir.join("control.sock");
+        if control_sock.exists() {
+            if let Ok(st) = crate::control_server::send_control_command(&control_sock, "status") {
+                if st.get("paused") == Some(&Value::Bool(true)) {
+                    return Ok(CommandOutput {
+                        value: json!({
+                            "status": "skipped",
+                            "reason": "observer_paused",
+                            "message": "Reconciliation skipped because resident daemon is paused",
+                        }),
+                    });
+                }
+            }
+        }
+    }
+
     let result = run_reconciliation_with_overrides(
         &config.database_path,
         &config,
@@ -1839,24 +1866,10 @@ fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
         validate_target_pid(pid)?;
     }
     let sock = resolve_control_socket_path(&options)?;
-    match crate::control_server::send_control_command(&sock, "pause") {
-        Ok(val) => {
-            OBSERVE_PAUSED.store(true, Ordering::Release);
-            Ok(CommandOutput { value: val })
-        }
-        Err(err) => {
-            if sock.exists() {
-                Err(CliError::Usage(format!(
-                    "failed to pause via control socket: {err}"
-                )))
-            } else {
-                OBSERVE_PAUSED.store(true, Ordering::Release);
-                Ok(CommandOutput {
-                    value: json!({"status": "paused", "fallback": "local_flag"}),
-                })
-            }
-        }
-    }
+    let val = crate::control_server::send_control_command(&sock, "pause")
+        .map_err(|err| CliError::Usage(format!("failed to pause via control socket: {err}")))?;
+    OBSERVE_PAUSED.store(true, Ordering::Release);
+    Ok(CommandOutput { value: val })
 }
 
 fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1868,24 +1881,10 @@ fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
         validate_target_pid(pid)?;
     }
     let sock = resolve_control_socket_path(&options)?;
-    match crate::control_server::send_control_command(&sock, "resume") {
-        Ok(val) => {
-            OBSERVE_PAUSED.store(false, Ordering::Release);
-            Ok(CommandOutput { value: val })
-        }
-        Err(err) => {
-            if sock.exists() {
-                Err(CliError::Usage(format!(
-                    "failed to resume via control socket: {err}"
-                )))
-            } else {
-                OBSERVE_PAUSED.store(false, Ordering::Release);
-                Ok(CommandOutput {
-                    value: json!({"status": "resumed", "fallback": "local_flag"}),
-                })
-            }
-        }
-    }
+    let val = crate::control_server::send_control_command(&sock, "resume")
+        .map_err(|err| CliError::Usage(format!("failed to resume via control socket: {err}")))?;
+    OBSERVE_PAUSED.store(false, Ordering::Release);
+    Ok(CommandOutput { value: val })
 }
 
 fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2893,13 +2892,36 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
 
     #[test]
     fn pause_and_resume_subcommands_toggle_state() {
-        let pause_out = execute(&["pause".to_owned()]).unwrap();
-        assert_eq!(pause_out.value["status"], "paused");
-        assert!(OBSERVE_PAUSED.load(Ordering::Acquire));
+        let temp = tempdir().unwrap();
+        let sock = temp.path().join("control.sock");
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let mut server =
+            crate::control_server::ControlServer::new(sock.clone(), std::sync::Arc::clone(&flag));
+        server.start().unwrap();
 
-        let resume_out = execute(&["resume".to_owned()]).unwrap();
-        assert_eq!(resume_out.value["status"], "resumed");
+        let pause_out = execute(&[
+            "pause".to_owned(),
+            "--socket".to_owned(),
+            sock.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(pause_out.value["status"], "ok");
+        assert_eq!(pause_out.value["paused"], true);
+        assert!(OBSERVE_PAUSED.load(Ordering::Acquire));
+        assert!(flag.load(Ordering::Acquire));
+
+        let resume_out = execute(&[
+            "resume".to_owned(),
+            "--socket".to_owned(),
+            sock.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(resume_out.value["status"], "ok");
+        assert_eq!(resume_out.value["paused"], false);
         assert!(!OBSERVE_PAUSED.load(Ordering::Acquire));
+        assert!(!flag.load(Ordering::Acquire));
+
+        server.close();
     }
 
     #[test]
@@ -3035,14 +3057,18 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
     }
 
     #[test]
-    fn pause_and_resume_internal_toggles_flag() {
-        let pause_out = execute(&["pause".to_owned()]).unwrap();
-        assert_eq!(pause_out.value["status"], "paused");
-        assert!(OBSERVE_PAUSED.load(Ordering::Acquire));
-
-        let resume_out = execute(&["resume".to_owned()]).unwrap();
-        assert_eq!(resume_out.value["status"], "resumed");
-        assert!(!OBSERVE_PAUSED.load(Ordering::Acquire));
+    fn pause_and_resume_without_daemon_fails_safely() {
+        let temp = tempdir().unwrap();
+        let nonexistent_sock = temp.path().join("nonexistent.sock");
+        let err = execute(&[
+            "pause".to_owned(),
+            "--socket".to_owned(),
+            nonexistent_sock.to_string_lossy().to_string(),
+        ])
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("failed to pause via control socket"));
     }
 
     #[test]

@@ -391,7 +391,11 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
         .get("probe_status")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if probe_status == "timeout" || probe_status == "permission_denied" || probe_status == "failed"
+    if probe_status == "timeout"
+        || probe_status == "permission_denied"
+        || probe_status == "failed"
+        || probe_status == "missing_executable"
+        || probe_status == "partial_status_failed"
     {
         if let Some(prev_git) = previous_project.get("git") {
             if prev_git.get("is_repo") == Some(&Value::Bool(true)) {
@@ -408,6 +412,16 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
                 }
                 if current_git.get("remote").is_none() || current_git["remote"].is_null() {
                     current_git["remote"] = prev_git["remote"].clone();
+                }
+                if current_git.get("git_dir").is_none() || current_git["git_dir"].is_null() {
+                    if let Some(gd) = prev_git.get("git_dir") {
+                        current_git["git_dir"] = gd.clone();
+                    }
+                }
+                if current_git.get("common_dir").is_none() || current_git["common_dir"].is_null() {
+                    if let Some(cd) = prev_git.get("common_dir") {
+                        current_git["common_dir"] = cd.clone();
+                    }
                 }
                 current_git["is_repo"] = json!(true);
                 current_git["last_known_good_preserved"] = json!(true);

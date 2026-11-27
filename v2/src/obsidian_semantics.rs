@@ -92,8 +92,10 @@ pub fn render_obsidian_semantic_views(
     let empty_metadata = BTreeMap::new();
     let metadata = project_metadata.unwrap_or(&empty_metadata);
     let mut generated = Vec::new();
+    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
 
     annotate(
+        generated_root,
         &generated_root.join("Projects").join("Dashboard.md"),
         Frontmatter {
             semantic_type: Some(SemanticType::ProjectDashboard),
@@ -105,6 +107,7 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
+        &mut manifest,
     )?;
 
     for project in projects {
@@ -121,6 +124,7 @@ pub fn render_obsidian_semantic_views(
             .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>());
 
         annotate(
+            generated_root,
             &generated_root
                 .join("Projects")
                 .join("Details")
@@ -135,9 +139,11 @@ pub fn render_obsidian_semantic_views(
                 category: Some(&display.category),
                 status: Some(&display.status),
                 project_types,
+                domain: Some("developer"),
                 ..Frontmatter::default()
             },
             &mut generated,
+            &mut manifest,
         )?;
     }
 
@@ -156,6 +162,7 @@ pub fn render_obsidian_semantic_views(
     }
     for (filename, category) in &categories {
         annotate(
+            generated_root,
             &generated_root
                 .join("Projects")
                 .join("Categories")
@@ -168,13 +175,16 @@ pub fn render_obsidian_semantic_views(
                 last_verified: Some(observed_at),
                 category: Some(category.as_str()),
                 status: Some("healthy"),
+                domain: Some("developer"),
                 ..Frontmatter::default()
             },
             &mut generated,
+            &mut manifest,
         )?;
     }
 
     annotate(
+        generated_root,
         &generated_root
             .join("Systems")
             .join("Kubuntu Workstation.md"),
@@ -188,8 +198,10 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
+        &mut manifest,
     )?;
     annotate(
+        generated_root,
         &generated_root.join("Systems").join("System Provenance.md"),
         Frontmatter {
             semantic_type: Some(SemanticType::Provenance),
@@ -201,8 +213,10 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
+        &mut manifest,
     )?;
     annotate(
+        generated_root,
         &generated_root.join("Systems").join("Setup History.md"),
         Frontmatter {
             semantic_type: Some(SemanticType::SetupHistory),
@@ -214,6 +228,7 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
+        &mut manifest,
     )?;
 
     let mut duplicate_names = HashMap::<String, usize>::new();
@@ -225,6 +240,7 @@ pub fn render_obsidian_semantic_views(
         let filename =
             runtime_detail_filename(runtime, duplicate_names.get(&name).copied().unwrap_or(1));
         annotate(
+            generated_root,
             &generated_root
                 .join("Systems")
                 .join("Runtimes")
@@ -242,9 +258,11 @@ pub fn render_obsidian_semantic_views(
                 manager: string_field(runtime, "manager"),
                 scope: string_field(runtime, "scope"),
                 active_on_path: runtime.get("active_on_path").and_then(Value::as_bool),
+                domain: Some("developer"),
                 ..Frontmatter::default()
             },
             &mut generated,
+            &mut manifest,
         )?;
     }
 
@@ -254,6 +272,7 @@ pub fn render_obsidian_semantic_views(
         generated_root.join("Daily").join(format!("{day_key}.md")),
     ] {
         annotate(
+            generated_root,
             &path,
             Frontmatter {
                 semantic_type: Some(SemanticType::Daily),
@@ -266,11 +285,13 @@ pub fn render_obsidian_semantic_views(
                 ..Frontmatter::default()
             },
             &mut generated,
+            &mut manifest,
         )?;
     }
 
     let start_here_path = generated_root.join("Start Here.md");
     write_owned_semantic_page(
+        generated_root,
         &start_here_path,
         Frontmatter {
             semantic_type: Some(SemanticType::Orientation),
@@ -283,14 +304,25 @@ pub fn render_obsidian_semantic_views(
         },
         &start_here_markdown(observed_at),
         &mut generated,
+        &mut manifest,
     )?;
 
     let canvas_path = render_computer_map_canvas(generated_root)?;
     generated.push(canvas_path);
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
-    atomic_write(&base_path, state_memory_base())?;
+    let _ = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        Path::new("Views/StateMemory.base"),
+        state_memory_base().as_bytes(),
+        "views:statememory-base",
+        "core",
+        observed_at,
+        &mut manifest,
+    );
     generated.push(base_path);
+
+    let _ = manifest.save(generated_root);
 
     Ok(generated)
 }
@@ -346,7 +378,21 @@ pub fn render_reconciliation_semantic_views_safely(
     database_path: &Path,
     observed_at: &str,
 ) -> ReconciliationSemanticResult {
-    render_reconciliation_semantic_views(generated_root, database_path, observed_at)
+    render_reconciliation_semantic_views_safely_with_profiles(
+        generated_root,
+        database_path,
+        observed_at,
+        None,
+    )
+}
+
+pub fn render_reconciliation_semantic_views_safely_with_profiles(
+    generated_root: &Path,
+    database_path: &Path,
+    observed_at: &str,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> ReconciliationSemanticResult {
+    render_reconciliation_semantic_views(generated_root, database_path, observed_at, profiles)
         .unwrap_or_else(|_| ReconciliationSemanticResult::failed())
 }
 
@@ -354,7 +400,9 @@ fn render_reconciliation_semantic_views(
     generated_root: &Path,
     database_path: &Path,
     observed_at: &str,
+    profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<ReconciliationSemanticResult, SemanticViewError> {
+    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
     let coverage = list_v2_coverage(database_path)?;
     let context_coverage = coverage_status(&coverage, CONTEXT_COLLECTOR_ID);
     let toolchain_coverage = coverage_status(&coverage, TOOLCHAIN_COLLECTOR_ID);
@@ -372,31 +420,42 @@ fn render_reconciliation_semantic_views(
     let mut touched = Vec::<PathBuf>::new();
     let mut generated_files = 0_usize;
 
-    let evidence_path = generated_root.join("Systems").join("AI OS Evidence.md");
-    let evidence_body = ai_os_evidence_markdown(&AiOsEvidenceInput {
-        observed_at,
-        context_coverage: &context_coverage,
-        toolchain_coverage: &toolchain_coverage,
-        context: context.as_ref(),
-        toolchain_counts: &toolchain_counts,
-        bear_profile: bear.active_profile.as_deref(),
-        bear_service_health: bear.service_health.len(),
-        bear_events: bear.recent_events.len(),
-    });
-    if write_owned_semantic_page(
-        &evidence_path,
-        Frontmatter {
-            semantic_type: Some(SemanticType::AiOsEvidence),
+    let ai_enabled = profiles
+        .map(|p| p.contains(&crate::profile::Profile::Ai))
+        .unwrap_or(true);
+    let gaming_enabled = profiles
+        .map(|p| p.contains(&crate::profile::Profile::Gaming))
+        .unwrap_or(true);
+
+    if ai_enabled {
+        let evidence_path = generated_root.join("Systems").join("AI OS Evidence.md");
+        let evidence_body = ai_os_evidence_markdown(&AiOsEvidenceInput {
             observed_at,
-            domain: Some("ai-os"),
-            context_coverage: Some(&context_coverage),
-            toolchain_coverage: Some(&toolchain_coverage),
-            ..Frontmatter::default()
-        },
-        &evidence_body,
-        &mut touched,
-    )? {
-        generated_files += 1;
+            context_coverage: &context_coverage,
+            toolchain_coverage: &toolchain_coverage,
+            context: context.as_ref(),
+            toolchain_counts: &toolchain_counts,
+            bear_profile: bear.active_profile.as_deref(),
+            bear_service_health: bear.service_health.len(),
+            bear_events: bear.recent_events.len(),
+        });
+        if write_owned_semantic_page(
+            generated_root,
+            &evidence_path,
+            Frontmatter {
+                semantic_type: Some(SemanticType::AiOsEvidence),
+                observed_at,
+                domain: Some("ai-os"),
+                context_coverage: Some(&context_coverage),
+                toolchain_coverage: Some(&toolchain_coverage),
+                ..Frontmatter::default()
+            },
+            &evidence_body,
+            &mut touched,
+            &mut manifest,
+        )? {
+            generated_files += 1;
+        }
     }
 
     let gaming_states = list_v2_states(database_path, "gaming_platform").unwrap_or_default();
@@ -410,7 +469,7 @@ fn render_reconciliation_semantic_views(
         || !list_v2_states(database_path, "gaming_wine")
             .unwrap_or_default()
             .is_empty();
-    if has_gaming {
+    if gaming_enabled && has_gaming {
         let gaming_path = generated_root.join("Systems").join("Gaming Context.md");
         let gaming_body = format!(
             "# 🎮 Gaming Context & Performance Baselines\n\n\
@@ -425,6 +484,7 @@ fn render_reconciliation_semantic_views(
             observed_at
         );
         if write_owned_semantic_page(
+            generated_root,
             &gaming_path,
             Frontmatter {
                 semantic_type: Some(SemanticType::GamingContext),
@@ -437,46 +497,61 @@ fn render_reconciliation_semantic_views(
             },
             &gaming_body,
             &mut touched,
+            &mut manifest,
         )? {
             generated_files += 1;
         }
     }
 
-    for (relative, semantic_type) in [
-        ("Dashboard.md", SemanticType::BearDashboard),
-        ("Systems/BEAR Runtime.md", SemanticType::BearRuntime),
-        ("Systems/Resource Authority.md", SemanticType::BearAuthority),
-        (
-            "Systems/Performance Baselines.md",
-            SemanticType::BearPerformance,
-        ),
-        ("Provenance/Timeline.md", SemanticType::BearProvenance),
-        ("Provenance/Recent Changes.md", SemanticType::BearProvenance),
-        ("Provenance/BEAR Events.md", SemanticType::BearProvenance),
-        (
-            "Provenance/Configuration Changes.md",
-            SemanticType::BearConfiguration,
-        ),
-    ] {
-        annotate(
-            &generated_root.join(relative),
-            Frontmatter {
-                semantic_type: Some(semantic_type),
-                observed_at,
-                domain: Some("bear"),
-                ..Frontmatter::default()
-            },
-            &mut touched,
-        )?;
+    if ai_enabled {
+        for (relative, semantic_type) in [
+            ("Dashboard.md", SemanticType::BearDashboard),
+            ("Systems/BEAR Runtime.md", SemanticType::BearRuntime),
+            ("Systems/Resource Authority.md", SemanticType::BearAuthority),
+            (
+                "Systems/Performance Baselines.md",
+                SemanticType::BearPerformance,
+            ),
+            ("Provenance/Timeline.md", SemanticType::BearProvenance),
+            ("Provenance/Recent Changes.md", SemanticType::BearProvenance),
+            ("Provenance/BEAR Events.md", SemanticType::BearProvenance),
+            (
+                "Provenance/Configuration Changes.md",
+                SemanticType::BearConfiguration,
+            ),
+        ] {
+            annotate(
+                generated_root,
+                &generated_root.join(relative),
+                Frontmatter {
+                    semantic_type: Some(semantic_type),
+                    observed_at,
+                    domain: Some("bear"),
+                    ..Frontmatter::default()
+                },
+                &mut touched,
+                &mut manifest,
+            )?;
+        }
     }
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
     let base_existed = base_path.is_file();
-    atomic_write(&base_path, state_memory_base())?;
-    if !base_existed {
+    let base_outcome = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        Path::new("Views/StateMemory.base"),
+        state_memory_base().as_bytes(),
+        "views:statememory-base",
+        "core",
+        observed_at,
+        &mut manifest,
+    )?;
+    if base_outcome == crate::generated_manifest::WriteOutcome::Written && !base_existed {
         generated_files += 1;
     }
     touched.push(base_path);
+
+    let _ = manifest.save(generated_root);
 
     Ok(ReconciliationSemanticResult {
         status: "healthy",
@@ -486,10 +561,12 @@ fn render_reconciliation_semantic_views(
 }
 
 fn write_owned_semantic_page(
+    generated_root: &Path,
     path: &Path,
     frontmatter: Frontmatter<'_>,
     body: &str,
     touched: &mut Vec<PathBuf>,
+    manifest: &mut crate::generated_manifest::GeneratedManifest,
 ) -> std::io::Result<bool> {
     if path.is_file() {
         let existing = fs::read_to_string(path)?;
@@ -498,9 +575,33 @@ fn write_owned_semantic_page(
         }
     }
 
-    atomic_write(path, &(render_frontmatter(&frontmatter) + body))?;
-    touched.push(path.to_path_buf());
-    Ok(true)
+    let rendered = render_frontmatter(&frontmatter) + body;
+    let rel = path.strip_prefix(generated_root).unwrap_or(path);
+    let identity = frontmatter.id.map(ToOwned::to_owned).unwrap_or_else(|| {
+        frontmatter
+            .semantic_type
+            .map(|t| t.as_str().to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    });
+    let profile = frontmatter.domain.unwrap_or("core");
+
+    let outcome = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        rel,
+        rendered.as_bytes(),
+        &identity,
+        profile,
+        frontmatter.observed_at,
+        manifest,
+    )?;
+
+    match outcome {
+        crate::generated_manifest::WriteOutcome::Written => {
+            touched.push(path.to_path_buf());
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn coverage_status(coverage: &[crate::v2_storage::V2CoverageRecord], collector_id: &str) -> String {
@@ -635,9 +736,11 @@ fn markdown_text(value: &str) -> String {
 }
 
 fn annotate(
+    generated_root: &Path,
     path: &Path,
     frontmatter: Frontmatter<'_>,
     generated: &mut Vec<PathBuf>,
+    manifest: &mut crate::generated_manifest::GeneratedManifest,
 ) -> std::io::Result<()> {
     if !path.is_file() {
         return Ok(());
@@ -648,8 +751,27 @@ fn annotate(
         return Ok(());
     };
     let rendered = render_frontmatter(&frontmatter);
-    atomic_write(path, &(rendered + body))?;
-    generated.push(path.to_path_buf());
+    let full = rendered + body;
+    let rel = path.strip_prefix(generated_root).unwrap_or(path);
+    let identity = frontmatter
+        .semantic_type
+        .map(|t| t.as_str())
+        .unwrap_or("annotated-view");
+    let profile = frontmatter.domain.unwrap_or("core");
+
+    let outcome = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        rel,
+        full.as_bytes(),
+        identity,
+        profile,
+        frontmatter.observed_at,
+        manifest,
+    )?;
+
+    if outcome == crate::generated_manifest::WriteOutcome::Written {
+        generated.push(path.to_path_buf());
+    }
     Ok(())
 }
 
@@ -715,7 +837,7 @@ fn yaml_string(value: &str) -> String {
     serde_json::to_string(value).expect("serializing a string cannot fail")
 }
 
-fn without_owned_frontmatter(content: &str) -> Option<&str> {
+pub fn without_owned_frontmatter(content: &str) -> Option<&str> {
     if !content.starts_with("---\n") {
         return Some(content);
     }
@@ -769,20 +891,6 @@ fn category_filename(category: &str) -> String {
 
 fn state_memory_base() -> &'static str {
     crate::vault_provision::statememory_base_content()
-}
-
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("statememory")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
 }
 
 #[cfg(test)]
@@ -1061,6 +1169,7 @@ sm_active_on_path: true\n\
             &generated,
             &database,
             "2026-09-22T21:31:00-04:00",
+            None,
         )
         .unwrap();
 
@@ -1140,8 +1249,13 @@ sm_active_on_path: true\n\
         )
         .unwrap();
 
-        render_reconciliation_semantic_views(&generated, &database, "2026-09-22T21:31:00-04:00")
-            .unwrap();
+        render_reconciliation_semantic_views(
+            &generated,
+            &database,
+            "2026-09-22T21:31:00-04:00",
+            None,
+        )
+        .unwrap();
 
         let evidence = fs::read_to_string(generated.join("Systems/AI OS Evidence.md")).unwrap();
         assert!(evidence.contains("sm_context_coverage: \"degraded\""));

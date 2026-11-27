@@ -188,7 +188,8 @@ pub fn acquire_operation_lock(database_path: &Path) -> Result<OperationLock, Dat
 /// Exclusive lock representing maintenance operations (restore, migration, purge).
 #[derive(Debug)]
 pub struct MaintenanceLock {
-    _file: File,
+    _maint_file: File,
+    _resident_file: Option<File>,
     pub path: PathBuf,
 }
 
@@ -196,43 +197,47 @@ impl Drop for MaintenanceLock {
     fn drop(&mut self) {
         #[cfg(unix)]
         unsafe {
-            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
+            if let Some(ref res) = self._resident_file {
+                libc::flock(res.as_raw_fd(), libc::LOCK_UN);
+            }
+            libc::flock(self._maint_file.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
 
 /// Acquires exclusive maintenance ownership.
-/// If `require_resident_inactive` is true, verifies that no resident observer is running.
+/// If `require_resident_inactive` is true, acquires and HOLDS the exclusive resident lock
+/// throughout maintenance to prevent resident observers from starting.
 pub fn acquire_maintenance_lock(
     database_path: &Path,
     require_resident_inactive: bool,
 ) -> Result<MaintenanceLock, DatabaseLockError> {
     let base = canonical_lock_base(database_path);
 
-    if require_resident_inactive {
+    let resident_file = if require_resident_inactive {
         let resident_lock_path = PathBuf::from(format!("{}.resident.lock", base.to_string_lossy()));
-        if resident_lock_path.exists() {
-            let res_file = open_and_verify_lockfile(&resident_lock_path)?;
-            #[cfg(unix)]
-            unsafe {
-                let fd = res_file.as_raw_fd();
-                let ret = libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB);
-                if ret != 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.raw_os_error() == Some(libc::EWOULDBLOCK)
-                        || err.raw_os_error() == Some(libc::EAGAIN)
-                    {
-                        return Err(DatabaseLockError::ResidentAlreadyRunning(format!(
-                            "cannot perform maintenance: resident observer is actively running on {}",
-                            base.display()
-                        )));
-                    }
-                    return Err(DatabaseLockError::Io(err));
+        let res_file = open_and_verify_lockfile(&resident_lock_path)?;
+        #[cfg(unix)]
+        unsafe {
+            let fd = res_file.as_raw_fd();
+            let ret = libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB);
+            if ret != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EWOULDBLOCK)
+                    || err.raw_os_error() == Some(libc::EAGAIN)
+                {
+                    return Err(DatabaseLockError::ResidentAlreadyRunning(format!(
+                        "cannot perform maintenance: resident observer is actively running on {}",
+                        base.display()
+                    )));
                 }
-                libc::flock(fd, libc::LOCK_UN);
+                return Err(DatabaseLockError::Io(err));
             }
         }
-    }
+        Some(res_file)
+    } else {
+        None
+    };
 
     let lock_path = PathBuf::from(format!("{}.maint.lock", base.to_string_lossy()));
     let file = open_and_verify_lockfile(&lock_path)?;
@@ -256,7 +261,8 @@ pub fn acquire_maintenance_lock(
     }
 
     Ok(MaintenanceLock {
-        _file: file,
+        _maint_file: file,
+        _resident_file: resident_file,
         path: lock_path,
     })
 }

@@ -9,7 +9,7 @@ use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::local_ai_scan::{run_local_ai_scan_deferred_snapshot, LocalAiScanResult};
-use crate::obsidian_semantics::render_reconciliation_semantic_views_safely;
+use crate::obsidian_semantics::render_reconciliation_semantic_views_safely_with_profiles;
 use crate::scan::{run_scan, ScanResult};
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
@@ -281,10 +281,11 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let semantic = render_reconciliation_semantic_views_safely(
+    let semantic = render_reconciliation_semantic_views_safely_with_profiles(
         &config.generated_root,
         database_path,
         observed_at,
+        Some(&config.profiles),
     );
     let _ = crate::generated_cleanup::prune_disabled_profile_views(
         &config.generated_root,

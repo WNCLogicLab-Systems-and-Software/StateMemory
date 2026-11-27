@@ -7,6 +7,7 @@ use crate::v2_storage::{list_all_v2_states, list_v2_coverage};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -433,7 +434,17 @@ pub fn render_computer_map_canvas_with_profiles(
 ) -> std::io::Result<PathBuf> {
     let canvas_path = generated_root.join("Computer Map.canvas");
     let content = computer_map_canvas_content_with_profiles(profiles);
-    atomic_write(&canvas_path, &content)?;
+    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
+    let _ = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        Path::new("Computer Map.canvas"),
+        content.as_bytes(),
+        "canvas:computer-map",
+        "core",
+        &crate::generated_manifest::utc_now(),
+        &mut manifest,
+    )?;
+    manifest.save(generated_root)?;
     Ok(canvas_path)
 }
 
@@ -636,20 +647,6 @@ pub fn computer_map_canvas_content_with_profiles(profiles: &[Profile]) -> String
         "edges": edges,
     })
     .to_string()
-}
-
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("canvas")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
 }
 
 fn table_exists(database_path: &Path, table: &str) -> Result<bool, StorageError> {

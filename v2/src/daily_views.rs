@@ -3,6 +3,7 @@ use crate::runtime_identity::{runtime_detail_filename, runtime_identity_key, Run
 use chrono::{DateTime, Datelike, FixedOffset};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,9 +20,35 @@ pub fn render_daily_views(
     let dated_path = generated_root.join("Daily").join(format!("{day_key}.md"));
 
     let markdown = daily_markdown(observed_at, projects, runtimes, events, history_summary);
-    atomic_write(&today_path, &markdown)?;
-    atomic_write(&dated_path, &markdown)?;
-    Ok(vec![today_path, dated_path])
+    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
+    let mut generated = Vec::new();
+    let outcome1 = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        Path::new("Daily/Today.md"),
+        markdown.as_bytes(),
+        "daily:today",
+        "core",
+        observed_at,
+        &mut manifest,
+    )?;
+    if outcome1 == crate::generated_manifest::WriteOutcome::Written {
+        generated.push(today_path);
+    }
+    let dated_rel = PathBuf::from("Daily").join(format!("{day_key}.md"));
+    let outcome2 = crate::generated_manifest::publish_manifest_file(
+        generated_root,
+        &dated_rel,
+        markdown.as_bytes(),
+        &format!("daily:{day_key}"),
+        "core",
+        observed_at,
+        &mut manifest,
+    )?;
+    if outcome2 == crate::generated_manifest::WriteOutcome::Written {
+        generated.push(dated_path);
+    }
+    let _ = manifest.save(generated_root);
+    Ok(generated)
 }
 
 fn daily_markdown(
@@ -538,20 +565,6 @@ fn title_case_event(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("daily")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
 }
 
 #[cfg(test)]

@@ -620,7 +620,14 @@ pub fn restore_database(
         return Err(DoctorError::Storage(err));
     }
 
-    // Clean up any stale WAL/SHM sidecars of target database before replacement
+    // Checkpoint and clean up any stale WAL/SHM sidecars of target database before replacement
+    if target_database_path.exists() {
+        if let Ok(conn) =
+            Connection::open_with_flags(target_database_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
     let wal_path = PathBuf::from(format!("{}-wal", target_database_path.to_string_lossy()));
     let shm_path = PathBuf::from(format!("{}-shm", target_database_path.to_string_lossy()));
     if wal_path.exists() {
