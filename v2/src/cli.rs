@@ -2989,14 +2989,18 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         fs::create_dir_all(&gen).unwrap();
         fs::write(&db, "test db").unwrap();
         fs::write(&db_wal, "test wal").unwrap();
-        // StateMemory-owned note
+        // StateMemory-owned note seeded via authoritative manifest
         let sm_note = gen.join("Note.md");
-        fs::write(
-            &sm_note,
-            "---\nsm_schema: \"statememory.obsidian.v1\"\nsm_source: \"statememory\"\nsm_generated: true\n---\n# Note\n",
+        crate::generated_manifest::publish_manifest_file(
+            &gen,
+            Path::new("Note.md"),
+            b"---\nsm_schema: \"statememory.obsidian.v1\"\nsm_source: \"statememory\"\nsm_generated: true\n---\n# Note\n",
+            "note:demo",
+            "core",
+            "2026-09-20T12:00:00Z",
         )
         .unwrap();
-        // Foreign user note that must NOT be deleted
+        // Foreign user note (even with forged frontmatter) must NOT be deleted
         let user_note = gen.join("UserNote.md");
         fs::write(&user_note, "# User personal thoughts").unwrap();
 

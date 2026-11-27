@@ -1,8 +1,10 @@
+use crate::generated_manifest::GeneratedSession;
 use crate::history::HistoryEvent;
 use crate::runtime_identity::{runtime_detail_filename, runtime_identity_key, RuntimeIdentityKey};
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,33 +29,58 @@ pub fn render_runtime_views_with_cleanup(
         .join("Systems")
         .join("Kubuntu Workstation.md");
 
+    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
     if prune_stale {
         let expected = runtimes
             .iter()
-            .map(|runtime| runtime_detail_path(generated_root, runtime, &duplicate_names))
-            .collect::<HashSet<_>>();
-        prune_stale_owned_runtime_markdown(
-            &generated_root.join("Systems").join("Runtimes"),
-            &expected,
-        )?;
+            .map(|runtime| runtime_detail_rel_path(runtime, &duplicate_names))
+            .collect::<BTreeSet<_>>();
+        session
+            .prune_unlisted_markdown(Path::new("Systems/Runtimes"), &expected, Some("runtime:"))
+            .map_err(std::io::Error::from)?;
     }
 
     let mut generated = Vec::with_capacity(runtimes.len() + 1);
-    atomic_write(
-        &workstation_path,
-        &workstation_markdown(observed_at, runtimes, &duplicate_names),
-    )?;
-    generated.push(workstation_path);
-
-    for runtime in runtimes {
-        let path = runtime_detail_path(generated_root, runtime, &duplicate_names);
-        atomic_write(
-            &path,
-            &runtime_detail_markdown(observed_at, runtime, daily_events),
-        )?;
-        generated.push(path);
+    let workstation_content = workstation_markdown(observed_at, runtimes, &duplicate_names);
+    if session
+        .stage_file(
+            Path::new("Systems/Kubuntu Workstation.md"),
+            workstation_content.as_bytes(),
+            "workstation",
+            "core",
+            observed_at,
+            true,
+        )
+        .map_err(std::io::Error::from)?
+        .is_managed()
+    {
+        generated.push(workstation_path);
     }
 
+    for runtime in runtimes {
+        let rel = runtime_detail_rel_path(runtime, &duplicate_names);
+        let path = generated_root.join(&rel);
+        let name = runtime_name(runtime);
+        let duplicate_count = duplicate_names.get(&name).copied().unwrap_or(1);
+        let filename = runtime_detail_filename(runtime, duplicate_count);
+        let content = runtime_detail_markdown(observed_at, runtime, daily_events);
+        if session
+            .stage_file(
+                &rel,
+                content.as_bytes(),
+                &format!("runtime:{filename}"),
+                "developer",
+                observed_at,
+                true,
+            )
+            .map_err(std::io::Error::from)?
+            .is_managed()
+        {
+            generated.push(path);
+        }
+    }
+
+    session.commit().map_err(std::io::Error::from)?;
     Ok(generated)
 }
 
@@ -315,17 +342,22 @@ fn runtime_event_summary(event: &HistoryEvent) -> String {
     format!("- `{stamp}` **{label}** — {}{suffix}", event.subject)
 }
 
+fn runtime_detail_rel_path(runtime: &Value, duplicate_names: &BTreeMap<String, usize>) -> PathBuf {
+    let name = runtime_name(runtime);
+    let duplicate_count = duplicate_names.get(&name).copied().unwrap_or(1);
+    PathBuf::from("Systems").join("Runtimes").join(format!(
+        "{}.md",
+        runtime_detail_filename(runtime, duplicate_count)
+    ))
+}
+
+#[cfg(test)]
 fn runtime_detail_path(
     root: &Path,
     runtime: &Value,
     duplicate_names: &BTreeMap<String, usize>,
 ) -> PathBuf {
-    let name = runtime_name(runtime);
-    let duplicate_count = duplicate_names.get(&name).copied().unwrap_or(1);
-    root.join("Systems").join("Runtimes").join(format!(
-        "{}.md",
-        runtime_detail_filename(runtime, duplicate_count)
-    ))
+    root.join(runtime_detail_rel_path(runtime, duplicate_names))
 }
 
 fn runtime_detail_link(
@@ -422,63 +454,6 @@ fn title_case_event(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn prune_stale_owned_runtime_markdown(
-    directory: &Path,
-    expected_paths: &HashSet<PathBuf>,
-) -> std::io::Result<()> {
-    if !directory.is_dir() {
-        return Ok(());
-    }
-
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)?;
-        if !metadata.file_type().is_file()
-            || path.extension().and_then(|value| value.to_str()) != Some("md")
-            || expected_paths.contains(&path)
-        {
-            continue;
-        }
-
-        let content = fs::read_to_string(&path)?;
-        if is_statememory_owned_semantic_markdown(&content) {
-            fs::remove_file(path)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn is_statememory_owned_semantic_markdown(content: &str) -> bool {
-    if !content.starts_with("---\n") {
-        return false;
-    }
-    let Some(closing) = content[4..].find("\n---\n").map(|offset| offset + 4) else {
-        return false;
-    };
-    let header = &content[4..closing];
-    let lines = header.lines().collect::<HashSet<_>>();
-    lines.contains("sm_schema: \"statememory.obsidian.v1\"")
-        && lines.contains("sm_source: \"statememory\"")
-        && lines.contains("sm_generated: true")
-        && lines.contains("sm_type: \"runtime\"")
-}
-
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("runtime-view")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
 }
 
 #[cfg(test)]
@@ -579,11 +554,11 @@ mod tests {
         let root = tempdir().unwrap();
         let generated = root.path().join("Generated");
         let runtime_dir = generated.join("Systems/Runtimes");
-        fs::create_dir_all(&runtime_dir).unwrap();
 
         let stale_owned = runtime_dir.join("stale-owned.md");
-        fs::write(
-            &stale_owned,
+        crate::generated_manifest::publish_manifest_file(
+            &generated,
+            Path::new("Systems/Runtimes/stale-owned.md"),
             concat!(
                 "---\n",
                 "sm_schema: \"statememory.obsidian.v1\"\n",
@@ -592,7 +567,11 @@ mod tests {
                 "sm_type: \"runtime\"\n",
                 "---\n",
                 "# stale\n"
-            ),
+            )
+            .as_bytes(),
+            "runtime:stale-owned",
+            "developer",
+            "2026-09-22T23:00:00-04:00",
         )
         .unwrap();
 
@@ -606,9 +585,25 @@ mod tests {
         )
         .unwrap();
 
-        let misplaced_owned = runtime_dir.join("misplaced-project.md");
+        let forged_unmanifested = runtime_dir.join("forged-runtime.md");
         fs::write(
-            &misplaced_owned,
+            &forged_unmanifested,
+            concat!(
+                "---\n",
+                "sm_schema: \"statememory.obsidian.v1\"\n",
+                "sm_source: \"statememory\"\n",
+                "sm_generated: true\n",
+                "sm_type: \"runtime\"\n",
+                "---\n",
+                "# unmanifested forged frontmatter\n"
+            ),
+        )
+        .unwrap();
+
+        let misplaced_owned = runtime_dir.join("misplaced-project.md");
+        crate::generated_manifest::publish_manifest_file(
+            &generated,
+            Path::new("Systems/Runtimes/misplaced-project.md"),
             concat!(
                 "---\n",
                 "sm_schema: \"statememory.obsidian.v1\"\n",
@@ -617,7 +612,11 @@ mod tests {
                 "sm_type: \"project\"\n",
                 "---\n",
                 "# wrong semantic type for this directory\n"
-            ),
+            )
+            .as_bytes(),
+            "project:misplaced-project",
+            "developer",
+            "2026-09-22T23:00:00-04:00",
         )
         .unwrap();
 
@@ -627,6 +626,7 @@ mod tests {
         assert!(!stale_owned.exists());
         assert!(foreign.exists());
         assert!(legacy_unowned.exists());
+        assert!(forged_unmanifested.exists());
         assert!(misplaced_owned.exists());
     }
 
@@ -635,9 +635,9 @@ mod tests {
         let root = tempdir().unwrap();
         let generated = root.path().join("Generated");
         let stale_owned = generated.join("Systems/Runtimes/stale-owned.md");
-        fs::create_dir_all(stale_owned.parent().unwrap()).unwrap();
-        fs::write(
-            &stale_owned,
+        crate::generated_manifest::publish_manifest_file(
+            &generated,
+            Path::new("Systems/Runtimes/stale-owned.md"),
             concat!(
                 "---\n",
                 "sm_schema: \"statememory.obsidian.v1\"\n",
@@ -646,7 +646,11 @@ mod tests {
                 "sm_type: \"runtime\"\n",
                 "---\n",
                 "# stale\n"
-            ),
+            )
+            .as_bytes(),
+            "runtime:stale-owned",
+            "developer",
+            "2026-09-22T23:00:00-04:00",
         )
         .unwrap();
 

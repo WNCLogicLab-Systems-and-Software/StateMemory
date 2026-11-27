@@ -434,17 +434,19 @@ pub fn render_computer_map_canvas_with_profiles(
 ) -> std::io::Result<PathBuf> {
     let canvas_path = generated_root.join("Computer Map.canvas");
     let content = computer_map_canvas_content_with_profiles(profiles);
-    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
-    let _ = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        Path::new("Computer Map.canvas"),
-        content.as_bytes(),
-        "canvas:computer-map",
-        "core",
-        &crate::generated_manifest::utc_now(),
-        &mut manifest,
-    )?;
-    manifest.save(generated_root)?;
+    let mut session = crate::generated_manifest::GeneratedSession::open(generated_root)
+        .map_err(std::io::Error::from)?;
+    let _ = session
+        .stage_file(
+            Path::new("Computer Map.canvas"),
+            content.as_bytes(),
+            "canvas:computer-map",
+            "core",
+            &crate::generated_manifest::utc_now(),
+            false,
+        )
+        .map_err(std::io::Error::from)?;
+    session.commit().map_err(std::io::Error::from)?;
     Ok(canvas_path)
 }
 

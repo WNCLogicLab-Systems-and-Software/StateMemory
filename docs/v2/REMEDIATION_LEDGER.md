@@ -52,20 +52,21 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
 ### DP-04 — Recursive purge lacks ownership verification
 - **Canonical Finding**: File deletion during recursive purge must not rely on heuristic substring checks or filename assumptions. Deletion must be cryptographically backed by manifest hashes.
 - **Remediation**:
-  - `v2/src/generated_manifest.rs`: Tracks `.statememory-manifest.json` recording SHA-256 digests of all generated files.
-  - `v2/src/generated_cleanup.rs`: `safe_purge_generated_directory` verifies disk SHA-256 against manifest before removing any file.
-  - Bases (`.base`) and Canvases (`.canvas`) are never removed unless recorded in manifest and unmodified.
-  - Symlinks are never traversed and never deleted.
-- **Status**: **VERIFIED**
-- **Verification Evidence**: `v2/tests/manifest_safety.rs` (`verified_generated_files_are_correctly_purged`, `symlinks_and_escapes_are_never_followed_or_purged`).
+  - `v2/src/generated_manifest.rs`: Tracks `.statememory-manifest.json` recording SHA-256 digests and write-ahead `pending_sha256` intent under exclusive `.statememory-manifest.lock`, strict root/parent/target symlink rejection (`O_NOFOLLOW`), and fail-closed corrupt manifest handling.
+  - `v2/src/generated_cleanup.rs`: `safe_purge_generated_directory` delegates to `safe_purge_generated_root_locked`, verifying disk SHA-256 against manifest before removing any file. Zero filename, directory, text, or YAML frontmatter fallback heuristics remain.
+  - Bases (`.base`), Canvases (`.canvas`), and all unmanifested or human-modified files are never deleted or overwritten.
+  - Symlinks (including symlinked roots, parents, subdirectories, and dangling target symlinks) are never traversed, followed, or deleted.
+- **Status**: **REMEDIATED (Assignment 01 — Pending Independent Review)**
+- **Verification Evidence**: `v2/tests/manifest_safety.rs` (`verified_generated_files_are_correctly_purged`, `symlinks_parents_roots_and_path_traversal_are_rejected`, `missing_and_corrupt_manifests_behave_safely`).
 
 ### DP-05 — Generated cleanup can delete human-authored notes
 - **Canonical Finding**: Routine generated detail cleanup and normal reconciliation must not delete human-authored notes or overwrite human-modified files.
 - **Remediation**:
-  - Manifest integration in every writer: `publish_manifest_file` verifies whether existing files on disk have been modified by the user. If disk hash differs from manifest hash, user modifications are preserved across normal reconciliation.
-  - Detail pruning in `prune_generated_detail_views` verifies ownership before unlinking stale notes. Unmanifested files without strict YAML frontmatter (`sm_source: "statememory"`, `sm_generated: true`) are preserved with a safety warning.
-- **Status**: **VERIFIED**
-- **Verification Evidence**: `v2/tests/manifest_safety.rs` (`human_notes_with_statememory_phrases_are_never_purged`, `human_modified_generated_markdown_is_protected_from_purge`).
+  - `v2/src/generated_manifest.rs` (`GeneratedSession`) is the single authoritative ownership-aware writer and cleanup coordinator used by every production renderer (`project_views.rs`, `runtime_views.rs`, `bear_views.rs`, `daily_views.rs`, `setup_history_views.rs`, `system_provenance_views.rs`, `computer_map.rs`, `obsidian_semantics.rs`, `vault_provision.rs`).
+  - Removed all independent `atomic_write`/`write_generated`/raw `fs::write` paths and all heuristic cleaners (`is_statememory_owned_markdown`, `is_statememory_owned_semantic_markdown`, `is_sm_target` filename/directory checks, and unmanifested frontmatter fallback).
+  - Unmanifested files (including forged `sm_generated: true` frontmatter) and human-modified generated files are strictly preserved with `OwnershipConflict` reporting; unchanged outputs skip redundant disk rewrites (`WriteOutcome::Unchanged`).
+- **Status**: **REMEDIATED (Assignment 01 — Pending Independent Review)**
+- **Verification Evidence**: `v2/tests/manifest_safety.rs` (`human_notes_with_statememory_phrases_and_forged_frontmatter_are_never_purged`, `human_modified_generated_markdown_is_protected_across_renderers_cleanup_and_purge`, `human_authored_core_and_domain_documents_are_preserved_across_all_renderers`, `concurrent_generation_maintains_manifest_and_file_consistency`, `interrupted_publication_recovers_and_cleans_orphaned_temps`, `unchanged_output_skips_unnecessary_disk_rewrites`).
 
 ### DP-06 — Insufficient production path isolation
 - **Canonical Finding**: Development commands, test suites, and subcommands must strictly prevent accidental access or modification of live production databases, services, or vaults.

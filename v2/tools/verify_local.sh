@@ -890,6 +890,8 @@ PY
   run_step "System Provenance generated view integration" \
     python3 - "$BIN" "$TMP/system-provenance" <<'PY'
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -901,8 +903,15 @@ generated = root / "Generated"
 database = root / "state" / "statememory.db"
 metadata = root / "missing-projects.json"
 config = root / "config.json"
+fake_bin = root / "bin"
 
-projects.mkdir(parents=True)
+(projects / "stale").mkdir(parents=True)
+(projects / "stale" / "Cargo.toml").write_text("[package]\nname='stale'\n", encoding="utf-8")
+fake_bin.mkdir(parents=True)
+fake_python = fake_bin / "python3"
+fake_python.write_text("#!/bin/sh\necho 'Python 3.13.9'\n", encoding="utf-8")
+fake_python.chmod(0o755)
+
 config.write_text(
     json.dumps(
         {
@@ -920,12 +929,39 @@ config.write_text(
     encoding="utf-8",
 )
 
+env = os.environ.copy()
+env["PATH"] = str(fake_bin)
+
+subprocess.check_call(
+    [
+        str(binary),
+        "scan",
+        "--config",
+        str(config),
+        "--database",
+        str(database),
+        "--projects-root",
+        str(projects),
+        "--generated-root",
+        str(generated),
+        "--project-metadata",
+        str(metadata),
+        "--observed-at",
+        "2026-09-20T20:40:00-04:00",
+    ],
+    env=env,
+)
+
 stale_project = generated / "Projects" / "Details" / "stale.md"
-stale_runtime = generated / "Systems" / "Runtimes" / "stale.md"
-stale_project.parent.mkdir(parents=True)
-stale_runtime.parent.mkdir(parents=True)
-stale_project.write_text("stale project", encoding="utf-8")
-stale_runtime.write_text("stale runtime", encoding="utf-8")
+stale_runtime = generated / "Systems" / "Runtimes" / "python3.md"
+assert stale_project.exists(), stale_project
+assert stale_runtime.exists(), stale_runtime
+
+shutil.rmtree(projects / "stale")
+fake_python.unlink()
+
+unmanifested_human = generated / "Projects" / "Details" / "human-note.md"
+unmanifested_human.write_text("---\nsm_generated: true\n---\nstale project\n", encoding="utf-8")
 
 subprocess.check_call(
     [
@@ -943,7 +979,8 @@ subprocess.check_call(
         str(metadata),
         "--observed-at",
         "2026-09-20T20:41:00-04:00",
-    ]
+    ],
+    env=env,
 )
 
 provenance = generated / "Systems" / "System Provenance.md"
@@ -954,7 +991,15 @@ assert "| projects | yes | ok |" in text
 assert "| nvm | yes | disabled |" in text
 assert not stale_project.exists(), stale_project
 assert stale_runtime.exists(), stale_runtime
-print("project cleanup authoritative", not stale_project.exists(), "runtime preserved", stale_runtime.exists())
+assert unmanifested_human.exists(), unmanifested_human
+print(
+    "project cleanup authoritative",
+    not stale_project.exists(),
+    "runtime preserved",
+    stale_runtime.exists(),
+    "unmanifested preserved",
+    unmanifested_human.exists(),
+)
 PY
 
   run_step "BEAR generated views integration" \

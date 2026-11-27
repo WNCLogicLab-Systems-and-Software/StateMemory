@@ -1,7 +1,12 @@
 use crate::computer_map::computer_map_canvas_content_with_profiles;
+use crate::generated_manifest::{
+    ensure_confined_vault_directory, validate_generated_root, write_new_confined_vault_file,
+    GeneratedSession, WriteOutcome,
+};
 use crate::profile::{Profile, ALL_PROFILES};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -274,34 +279,43 @@ pub fn provision_vault(
         ));
     }
 
+    validate_generated_root(vault_root, true).map_err(std::io::Error::from)?;
+
     let active_profiles = profiles.unwrap_or(ALL_PROFILES);
     let mut created_files = Vec::new();
 
     // User content directories outside Generated
-    let notes_dir = vault_root.join("Notes");
-    if !notes_dir.exists() {
-        fs::create_dir_all(&notes_dir)?;
-    }
-    let attachments_dir = vault_root.join("Attachments");
-    if !attachments_dir.exists() {
-        fs::create_dir_all(&attachments_dir)?;
-    }
+    let _ = ensure_confined_vault_directory(vault_root, Path::new("Notes"))
+        .map_err(std::io::Error::from)?;
+    let _ = ensure_confined_vault_directory(vault_root, Path::new("Attachments"))
+        .map_err(std::io::Error::from)?;
 
     if !no_obsidian {
         // 1. .obsidian configuration directory
-        let obsidian_dir = vault_root.join(".obsidian");
-        fs::create_dir_all(&obsidian_dir)?;
+        let obsidian_dir = ensure_confined_vault_directory(vault_root, Path::new(".obsidian"))
+            .map_err(std::io::Error::from)?;
 
-        let app_json = obsidian_dir.join("app.json");
-        if !app_json.exists() {
-            fs::write(&app_json, app_json_content())?;
-            created_files.push(app_json.to_string_lossy().into_owned());
+        let app_json_rel = Path::new(".obsidian/app.json");
+        if write_new_confined_vault_file(vault_root, app_json_rel, app_json_content().as_bytes())
+            .map_err(std::io::Error::from)?
+        {
+            created_files.push(obsidian_dir.join("app.json").to_string_lossy().into_owned());
         }
 
-        let graph_json = obsidian_dir.join("graph.json");
-        if !graph_json.exists() {
-            fs::write(&graph_json, graph_json_content())?;
-            created_files.push(graph_json.to_string_lossy().into_owned());
+        let graph_json_rel = Path::new(".obsidian/graph.json");
+        if write_new_confined_vault_file(
+            vault_root,
+            graph_json_rel,
+            graph_json_content().as_bytes(),
+        )
+        .map_err(std::io::Error::from)?
+        {
+            created_files.push(
+                obsidian_dir
+                    .join("graph.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
     }
 
@@ -312,69 +326,48 @@ pub fn provision_vault(
         vault_root.join("Generated")
     };
 
-    let views_dir = generated_root.join("Views");
-    fs::create_dir_all(&views_dir)?;
+    validate_generated_root(&generated_root, true).map_err(std::io::Error::from)?;
+    for sub in ["Views", "Systems", "Projects", "Daily"] {
+        let _ = ensure_confined_vault_directory(&generated_root, Path::new(sub))
+            .map_err(std::io::Error::from)?;
+    }
 
-    let systems_dir = generated_root.join("Systems");
-    fs::create_dir_all(&systems_dir)?;
-
-    let projects_dir = generated_root.join("Projects");
-    fs::create_dir_all(&projects_dir)?;
-
-    let daily_dir = generated_root.join("Daily");
-    fs::create_dir_all(&daily_dir)?;
-
-    // 3. Native Obsidian Bases (.base)
-    let mut manifest = crate::generated_manifest::GeneratedManifest::load(&generated_root);
+    // 3. Native Obsidian Bases, Orientation, Gaming Context, and Canvas via authoritative session
+    let mut session = GeneratedSession::open(&generated_root).map_err(std::io::Error::from)?;
     let now = crate::generated_manifest::utc_now();
 
-    let sm_base = views_dir.join("StateMemory.base");
-    if !sm_base.exists() {
-        let content = statememory_base_content();
-        fs::write(&sm_base, content)?;
-        manifest.record_file(
-            Path::new("Views/StateMemory.base"),
-            content.as_bytes(),
-            "base:statememory",
-            "core",
-            &now,
-        );
-        created_files.push(sm_base.to_string_lossy().into_owned());
-    }
+    let mut stage_initial =
+        |rel: &str, content: &[u8], identity: &str, profile: &str| -> std::io::Result<()> {
+            let outcome = session
+                .stage_create_only(Path::new(rel), content, identity, profile, &now)
+                .map_err(std::io::Error::from)?;
+            if outcome == WriteOutcome::Written {
+                created_files.push(generated_root.join(rel).to_string_lossy().into_owned());
+            }
+            Ok(())
+        };
 
-    let proj_base = views_dir.join("Projects.base");
-    if !proj_base.exists() {
-        let content = projects_base_content();
-        fs::write(&proj_base, content)?;
-        manifest.record_file(
-            Path::new("Views/Projects.base"),
-            content.as_bytes(),
-            "base:projects",
-            "developer",
-            &now,
-        );
-        created_files.push(proj_base.to_string_lossy().into_owned());
-    }
+    stage_initial(
+        "Views/StateMemory.base",
+        statememory_base_content().as_bytes(),
+        "base:statememory",
+        "core",
+    )?;
+    stage_initial(
+        "Views/Projects.base",
+        projects_base_content().as_bytes(),
+        "base:projects",
+        "developer",
+    )?;
+    stage_initial(
+        "Views/Runtimes.base",
+        runtimes_base_content().as_bytes(),
+        "base:runtimes",
+        "developer",
+    )?;
 
-    let run_base = views_dir.join("Runtimes.base");
-    if !run_base.exists() {
-        let content = runtimes_base_content();
-        fs::write(&run_base, content)?;
-        manifest.record_file(
-            Path::new("Views/Runtimes.base"),
-            content.as_bytes(),
-            "base:runtimes",
-            "developer",
-            &now,
-        );
-        created_files.push(run_base.to_string_lossy().into_owned());
-    }
-
-    // 4. Start Here.md
-    let start_here = generated_root.join("Start Here.md");
-    if !start_here.exists() {
-        let content = format!(
-            r#"---
+    let start_here_content = format!(
+        r#"---
 sm_schema: "statememory.obsidian.v1"
 sm_source: "statememory"
 sm_type: "orientation"
@@ -404,24 +397,17 @@ Welcome to your local-first computer diagnostics, developer intelligence, and vi
 - [[Generated/Views/Projects.base|Projects Base]]
 - [[Generated/Views/Runtimes.base|Runtimes Base]]
 "#
-        );
-        fs::write(&start_here, &content)?;
-        manifest.record_file(
-            Path::new("Start Here.md"),
-            content.as_bytes(),
-            "orientation:start-here",
-            "core",
-            &now,
-        );
-        created_files.push(start_here.to_string_lossy().into_owned());
-    }
+    );
+    stage_initial(
+        "Start Here.md",
+        start_here_content.as_bytes(),
+        "orientation:start-here",
+        "core",
+    )?;
 
-    // 5. Systems/Gaming Context.md (when Gaming profile enabled)
     if active_profiles.contains(&Profile::Gaming) {
-        let gaming_context = systems_dir.join("Gaming Context.md");
-        if !gaming_context.exists() {
-            let content = format!(
-                r#"---
+        let gaming_content = format!(
+            r#"---
 sm_schema: "statememory.obsidian.v1"
 sm_source: "statememory"
 sm_type: "gaming-context"
@@ -446,35 +432,24 @@ Hardware acceleration, Proton compatibility runtimes, and local gaming platform 
 - [[Generated/Computer Map.canvas|Computer Map Canvas]]
 - [[Generated/Systems/Kubuntu Workstation|Kubuntu Workstation]]
 "#
-            );
-            fs::write(&gaming_context, &content)?;
-            manifest.record_file(
-                Path::new("Systems/Gaming Context.md"),
-                content.as_bytes(),
-                "systems:gaming-context",
-                "gaming",
-                &now,
-            );
-            created_files.push(gaming_context.to_string_lossy().into_owned());
-        }
-    }
-
-    // 5. Computer Map.canvas
-    let canvas_path = generated_root.join("Computer Map.canvas");
-    if !canvas_path.exists() {
-        let canvas_content = computer_map_canvas_content_with_profiles(active_profiles);
-        fs::write(&canvas_path, &canvas_content)?;
-        manifest.record_file(
-            Path::new("Computer Map.canvas"),
-            canvas_content.as_bytes(),
-            "canvas:computer-map",
-            "core",
-            &now,
         );
-        created_files.push(canvas_path.to_string_lossy().into_owned());
+        stage_initial(
+            "Systems/Gaming Context.md",
+            gaming_content.as_bytes(),
+            "systems:gaming-context",
+            "gaming",
+        )?;
     }
 
-    let _ = manifest.save(&generated_root);
+    let canvas_content = computer_map_canvas_content_with_profiles(active_profiles);
+    stage_initial(
+        "Computer Map.canvas",
+        canvas_content.as_bytes(),
+        "canvas:computer-map",
+        "core",
+    )?;
+
+    session.commit().map_err(std::io::Error::from)?;
 
     Ok(VaultProvisionResult {
         status: "success".to_string(),

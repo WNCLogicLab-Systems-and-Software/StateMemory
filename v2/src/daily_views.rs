@@ -20,34 +20,37 @@ pub fn render_daily_views(
     let dated_path = generated_root.join("Daily").join(format!("{day_key}.md"));
 
     let markdown = daily_markdown(observed_at, projects, runtimes, events, history_summary);
-    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
+    let mut session = crate::generated_manifest::GeneratedSession::open(generated_root)
+        .map_err(std::io::Error::from)?;
     let mut generated = Vec::new();
-    let outcome1 = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        Path::new("Daily/Today.md"),
-        markdown.as_bytes(),
-        "daily:today",
-        "core",
-        observed_at,
-        &mut manifest,
-    )?;
-    if outcome1 == crate::generated_manifest::WriteOutcome::Written {
+    let outcome1 = session
+        .stage_file(
+            Path::new("Daily/Today.md"),
+            markdown.as_bytes(),
+            "daily:today",
+            "core",
+            observed_at,
+            true,
+        )
+        .map_err(std::io::Error::from)?;
+    if outcome1.is_managed() {
         generated.push(today_path);
     }
     let dated_rel = PathBuf::from("Daily").join(format!("{day_key}.md"));
-    let outcome2 = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        &dated_rel,
-        markdown.as_bytes(),
-        &format!("daily:{day_key}"),
-        "core",
-        observed_at,
-        &mut manifest,
-    )?;
-    if outcome2 == crate::generated_manifest::WriteOutcome::Written {
+    let outcome2 = session
+        .stage_file(
+            &dated_rel,
+            markdown.as_bytes(),
+            &format!("daily:{day_key}"),
+            "core",
+            observed_at,
+            true,
+        )
+        .map_err(std::io::Error::from)?;
+    if outcome2.is_managed() {
         generated.push(dated_path);
     }
-    let _ = manifest.save(generated_root);
+    session.commit().map_err(std::io::Error::from)?;
     Ok(generated)
 }
 

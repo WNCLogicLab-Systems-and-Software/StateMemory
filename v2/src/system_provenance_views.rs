@@ -1,10 +1,12 @@
 use crate::generated_cleanup::prune_generated_detail_views;
+use crate::generated_manifest::GeneratedSession;
 use crate::history::HistoryEvent;
 use crate::runtime_identity::runtime_detail_filename;
 use crate::snapshot::PeriodicCoverageInput;
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -214,7 +216,22 @@ pub fn render_system_provenance_view(
         String::new(),
     ]);
 
-    atomic_write(&path, &lines.join("\n"))?;
+    let rel = Path::new("Systems/System Provenance.md");
+    let outcome = {
+        let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
+        let outcome = session
+            .stage_file(
+                rel,
+                lines.join("\n").as_bytes(),
+                "provenance",
+                "core",
+                observed_at,
+                true,
+            )
+            .map_err(std::io::Error::from)?;
+        session.commit().map_err(std::io::Error::from)?;
+        outcome
+    };
     prune_generated_detail_views(
         generated_root,
         projects,
@@ -222,7 +239,11 @@ pub fn render_system_provenance_view(
         collector_authoritative(coverage, "projects"),
         runtime_cleanup_authoritative(coverage),
     )?;
-    Ok(vec![path])
+    if outcome.is_managed() {
+        Ok(vec![path])
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn collector_authoritative(
@@ -340,20 +361,6 @@ fn code_text(value: &str) -> String {
         .replace(['\n', '\r'], " ")
 }
 
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("system-provenance")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,11 +421,27 @@ mod tests {
 
         let stale_project = root.path().join("Projects/Details/stale.md");
         let stale_runtime = root.path().join("Systems/Runtimes/stale.md");
-        fs::create_dir_all(stale_project.parent().unwrap()).unwrap();
-        fs::create_dir_all(stale_runtime.parent().unwrap()).unwrap();
         let valid_fm = "---\nsm_schema: \"statememory.obsidian.v1\"\nsm_source: \"statememory\"\nsm_generated: true\n---\n# Stale\n";
-        fs::write(&stale_project, valid_fm).unwrap();
-        fs::write(&stale_runtime, valid_fm).unwrap();
+        crate::generated_manifest::publish_manifest_file(
+            root.path(),
+            Path::new("Projects/Details/stale.md"),
+            valid_fm.as_bytes(),
+            "project:stale",
+            "developer",
+            "2026-09-20T20:00:00-04:00",
+        )
+        .unwrap();
+        crate::generated_manifest::publish_manifest_file(
+            root.path(),
+            Path::new("Systems/Runtimes/stale.md"),
+            valid_fm.as_bytes(),
+            "runtime:stale",
+            "developer",
+            "2026-09-20T20:00:00-04:00",
+        )
+        .unwrap();
+        let unmanifested_forged = root.path().join("Projects/Details/forged.md");
+        fs::write(&unmanifested_forged, valid_fm).unwrap();
 
         render_system_provenance_view(
             root.path(),
@@ -439,6 +462,7 @@ mod tests {
         assert!(text.contains("rust >=1.80"));
         assert!(!stale_project.exists());
         assert!(!stale_runtime.exists());
+        assert!(unmanifested_forged.exists());
     }
 
     #[test]

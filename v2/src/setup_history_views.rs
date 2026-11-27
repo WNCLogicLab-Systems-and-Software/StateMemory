@@ -1,5 +1,7 @@
+use crate::generated_manifest::GeneratedSession;
 use crate::history::{HistoryEvent, HistorySummary};
 use chrono::{DateTime, FixedOffset};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,12 +11,26 @@ pub fn render_setup_history_view(
     history_summary: &HistorySummary,
     recent_setup_events: &[HistoryEvent],
 ) -> std::io::Result<Vec<PathBuf>> {
-    let path = generated_root.join("Systems").join("Setup History.md");
-    atomic_write(
-        &path,
-        &setup_history_markdown(observed_at, history_summary, recent_setup_events),
-    )?;
-    Ok(vec![path])
+    let rel = Path::new("Systems/Setup History.md");
+    let path = generated_root.join(rel);
+    let content = setup_history_markdown(observed_at, history_summary, recent_setup_events);
+    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
+    let outcome = session
+        .stage_file(
+            rel,
+            content.as_bytes(),
+            "setup-history",
+            "core",
+            observed_at,
+            true,
+        )
+        .map_err(std::io::Error::from)?;
+    session.commit().map_err(std::io::Error::from)?;
+    if outcome.is_managed() {
+        Ok(vec![path])
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn setup_history_markdown(
@@ -105,20 +121,6 @@ fn setup_event_summary(event: &HistoryEvent) -> String {
         &event.subject
     };
     format!("- `{stamp}` **{label}** — {subject}")
-}
-
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("setup-history")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
 }
 
 #[cfg(test)]

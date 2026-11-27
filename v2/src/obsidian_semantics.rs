@@ -1,13 +1,16 @@
 use crate::bear_views::build_bear_presentation;
 use crate::collectors::context::{CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE};
 use crate::collectors::toolchain::{TOOLCHAIN_COLLECTOR_ID, TOOLCHAIN_STATE_TYPES};
-use crate::computer_map::render_computer_map_canvas;
+use crate::computer_map::computer_map_canvas_content_with_profiles;
+use crate::generated_manifest::{GeneratedSession, WriteOutcome};
+use crate::profile::{Profile, ALL_PROFILES};
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
 use crate::storage::StorageError;
 use crate::v2_storage::{get_v2_state, list_v2_coverage, list_v2_states};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -89,12 +92,31 @@ pub fn render_obsidian_semantic_views(
     runtimes: &[Value],
     project_metadata: Option<&BTreeMap<String, ProjectMetadata>>,
 ) -> std::io::Result<Vec<PathBuf>> {
+    render_obsidian_semantic_views_with_profiles(
+        generated_root,
+        observed_at,
+        projects,
+        runtimes,
+        project_metadata,
+        ALL_PROFILES,
+    )
+}
+
+pub fn render_obsidian_semantic_views_with_profiles(
+    generated_root: &Path,
+    observed_at: &str,
+    projects: &[Value],
+    runtimes: &[Value],
+    project_metadata: Option<&BTreeMap<String, ProjectMetadata>>,
+    profiles: &[Profile],
+) -> std::io::Result<Vec<PathBuf>> {
     let empty_metadata = BTreeMap::new();
     let metadata = project_metadata.unwrap_or(&empty_metadata);
     let mut generated = Vec::new();
-    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
+    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
 
     annotate(
+        &mut session,
         generated_root,
         &generated_root.join("Projects").join("Dashboard.md"),
         Frontmatter {
@@ -107,7 +129,6 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
-        &mut manifest,
     )?;
 
     for project in projects {
@@ -124,6 +145,7 @@ pub fn render_obsidian_semantic_views(
             .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>());
 
         annotate(
+            &mut session,
             generated_root,
             &generated_root
                 .join("Projects")
@@ -143,7 +165,6 @@ pub fn render_obsidian_semantic_views(
                 ..Frontmatter::default()
             },
             &mut generated,
-            &mut manifest,
         )?;
     }
 
@@ -162,6 +183,7 @@ pub fn render_obsidian_semantic_views(
     }
     for (filename, category) in &categories {
         annotate(
+            &mut session,
             generated_root,
             &generated_root
                 .join("Projects")
@@ -179,11 +201,11 @@ pub fn render_obsidian_semantic_views(
                 ..Frontmatter::default()
             },
             &mut generated,
-            &mut manifest,
         )?;
     }
 
     annotate(
+        &mut session,
         generated_root,
         &generated_root
             .join("Systems")
@@ -198,9 +220,9 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
-        &mut manifest,
     )?;
     annotate(
+        &mut session,
         generated_root,
         &generated_root.join("Systems").join("System Provenance.md"),
         Frontmatter {
@@ -213,9 +235,9 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
-        &mut manifest,
     )?;
     annotate(
+        &mut session,
         generated_root,
         &generated_root.join("Systems").join("Setup History.md"),
         Frontmatter {
@@ -228,7 +250,6 @@ pub fn render_obsidian_semantic_views(
             ..Frontmatter::default()
         },
         &mut generated,
-        &mut manifest,
     )?;
 
     let mut duplicate_names = HashMap::<String, usize>::new();
@@ -240,6 +261,7 @@ pub fn render_obsidian_semantic_views(
         let filename =
             runtime_detail_filename(runtime, duplicate_names.get(&name).copied().unwrap_or(1));
         annotate(
+            &mut session,
             generated_root,
             &generated_root
                 .join("Systems")
@@ -262,7 +284,6 @@ pub fn render_obsidian_semantic_views(
                 ..Frontmatter::default()
             },
             &mut generated,
-            &mut manifest,
         )?;
     }
 
@@ -272,6 +293,7 @@ pub fn render_obsidian_semantic_views(
         generated_root.join("Daily").join(format!("{day_key}.md")),
     ] {
         annotate(
+            &mut session,
             generated_root,
             &path,
             Frontmatter {
@@ -285,12 +307,12 @@ pub fn render_obsidian_semantic_views(
                 ..Frontmatter::default()
             },
             &mut generated,
-            &mut manifest,
         )?;
     }
 
     let start_here_path = generated_root.join("Start Here.md");
     write_owned_semantic_page(
+        &mut session,
         generated_root,
         &start_here_path,
         Frontmatter {
@@ -304,25 +326,40 @@ pub fn render_obsidian_semantic_views(
         },
         &start_here_markdown(observed_at),
         &mut generated,
-        &mut manifest,
     )?;
 
-    let canvas_path = render_computer_map_canvas(generated_root)?;
-    generated.push(canvas_path);
+    let canvas_path = generated_root.join("Computer Map.canvas");
+    let canvas_content = computer_map_canvas_content_with_profiles(profiles);
+    let canvas_outcome = session
+        .stage_file(
+            Path::new("Computer Map.canvas"),
+            canvas_content.as_bytes(),
+            "canvas:computer-map",
+            "core",
+            observed_at,
+            false,
+        )
+        .map_err(std::io::Error::from)?;
+    if canvas_outcome.is_managed() {
+        generated.push(canvas_path);
+    }
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
-    let _ = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        Path::new("Views/StateMemory.base"),
-        state_memory_base().as_bytes(),
-        "views:statememory-base",
-        "core",
-        observed_at,
-        &mut manifest,
-    );
-    generated.push(base_path);
+    let base_outcome = session
+        .stage_file(
+            Path::new("Views/StateMemory.base"),
+            state_memory_base().as_bytes(),
+            "views:statememory-base",
+            "core",
+            observed_at,
+            false,
+        )
+        .map_err(std::io::Error::from)?;
+    if base_outcome.is_managed() {
+        generated.push(base_path);
+    }
 
-    let _ = manifest.save(generated_root);
+    session.commit().map_err(std::io::Error::from)?;
 
     Ok(generated)
 }
@@ -402,7 +439,7 @@ fn render_reconciliation_semantic_views(
     observed_at: &str,
     profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<ReconciliationSemanticResult, SemanticViewError> {
-    let mut manifest = crate::generated_manifest::GeneratedManifest::load(generated_root);
+    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
     let coverage = list_v2_coverage(database_path)?;
     let context_coverage = coverage_status(&coverage, CONTEXT_COLLECTOR_ID);
     let toolchain_coverage = coverage_status(&coverage, TOOLCHAIN_COLLECTOR_ID);
@@ -440,6 +477,7 @@ fn render_reconciliation_semantic_views(
             bear_events: bear.recent_events.len(),
         });
         if write_owned_semantic_page(
+            &mut session,
             generated_root,
             &evidence_path,
             Frontmatter {
@@ -452,7 +490,6 @@ fn render_reconciliation_semantic_views(
             },
             &evidence_body,
             &mut touched,
-            &mut manifest,
         )? {
             generated_files += 1;
         }
@@ -484,6 +521,7 @@ fn render_reconciliation_semantic_views(
             observed_at
         );
         if write_owned_semantic_page(
+            &mut session,
             generated_root,
             &gaming_path,
             Frontmatter {
@@ -497,7 +535,6 @@ fn render_reconciliation_semantic_views(
             },
             &gaming_body,
             &mut touched,
-            &mut manifest,
         )? {
             generated_files += 1;
         }
@@ -521,6 +558,7 @@ fn render_reconciliation_semantic_views(
             ),
         ] {
             annotate(
+                &mut session,
                 generated_root,
                 &generated_root.join(relative),
                 Frontmatter {
@@ -530,28 +568,32 @@ fn render_reconciliation_semantic_views(
                     ..Frontmatter::default()
                 },
                 &mut touched,
-                &mut manifest,
             )?;
         }
     }
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
-    let base_existed = base_path.is_file();
-    let base_outcome = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        Path::new("Views/StateMemory.base"),
-        state_memory_base().as_bytes(),
-        "views:statememory-base",
-        "core",
-        observed_at,
-        &mut manifest,
-    )?;
-    if base_outcome == crate::generated_manifest::WriteOutcome::Written && !base_existed {
+    let base_existed = session
+        .target_exists(Path::new("Views/StateMemory.base"))
+        .map_err(std::io::Error::from)?;
+    let base_outcome = session
+        .stage_file(
+            Path::new("Views/StateMemory.base"),
+            state_memory_base().as_bytes(),
+            "views:statememory-base",
+            "core",
+            observed_at,
+            false,
+        )
+        .map_err(std::io::Error::from)?;
+    if base_outcome == WriteOutcome::Written && !base_existed {
         generated_files += 1;
     }
-    touched.push(base_path);
+    if base_outcome.is_managed() {
+        touched.push(base_path);
+    }
 
-    let _ = manifest.save(generated_root);
+    session.commit().map_err(std::io::Error::from)?;
 
     Ok(ReconciliationSemanticResult {
         status: "healthy",
@@ -561,22 +603,16 @@ fn render_reconciliation_semantic_views(
 }
 
 fn write_owned_semantic_page(
+    session: &mut GeneratedSession,
     generated_root: &Path,
     path: &Path,
     frontmatter: Frontmatter<'_>,
     body: &str,
     touched: &mut Vec<PathBuf>,
-    manifest: &mut crate::generated_manifest::GeneratedManifest,
 ) -> std::io::Result<bool> {
-    if path.is_file() {
-        let existing = fs::read_to_string(path)?;
-        if existing.starts_with("---\n") && without_owned_frontmatter(&existing).is_none() {
-            return Ok(false);
-        }
-    }
-
-    let rendered = render_frontmatter(&frontmatter) + body;
     let rel = path.strip_prefix(generated_root).unwrap_or(path);
+    let existed = session.target_exists(rel).map_err(std::io::Error::from)?;
+    let rendered = render_frontmatter(&frontmatter) + body;
     let identity = frontmatter.id.map(ToOwned::to_owned).unwrap_or_else(|| {
         frontmatter
             .semantic_type
@@ -585,22 +621,22 @@ fn write_owned_semantic_page(
     });
     let profile = frontmatter.domain.unwrap_or("core");
 
-    let outcome = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        rel,
-        rendered.as_bytes(),
-        &identity,
-        profile,
-        frontmatter.observed_at,
-        manifest,
-    )?;
+    let outcome = session
+        .stage_file(
+            rel,
+            rendered.as_bytes(),
+            &identity,
+            profile,
+            frontmatter.observed_at,
+            false,
+        )
+        .map_err(std::io::Error::from)?;
 
-    match outcome {
-        crate::generated_manifest::WriteOutcome::Written => {
-            touched.push(path.to_path_buf());
-            Ok(true)
-        }
-        _ => Ok(false),
+    if outcome.is_managed() {
+        touched.push(path.to_path_buf());
+        Ok(!existed || outcome == WriteOutcome::Written)
+    } else {
+        Ok(false)
     }
 }
 
@@ -736,40 +772,55 @@ fn markdown_text(value: &str) -> String {
 }
 
 fn annotate(
+    session: &mut GeneratedSession,
     generated_root: &Path,
     path: &Path,
     frontmatter: Frontmatter<'_>,
     generated: &mut Vec<PathBuf>,
-    manifest: &mut crate::generated_manifest::GeneratedManifest,
 ) -> std::io::Result<()> {
-    if !path.is_file() {
+    let rel = path.strip_prefix(generated_root).unwrap_or(path);
+    let Some((full_path, _key, entry)) = session
+        .check_owned_and_unmodified(rel)
+        .map_err(std::io::Error::from)?
+    else {
         return Ok(());
-    }
+    };
 
-    let content = fs::read_to_string(path)?;
+    let content = session
+        .read_owned_file_string(&full_path)
+        .map_err(std::io::Error::from)?;
     let Some(body) = without_owned_frontmatter(&content) else {
         return Ok(());
     };
     let rendered = render_frontmatter(&frontmatter);
     let full = rendered + body;
-    let rel = path.strip_prefix(generated_root).unwrap_or(path);
-    let identity = frontmatter
-        .semantic_type
-        .map(|t| t.as_str())
-        .unwrap_or("annotated-view");
-    let profile = frontmatter.domain.unwrap_or("core");
 
-    let outcome = crate::generated_manifest::publish_manifest_file(
-        generated_root,
-        rel,
-        full.as_bytes(),
-        identity,
-        profile,
-        frontmatter.observed_at,
-        manifest,
-    )?;
+    let identity = if entry.resource_identity.is_empty() {
+        frontmatter
+            .semantic_type
+            .map(|t| t.as_str().to_owned())
+            .unwrap_or_else(|| "annotated-view".to_owned())
+    } else {
+        entry.resource_identity
+    };
+    let profile = if entry.profile.is_empty() {
+        frontmatter.domain.unwrap_or("core").to_owned()
+    } else {
+        entry.profile
+    };
 
-    if outcome == crate::generated_manifest::WriteOutcome::Written {
+    let outcome = session
+        .stage_file(
+            rel,
+            full.as_bytes(),
+            &identity,
+            &profile,
+            frontmatter.observed_at,
+            false,
+        )
+        .map_err(std::io::Error::from)?;
+
+    if outcome.is_managed() {
         generated.push(path.to_path_buf());
     }
     Ok(())
@@ -901,6 +952,24 @@ mod tests {
     use serde_json::json;
     use tempfile::tempdir;
 
+    fn write_owned(
+        generated_root: &Path,
+        rel: &Path,
+        content: &str,
+        identity: &str,
+        profile: &str,
+    ) {
+        crate::generated_manifest::publish_manifest_file(
+            generated_root,
+            rel,
+            content.as_bytes(),
+            identity,
+            profile,
+            "2026-09-22T21:00:00-04:00",
+        )
+        .unwrap();
+    }
+
     fn write(path: &Path, content: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
@@ -943,22 +1012,65 @@ sm_active_on_path: true\n\
         let root = tempdir().unwrap();
         let generated = root.path().join("Generated");
         let project = generated.join("Projects/Details/WorkbenchOS.md");
-        let dashboard = generated.join("Projects/Dashboard.md");
-        let workstation = generated.join("Systems/Kubuntu Workstation.md");
-        let provenance = generated.join("Systems/System Provenance.md");
-        let setup = generated.join("Systems/Setup History.md");
-        let runtime = generated.join("Systems/Runtimes/python3.md");
-        let today = generated.join("Daily/Today.md");
-        let dated = generated.join("Daily/2026-09-22.md");
+        let unmanifested_human = generated.join("Projects/Details/human-unmanifested.md");
 
-        write(&project, "# WorkbenchOS\n\nExisting [[link]] stays.\n");
-        write(&dashboard, "# Projects\n");
-        write(&workstation, "# Workstation\n");
-        write(&provenance, "# Provenance\n");
-        write(&setup, "# Setup\n");
-        write(&runtime, "# Python\n");
-        write(&today, "# Today\n");
-        write(&dated, "# Today\n");
+        write_owned(
+            &generated,
+            Path::new("Projects/Details/WorkbenchOS.md"),
+            "# WorkbenchOS\n\nExisting [[link]] stays.\n",
+            "project:WorkbenchOS",
+            "developer",
+        );
+        write_owned(
+            &generated,
+            Path::new("Projects/Dashboard.md"),
+            "# Projects\n",
+            "project-dashboard",
+            "developer",
+        );
+        write_owned(
+            &generated,
+            Path::new("Systems/Kubuntu Workstation.md"),
+            "# Workstation\n",
+            "workstation",
+            "core",
+        );
+        write_owned(
+            &generated,
+            Path::new("Systems/System Provenance.md"),
+            "# Provenance\n",
+            "provenance",
+            "core",
+        );
+        write_owned(
+            &generated,
+            Path::new("Systems/Setup History.md"),
+            "# Setup\n",
+            "setup-history",
+            "core",
+        );
+        write_owned(
+            &generated,
+            Path::new("Systems/Runtimes/python3.md"),
+            "# Python\n",
+            "runtime:python3",
+            "developer",
+        );
+        write_owned(
+            &generated,
+            Path::new("Daily/Today.md"),
+            "# Today\n",
+            "daily:today",
+            "core",
+        );
+        write_owned(
+            &generated,
+            Path::new("Daily/2026-09-22.md"),
+            "# Today\n",
+            "daily:2026-09-22",
+            "core",
+        );
+        write(&unmanifested_human, "# Human Note\nNever annotate me.\n");
 
         let projects = vec![serde_json::json!({
             "name": "WorkbenchOS",
@@ -1013,6 +1125,10 @@ sm_active_on_path: true\n\
         assert!(second.contains("sm_id: \"WorkbenchOS\""));
         assert!(second.contains("sm_version: \"2.0.0-preview\""));
         assert!(second.contains("sm_last_verified: \"2026-09-22T21:26:28-04:00\""));
+        assert_eq!(
+            fs::read_to_string(&unmanifested_human).unwrap(),
+            "# Human Note\nNever annotate me.\n"
+        );
     }
 
     #[test]
@@ -1158,10 +1274,21 @@ sm_active_on_path: true\n\
         .unwrap();
 
         let bear_runtime = generated.join("Systems/BEAR Runtime.md");
-        let dashboard = generated.join("Dashboard.md");
         let foreign_authority = generated.join("Systems/Resource Authority.md");
-        write(&bear_runtime, "# BEAR Runtime\n\nBody stays.\n");
-        write(&dashboard, "# Dashboard\n");
+        write_owned(
+            &generated,
+            Path::new("Systems/BEAR Runtime.md"),
+            "# BEAR Runtime\n\nBody stays.\n",
+            "bear:runtime",
+            "ai",
+        );
+        write_owned(
+            &generated,
+            Path::new("Dashboard.md"),
+            "# Dashboard\n",
+            "bear:dashboard",
+            "ai",
+        );
         let foreign = "---\nhuman: true\n---\n# Human authority note\n";
         write(&foreign_authority, foreign);
 

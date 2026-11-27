@@ -1,9 +1,11 @@
+use crate::generated_manifest::GeneratedSession;
 use crate::history::HistoryEvent;
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,36 +30,54 @@ pub fn render_project_base_views(
         })
         .collect::<HashMap<_, _>>();
 
+    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
     let mut generated = Vec::with_capacity(projects.len() + 1);
-    atomic_write(
-        &dashboard_path,
-        &base_dashboard_markdown(observed_at, projects),
-    )?;
-    generated.push(dashboard_path);
+    let dashboard_content = base_dashboard_markdown(observed_at, projects);
+    let dash_outcome = session
+        .stage_file(
+            Path::new("Projects/Dashboard.md"),
+            dashboard_content.as_bytes(),
+            "project-dashboard",
+            "developer",
+            observed_at,
+            true,
+        )
+        .map_err(std::io::Error::from)?;
+    if dash_outcome.is_managed() {
+        generated.push(dashboard_path);
+    }
 
     for project in projects {
         let Some(name) = project_name(project) else {
             continue;
         };
-        let path = generated_root
-            .join("Projects")
-            .join("Details")
-            .join(format!("{name}.md"));
-        atomic_write(
-            &path,
-            &base_project_detail_markdown(
+        let rel = PathBuf::from("Projects/Details").join(format!("{name}.md"));
+        let path = generated_root.join(&rel);
+        let content = base_project_detail_markdown(
+            observed_at,
+            project,
+            daily_events,
+            descriptor_by_project.get(name).copied(),
+            runtimes,
+            &duplicate_runtime_names,
+            projects.len(),
+        );
+        let outcome = session
+            .stage_file(
+                &rel,
+                content.as_bytes(),
+                &format!("project:{name}"),
+                "developer",
                 observed_at,
-                project,
-                daily_events,
-                descriptor_by_project.get(name).copied(),
-                runtimes,
-                &duplicate_runtime_names,
-                projects.len(),
-            ),
-        )?;
-        generated.push(path);
+                true,
+            )
+            .map_err(std::io::Error::from)?;
+        if outcome.is_managed() {
+            generated.push(path);
+        }
     }
 
+    session.commit().map_err(std::io::Error::from)?;
     Ok(generated)
 }
 
@@ -319,46 +339,73 @@ pub fn render_project_metadata_views(
 
     let expected_category_paths = grouped
         .keys()
-        .map(|category| category_path(root, category))
-        .collect::<Vec<_>>();
+        .map(|category| {
+            PathBuf::from("Projects/Categories").join(format!("{}.md", category_filename(category)))
+        })
+        .collect::<BTreeSet<_>>();
     let expected_detail_paths = projects
         .iter()
         .filter_map(project_name)
-        .map(|name| {
-            root.join("Projects")
-                .join("Details")
-                .join(format!("{name}.md"))
-        })
-        .collect::<Vec<_>>();
+        .map(|name| PathBuf::from("Projects/Details").join(format!("{name}.md")))
+        .collect::<BTreeSet<_>>();
 
-    prune_stale_markdown(
-        &root.join("Projects").join("Categories"),
-        &expected_category_paths,
-    )?;
-    prune_stale_markdown(
-        &root.join("Projects").join("Details"),
-        &expected_detail_paths,
-    )?;
+    let mut session = GeneratedSession::open(root).map_err(std::io::Error::from)?;
+    session
+        .prune_unlisted_markdown(
+            Path::new("Projects/Categories"),
+            &expected_category_paths,
+            Some("project-category:"),
+        )
+        .map_err(std::io::Error::from)?;
+    session
+        .prune_unlisted_markdown(
+            Path::new("Projects/Details"),
+            &expected_detail_paths,
+            Some("project:"),
+        )
+        .map_err(std::io::Error::from)?;
 
     let mut generated = Vec::new();
-    atomic_write(
-        &dashboard_path,
-        &dashboard_markdown(observed_at, &grouped, metadata),
-    )?;
-    generated.push(dashboard_path);
+    let dash_content = dashboard_markdown(observed_at, &grouped, metadata);
+    if session
+        .stage_file(
+            Path::new("Projects/Dashboard.md"),
+            dash_content.as_bytes(),
+            "project-dashboard",
+            "developer",
+            observed_at,
+            true,
+        )
+        .map_err(std::io::Error::from)?
+        .is_managed()
+    {
+        generated.push(dashboard_path);
+    }
 
     for category in sorted_categories(&grouped) {
-        let path = category_path(root, category);
-        atomic_write(
-            &path,
-            &category_markdown(
+        let rel = PathBuf::from("Projects/Categories")
+            .join(format!("{}.md", category_filename(category)));
+        let path = root.join(&rel);
+        let content = category_markdown(
+            observed_at,
+            category,
+            grouped.get(category).map(Vec::as_slice).unwrap_or_default(),
+            metadata,
+        );
+        if session
+            .stage_file(
+                &rel,
+                content.as_bytes(),
+                &format!("project-category:{category}"),
+                "developer",
                 observed_at,
-                category,
-                grouped.get(category).map(Vec::as_slice).unwrap_or_default(),
-                metadata,
-            ),
-        )?;
-        generated.push(path);
+                true,
+            )
+            .map_err(std::io::Error::from)?
+            .is_managed()
+        {
+            generated.push(path);
+        }
     }
 
     for project in projects {
@@ -366,27 +413,36 @@ pub fn render_project_metadata_views(
             continue;
         };
         let organization = metadata_for_project(name, metadata);
-        let path = root
-            .join("Projects")
-            .join("Details")
-            .join(format!("{name}.md"));
-        atomic_write(
-            &path,
-            &project_detail_markdown(
+        let rel = PathBuf::from("Projects/Details").join(format!("{name}.md"));
+        let path = root.join(&rel);
+        let content = project_detail_markdown(
+            observed_at,
+            project,
+            &organization.category,
+            &organization.status,
+            daily_events,
+            descriptor_by_project.get(name).copied(),
+            runtimes,
+            &duplicate_runtime_names,
+            projects.len(),
+        );
+        if session
+            .stage_file(
+                &rel,
+                content.as_bytes(),
+                &format!("project:{name}"),
+                "developer",
                 observed_at,
-                project,
-                &organization.category,
-                &organization.status,
-                daily_events,
-                descriptor_by_project.get(name).copied(),
-                runtimes,
-                &duplicate_runtime_names,
-                projects.len(),
-            ),
-        )?;
-        generated.push(path);
+                true,
+            )
+            .map_err(std::io::Error::from)?
+            .is_managed()
+        {
+            generated.push(path);
+        }
     }
 
+    session.commit().map_err(std::io::Error::from)?;
     Ok(generated)
 }
 
@@ -871,12 +927,6 @@ fn sorted_categories<'a>(grouped: &'a BTreeMap<String, Vec<&Value>>) -> Vec<&'a 
     categories
 }
 
-fn category_path(root: &Path, category: &str) -> PathBuf {
-    root.join("Projects")
-        .join("Categories")
-        .join(format!("{}.md", category_filename(category)))
-}
-
 fn category_link_target(category: &str) -> String {
     format!(
         "Generated/Projects/Categories/{}",
@@ -937,44 +987,6 @@ fn title_case_event(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn prune_stale_markdown(directory: &Path, expected_paths: &[PathBuf]) -> std::io::Result<()> {
-    if !directory.exists() {
-        return Ok(());
-    }
-    let expected = expected_paths
-        .iter()
-        .map(|path| canonical_or_original(path))
-        .collect::<Vec<_>>();
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("md") {
-            continue;
-        }
-        if !expected.contains(&canonical_or_original(&path)) {
-            fs::remove_file(path)?;
-        }
-    }
-    Ok(())
-}
-
-fn canonical_or_original(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("generated")
-    ));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, path)
 }
 
 #[cfg(test)]
@@ -1114,11 +1126,30 @@ mod tests {
         let generated = root.path().join("Generated");
         let categories = generated.join("Projects/Categories");
         let details = generated.join("Projects/Details");
-        fs::create_dir_all(&categories).unwrap();
-        fs::create_dir_all(&details).unwrap();
-        fs::write(categories.join("Old.md"), "old").unwrap();
-        fs::write(details.join("old.md"), "old").unwrap();
+        crate::generated_manifest::publish_manifest_file(
+            &generated,
+            Path::new("Projects/Categories/Old.md"),
+            b"old",
+            "project-category:Old",
+            "developer",
+            "2026-09-20T19:00:00-04:00",
+        )
+        .unwrap();
+        crate::generated_manifest::publish_manifest_file(
+            &generated,
+            Path::new("Projects/Details/old.md"),
+            b"old",
+            "project:old",
+            "developer",
+            "2026-09-20T19:00:00-04:00",
+        )
+        .unwrap();
         fs::write(details.join("keep.txt"), "keep").unwrap();
+        fs::write(
+            details.join("human-unmanifested.md"),
+            "# Human Note\nKeep me.\n",
+        )
+        .unwrap();
 
         render_project_metadata_views(
             &generated,
@@ -1134,6 +1165,7 @@ mod tests {
         assert!(!categories.join("Old.md").exists());
         assert!(!details.join("old.md").exists());
         assert!(details.join("keep.txt").exists());
+        assert!(details.join("human-unmanifested.md").exists());
         assert!(categories.join("Uncategorized.md").exists());
         assert!(details.join("demo.md").exists());
     }

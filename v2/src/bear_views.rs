@@ -1,7 +1,9 @@
+use crate::generated_manifest::{GeneratedError, GeneratedSession};
 use crate::storage::{open_database_read_only, StorageError};
 use rusqlite::params;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -90,52 +92,65 @@ pub fn render_bear_views(
     observed_at: &str,
 ) -> Result<Vec<PathBuf>, BearViewError> {
     let presentation = build_bear_presentation(database_path, 50)?;
-    let targets = vec![
+    let targets = [
         (
-            generated_root.join("Dashboard.md"),
+            "Dashboard.md",
+            "bear:dashboard",
             dashboard_markdown(&presentation, observed_at),
         ),
         (
-            generated_root.join("Systems").join("BEAR Runtime.md"),
+            "Systems/BEAR Runtime.md",
+            "bear:runtime",
             bear_runtime_markdown(&presentation, observed_at),
         ),
         (
-            generated_root.join("Systems").join("Resource Authority.md"),
+            "Systems/Resource Authority.md",
+            "bear:resource-authority",
             resource_authority_markdown(&presentation, observed_at),
         ),
         (
-            generated_root
-                .join("Systems")
-                .join("Performance Baselines.md"),
+            "Systems/Performance Baselines.md",
+            "bear:performance-baselines",
             performance_markdown(&presentation, observed_at),
         ),
         (
-            generated_root.join("Provenance").join("Timeline.md"),
+            "Provenance/Timeline.md",
+            "bear:timeline",
             timeline_markdown(&presentation, observed_at),
         ),
         (
-            generated_root.join("Provenance").join("Recent Changes.md"),
+            "Provenance/Recent Changes.md",
+            "bear:recent-changes",
             recent_changes_markdown(&presentation, observed_at),
         ),
         (
-            generated_root.join("Provenance").join("BEAR Events.md"),
+            "Provenance/BEAR Events.md",
+            "bear:events",
             bear_events_markdown(&presentation, observed_at),
         ),
         (
-            generated_root
-                .join("Provenance")
-                .join("Configuration Changes.md"),
+            "Provenance/Configuration Changes.md",
+            "bear:configuration-changes",
             configuration_markdown(&presentation, observed_at),
         ),
     ];
 
-    for (path, content) in &targets {
-        write_generated(generated_root, path, content)?;
+    let mut session = GeneratedSession::open(generated_root)?;
+    let mut paths = Vec::new();
+    for (rel, identity, content) in &targets {
+        let outcome = session.stage_file(
+            Path::new(rel),
+            content.as_bytes(),
+            identity,
+            "ai",
+            observed_at,
+            true,
+        )?;
+        if outcome.is_managed() {
+            paths.push(generated_root.join(rel));
+        }
     }
-    let mut paths = targets
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect::<Vec<_>>();
+    session.commit()?;
     paths.sort();
     Ok(paths)
 }
@@ -187,6 +202,19 @@ impl From<StorageError> for BearViewError {
 impl From<std::io::Error> for BearViewError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
+    }
+}
+
+impl From<GeneratedError> for BearViewError {
+    fn from(value: GeneratedError) -> Self {
+        match value {
+            GeneratedError::UnsafePath { .. }
+            | GeneratedError::SymlinkEscape { .. }
+            | GeneratedError::IsolationViolation(_) => Self::PathEscape,
+            GeneratedError::CorruptManifest { .. } | GeneratedError::Io(_) => {
+                Self::Io(value.into())
+            }
+        }
     }
 }
 
@@ -454,57 +482,16 @@ fn event_line(event: &BearEvent) -> String {
     )
 }
 
+#[cfg(test)]
 fn write_generated(root: &Path, path: &Path, content: &str) -> Result<(), BearViewError> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| BearViewError::PathEscape)?;
-    fs::create_dir_all(root)?;
-    let canonical_root = fs::canonicalize(root)?;
-
-    let relative_parent = relative.parent().unwrap_or_else(|| Path::new(""));
-    let requested_parent = root.join(relative_parent);
-    create_confined_directory(&canonical_root, root, relative_parent)?;
-    let canonical_parent = fs::canonicalize(&requested_parent)?;
-    if !canonical_parent.starts_with(&canonical_root) {
-        return Err(BearViewError::PathEscape);
-    }
-
-    let file_name = relative.file_name().ok_or(BearViewError::PathEscape)?;
-    let target = canonical_parent.join(file_name);
-    if target.exists() {
-        let resolved_target = fs::canonicalize(&target)?;
-        if !resolved_target.starts_with(&canonical_root) {
-            return Err(BearViewError::PathEscape);
-        }
-    }
-
-    let temporary = canonical_parent.join(format!("{}.tmp", file_name.to_string_lossy()));
-    fs::write(&temporary, content)?;
-    fs::rename(temporary, target)?;
-    Ok(())
-}
-
-fn create_confined_directory(
-    canonical_root: &Path,
-    requested_root: &Path,
-    relative: &Path,
-) -> Result<(), BearViewError> {
-    let mut requested = requested_root.to_path_buf();
-    for component in relative.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(BearViewError::PathEscape);
-        };
-        requested.push(name);
-        if requested.exists() {
-            let resolved = fs::canonicalize(&requested)?;
-            if !resolved.starts_with(canonical_root) || !resolved.is_dir() {
-                return Err(BearViewError::PathEscape);
-            }
-            requested = resolved;
-        } else {
-            fs::create_dir(&requested)?;
-        }
-    }
+    crate::generated_manifest::publish_manifest_file(
+        root,
+        path,
+        content.as_bytes(),
+        "bear:view",
+        "ai",
+        &crate::generated_manifest::utc_now(),
+    )?;
     Ok(())
 }
 
