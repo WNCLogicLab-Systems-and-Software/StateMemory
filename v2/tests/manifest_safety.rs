@@ -8,8 +8,8 @@ use statememory::generated_cleanup::{
 };
 use statememory::generated_manifest::{
     compute_sha256, publish_manifest_file, ConflictKind, GeneratedError, GeneratedManifest,
-    GeneratedSession, StagedTempEntry, WriteOutcome, MANIFEST_FILENAME, MANIFEST_LOCK_FILENAME,
-    TEMP_FILE_PREFIX,
+    GeneratedSession, StagedTempEntry, StagedTempPhase, WriteOutcome, MANIFEST_FILENAME,
+    MANIFEST_LOCK_FILENAME, TEMP_FILE_PREFIX,
 };
 use statememory::profile::{Profile, ALL_PROFILES};
 use statememory::project_metadata::ProjectMetadata;
@@ -628,9 +628,12 @@ fn interrupted_publication_recovers_and_cleans_orphaned_temps() {
     // 2. Simulate crash after registering staged_temps + pending_sha256 before rename, alongside
     // an unmanifested foreign file sharing the reserved temp prefix.
     let v2 = b"# Demo v2\n";
-    let tracked_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-999-1-0");
+    let tracked_nonce = "999-1-0";
+    let tracked_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{tracked_nonce}");
     let tracked_tmp = gen.join(&tracked_rel);
     fs::write(&tracked_tmp, v2).unwrap();
+    let tracked_meta = fs::metadata(&tracked_tmp).unwrap();
+    let parent_meta = fs::metadata(tracked_tmp.parent().unwrap()).unwrap();
 
     let foreign_tmp = gen.join(format!(
         "Projects/Details/{TEMP_FILE_PREFIX}foreign-draft.md"
@@ -647,6 +650,17 @@ fn interrupted_publication_recovers_and_cleans_orphaned_temps() {
         StagedTempEntry {
             target_key: "Projects/Details/demo.md".to_owned(),
             expected_sha256: compute_sha256(v2),
+            staging_nonce: Some(tracked_nonce.to_owned()),
+            expected_size: Some(v2.len() as u64),
+            observed_size: Some(v2.len() as u64),
+            dev: Some(tracked_meta.dev()),
+            ino: Some(tracked_meta.ino()),
+            parent_dev: Some(parent_meta.dev()),
+            parent_ino: Some(parent_meta.ino()),
+            created_ctime_sec: Some(tracked_meta.ctime()),
+            created_ctime_nsec: Some(tracked_meta.ctime_nsec()),
+            observed_partial_sha256: None,
+            phase: StagedTempPhase::Synced,
         },
     );
     m.save(&gen).unwrap();
@@ -1258,4 +1272,462 @@ fn directory_sync_permission_failure_propagates_and_recovers() {
     assert!(reopened.manifest().staged_temps.is_empty());
     assert!(reopened.manifest().is_file_owned_and_unmodified(&gen, rel));
     assert_eq!(fs::read_to_string(gen.join(rel)).unwrap(), "# Demo v2\n");
+}
+
+#[cfg(unix)]
+fn build_synced_temp_entry(
+    temp_path: &Path,
+    target_key: &str,
+    staging_nonce: &str,
+    expected_bytes: &[u8],
+) -> StagedTempEntry {
+    let meta = fs::metadata(temp_path).unwrap();
+    let p_meta = fs::metadata(temp_path.parent().unwrap()).unwrap();
+    StagedTempEntry {
+        target_key: target_key.to_owned(),
+        expected_sha256: compute_sha256(expected_bytes),
+        staging_nonce: Some(staging_nonce.to_owned()),
+        expected_size: Some(expected_bytes.len() as u64),
+        observed_size: Some(meta.len()),
+        dev: Some(meta.dev()),
+        ino: Some(meta.ino()),
+        parent_dev: Some(p_meta.dev()),
+        parent_ino: Some(p_meta.ino()),
+        created_ctime_sec: Some(meta.ctime()),
+        created_ctime_nsec: Some(meta.ctime_nsec()),
+        observed_partial_sha256: None,
+        phase: StagedTempPhase::Synced,
+    }
+}
+
+#[test]
+fn registered_temp_with_different_content_is_preserved_and_reported() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    let target_rel = Path::new("Projects/Details/demo.md");
+    publish_manifest_file(
+        &gen,
+        target_rel,
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let nonce = "501-1-0";
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{nonce}");
+    let temp_path = gen.join(&temp_rel);
+    let expected = b"# Expected Synced Temp Content\n";
+    let modified = b"# Human edited this temp file directly!\n";
+    fs::write(&temp_path, modified).unwrap();
+
+    // Register with matching dev/ino and nonce, but hash/size of `expected` != `modified`.
+    let mut entry =
+        build_synced_temp_entry(&temp_path, "Projects/Details/demo.md", nonce, expected);
+    entry.observed_size = Some(expected.len() as u64);
+
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(temp_rel.clone(), entry);
+    m.save(&gen).unwrap();
+
+    let session = GeneratedSession::open(&gen).unwrap();
+    assert_eq!(
+        fs::read(&temp_path).unwrap(),
+        modified,
+        "registered temp with different content must be preserved"
+    );
+    assert!(session.manifest().staged_temps.is_empty());
+    assert!(session
+        .manifest()
+        .preserved_temp_artifacts
+        .contains_key(&temp_rel));
+    let conflicts = session.commit().unwrap();
+    assert!(conflicts.iter().any(|c| {
+        c.relative_path == temp_rel && c.kind == ConflictKind::AmbiguousStagedTempFile
+    }));
+}
+
+#[test]
+fn externally_replaced_temp_file_is_preserved_and_reported() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/demo.md"),
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let nonce = "502-1-0";
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{nonce}");
+    let temp_path = gen.join(&temp_rel);
+    let content = b"# Identical bytes different inode\n";
+    fs::write(&temp_path, content).unwrap();
+    let old_entry = build_synced_temp_entry(&temp_path, "Projects/Details/demo.md", nonce, content);
+
+    // Replace file at same pathname with a brand-new inode (even identical bytes!).
+    fs::remove_file(&temp_path).unwrap();
+    fs::write(&temp_path, content).unwrap();
+    let new_ino = fs::metadata(&temp_path).unwrap().ino();
+    assert_ne!(Some(new_ino), old_entry.ino);
+
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(temp_rel.clone(), old_entry);
+    m.save(&gen).unwrap();
+
+    let session = GeneratedSession::open(&gen).unwrap();
+    assert!(
+        temp_path.exists(),
+        "externally replaced temp file must be preserved"
+    );
+    assert_eq!(fs::metadata(&temp_path).unwrap().ino(), new_ino);
+    let artifact = session
+        .manifest()
+        .preserved_temp_artifacts
+        .get(&temp_rel)
+        .expect("preserved artifact must be recorded");
+    assert!(artifact.reason.contains("inode"));
+    let conflicts = session.commit().unwrap();
+    assert!(conflicts.iter().any(|c| {
+        c.relative_path == temp_rel
+            && c.kind == ConflictKind::AmbiguousStagedTempFile
+            && c.reason.as_deref().is_some_and(|r| r.contains("inode"))
+    }));
+}
+
+#[test]
+fn owned_interrupted_partial_temp_file_is_safely_recovered() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/demo.md"),
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let nonce = "503-1-0";
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{nonce}");
+    let temp_path = gen.join(&temp_rel);
+    let full_expected = b"# Full Expected Content Line 1\nLine 2\n";
+    let partial_bytes = b"# Full Expected";
+    fs::write(&temp_path, partial_bytes).unwrap();
+    fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let meta = fs::metadata(&temp_path).unwrap();
+    let p_meta = fs::metadata(temp_path.parent().unwrap()).unwrap();
+    let partial_entry = StagedTempEntry {
+        target_key: "Projects/Details/demo.md".to_owned(),
+        expected_sha256: compute_sha256(full_expected),
+        staging_nonce: Some(nonce.to_owned()),
+        expected_size: Some(full_expected.len() as u64),
+        observed_size: Some(partial_bytes.len() as u64),
+        dev: Some(meta.dev()),
+        ino: Some(meta.ino()),
+        parent_dev: Some(p_meta.dev()),
+        parent_ino: Some(p_meta.ino()),
+        created_ctime_sec: Some(meta.ctime()),
+        created_ctime_nsec: Some(meta.ctime_nsec()),
+        observed_partial_sha256: Some(compute_sha256(partial_bytes)),
+        phase: StagedTempPhase::Created,
+    };
+
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(temp_rel, partial_entry);
+    m.save(&gen).unwrap();
+
+    let session = GeneratedSession::open(&gen).unwrap();
+    assert!(
+        !temp_path.exists(),
+        "verifiably StateMemory-owned partial temp file must be recovered"
+    );
+    assert!(session.manifest().preserved_temp_artifacts.is_empty());
+    assert!(session.commit().unwrap().is_empty());
+}
+
+#[test]
+fn uncertain_ownership_proposed_temp_is_preserved_and_reported() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/demo.md"),
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let nonce = "504-1-0";
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{nonce}");
+    let temp_path = gen.join(&temp_rel);
+    let bytes = b"# Ambiguous crash-window content\n";
+    fs::write(&temp_path, bytes).unwrap();
+    let p_meta = fs::metadata(temp_path.parent().unwrap()).unwrap();
+
+    // Interrupted in Phase 1 (Proposed): dev/ino/ctime were NOT durably registered yet!
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(
+        temp_rel.clone(),
+        StagedTempEntry {
+            target_key: "Projects/Details/demo.md".to_owned(),
+            expected_sha256: compute_sha256(bytes),
+            staging_nonce: Some(nonce.to_owned()),
+            expected_size: Some(bytes.len() as u64),
+            observed_size: None,
+            dev: None,
+            ino: None,
+            parent_dev: Some(p_meta.dev()),
+            parent_ino: Some(p_meta.ino()),
+            created_ctime_sec: None,
+            created_ctime_nsec: None,
+            observed_partial_sha256: None,
+            phase: StagedTempPhase::Proposed,
+        },
+    );
+    m.save(&gen).unwrap();
+
+    let session = GeneratedSession::open(&gen).unwrap();
+    assert!(
+        temp_path.exists(),
+        "uncertain Proposed-phase temp file must be preserved"
+    );
+    assert_eq!(fs::read(&temp_path).unwrap(), bytes);
+    assert!(session
+        .manifest()
+        .preserved_temp_artifacts
+        .contains_key(&temp_rel));
+    let conflicts = session.commit().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].kind, ConflictKind::AmbiguousStagedTempFile);
+    assert!(conflicts[0]
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("uncertain ownership")));
+}
+
+#[cfg(unix)]
+#[test]
+fn unsafe_parent_substitution_during_recovery_and_publish_is_rejected() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let gen = root.join("Generated");
+    let outside = root.join("Outside");
+    fs::create_dir_all(&outside).unwrap();
+    let outside_temp = outside.join(format!("{TEMP_FILE_PREFIX}trap.md-1"));
+    fs::write(&outside_temp, b"OUTSIDE FILE DO NOT TOUCH").unwrap();
+
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/demo.md"),
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    // Case 1: Unsafe parent symlink substituted prior to recovery.
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}trap.md-1");
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(
+        temp_rel,
+        StagedTempEntry {
+            target_key: "Projects/Details/demo.md".to_owned(),
+            expected_sha256: compute_sha256(b"OUTSIDE FILE DO NOT TOUCH"),
+            staging_nonce: Some("1".to_owned()),
+            expected_size: Some(25),
+            observed_size: Some(25),
+            dev: Some(outside_temp.metadata().unwrap().dev()),
+            ino: Some(outside_temp.metadata().unwrap().ino()),
+            parent_dev: Some(outside.metadata().unwrap().dev()),
+            parent_ino: Some(outside.metadata().unwrap().ino()),
+            created_ctime_sec: None,
+            created_ctime_nsec: None,
+            observed_partial_sha256: None,
+            phase: StagedTempPhase::Synced,
+        },
+    );
+    m.save(&gen).unwrap();
+
+    let details = gen.join("Projects/Details");
+    fs::remove_dir_all(&details).unwrap();
+    symlink(&outside, &details).unwrap();
+
+    assert!(matches!(
+        GeneratedSession::open(&gen),
+        Err(GeneratedError::SymlinkEscape { .. })
+    ));
+    assert_eq!(
+        fs::read(&outside_temp).unwrap(),
+        b"OUTSIDE FILE DO NOT TOUCH"
+    );
+}
+
+#[test]
+fn legitimately_owned_synced_temp_file_is_recovered() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/demo.md"),
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let nonce = "505-1-0";
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{nonce}");
+    let temp_path = gen.join(&temp_rel);
+    let content = b"# Owned Synced Temp\n";
+    fs::write(&temp_path, content).unwrap();
+    let entry = build_synced_temp_entry(&temp_path, "Projects/Details/demo.md", nonce, content);
+
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(temp_rel, entry);
+    m.save(&gen).unwrap();
+
+    let session = GeneratedSession::open(&gen).unwrap();
+    assert!(!temp_path.exists());
+    assert!(session.manifest().staged_temps.is_empty());
+    assert!(session.manifest().preserved_temp_artifacts.is_empty());
+    assert!(session.commit().unwrap().is_empty());
+}
+
+#[test]
+fn interrupted_recovery_preserves_foreign_temps_and_notes() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    publish_manifest_file(
+        &gen,
+        Path::new("Projects/Details/demo.md"),
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let owned_nonce = "506-1-0";
+    let owned_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{owned_nonce}");
+    let owned_tmp = gen.join(&owned_rel);
+    let owned_bytes = b"# Owned Synced\n";
+    fs::write(&owned_tmp, owned_bytes).unwrap();
+    let entry = build_synced_temp_entry(
+        &owned_tmp,
+        "Projects/Details/demo.md",
+        owned_nonce,
+        owned_bytes,
+    );
+
+    let foreign_tmp = gen.join(format!("Projects/Details/{TEMP_FILE_PREFIX}human-tmp.md"));
+    let foreign_note = gen.join("Projects/Details/human-note.md");
+    fs::write(&foreign_tmp, b"foreign temp bytes").unwrap();
+    fs::write(&foreign_note, b"foreign note bytes").unwrap();
+
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(owned_rel, entry);
+    m.save(&gen).unwrap();
+
+    let session = GeneratedSession::open(&gen).unwrap();
+    session.commit().unwrap();
+    assert!(!owned_tmp.exists());
+    assert_eq!(fs::read(&foreign_tmp).unwrap(), b"foreign temp bytes");
+    assert_eq!(fs::read(&foreign_note).unwrap(), b"foreign note bytes");
+}
+
+#[test]
+fn preserved_ambiguous_artifact_reporting_and_operator_resolution() {
+    let dir = tempdir().unwrap();
+    let gen = dir.path().join("Generated");
+    let target_rel = Path::new("Projects/Details/demo.md");
+    publish_manifest_file(
+        &gen,
+        target_rel,
+        b"# v1\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:00:00Z",
+    )
+    .unwrap();
+
+    let nonce = "507-1-0";
+    let temp_rel = format!("Projects/Details/{TEMP_FILE_PREFIX}demo.md-{nonce}");
+    let temp_path = gen.join(&temp_rel);
+    fs::write(&temp_path, b"ambiguous payload").unwrap();
+
+    let mut m = GeneratedManifest::load(&gen).unwrap();
+    m.staged_temps.insert(
+        temp_rel.clone(),
+        StagedTempEntry {
+            target_key: "Projects/Details/demo.md".to_owned(),
+            expected_sha256: compute_sha256(b"other expected"),
+            staging_nonce: Some(nonce.to_owned()),
+            expected_size: Some(14),
+            observed_size: None,
+            dev: None,
+            ino: None,
+            parent_dev: None,
+            parent_ino: None,
+            created_ctime_sec: None,
+            created_ctime_nsec: None,
+            observed_partial_sha256: None,
+            phase: StagedTempPhase::Proposed,
+        },
+    );
+    m.save(&gen).unwrap();
+
+    // First session preserves artifact, reports location/reason/inspection guidance, and moves it
+    // out of active staged_temps into preserved_temp_artifacts.
+    let s1 = GeneratedSession::open(&gen).unwrap();
+    let conflicts = s1.conflicts().to_vec();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].relative_path, temp_rel);
+    assert_eq!(conflicts[0].full_path, temp_path);
+    assert_eq!(conflicts[0].kind, ConflictKind::AmbiguousStagedTempFile);
+    assert!(conflicts[0]
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("inspect")));
+    assert!(s1
+        .manifest()
+        .preserved_temp_artifacts
+        .contains_key(&temp_rel));
+    s1.commit().unwrap();
+
+    // Repeated normal writes & purges must not create duplicate orphan files or purge the artifact.
+    publish_manifest_file(
+        &gen,
+        target_rel,
+        b"# v2\n",
+        "project:demo",
+        "developer",
+        "2026-09-20T12:01:00Z",
+    )
+    .unwrap();
+    assert_eq!(count_temp_files_recursive(&gen), 1);
+    safe_purge_generated_directory(&gen).unwrap();
+    assert!(temp_path.exists());
+    let after_purge = GeneratedManifest::load(&gen).unwrap();
+    assert!(after_purge.preserved_temp_artifacts.contains_key(&temp_rel));
+
+    // Once the operator inspects and manually deletes the file, next open prunes metadata cleanly.
+    fs::remove_file(&temp_path).unwrap();
+    let s2 = GeneratedSession::open(&gen).unwrap();
+    assert!(s2.manifest().preserved_temp_artifacts.is_empty());
+    s2.commit().unwrap();
 }

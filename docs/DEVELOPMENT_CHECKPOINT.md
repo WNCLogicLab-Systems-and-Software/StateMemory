@@ -3,56 +3,58 @@
 ## Current candidate
 
 - Branch: `develop/developer-preview`
-- Assignment 01 baseline commit: `e6e3e30e9b8666b21642153a5ad3299c979cf54b` (implementation `437739573a0aba6177ff1cf2dfdd83232bd84dee`)
-- Assignment 01B candidate (`SM-A01` – `SM-A04`): the commit created from this qualified tree (exact published `HEAD` SHA is reported at handoff)
-- Previously independently reviewed candidate: `9f46f03c64ec49bdc683acd30b316f187f0a7d65`
+- Assignment 01B reviewed baseline commit: `7a17f78e3966a4b007df75221251e7e5633207c0` (Assignment 01 baseline `e6e3e30e9b8666b21642153a5ad3299c979cf54b`)
+- Assignment 01C candidate (`SM-A02` final temporary-file ownership closure): this local checkpoint commit on `develop/developer-preview` (proceeding to Assignment 02A–02C per combined directive)
+- Previously independently reviewed candidate: `7a17f78e3966a4b007df75221251e7e5633207c0`
 
 ## Active assignment
 
-Assignment 01B — Final Generated-File Safety Corrections (`SM-A01` through `SM-A04`) following GPT's review of `e6e3e30e9b8666b21642153a5ad3299c979cf54b`. **Awaiting GPT-6.2 / Grok independent review.** No further remediation assignment is authorized until that review.
+Assignment 01C (Final Temporary-File Ownership Closure — `SM-A02`) complete through its engineering exit gate; proceeding to Assignments 02A–02C before independent GPT-6.2 / Grok review checkpoint (Assignment 03 remains unauthorized).
 
-Resolved scope in Assignment 01B:
+Resolved scope in Assignment 01C (`SM-A02`):
 
-- **SM-A01 (Publication-time ownership revalidation)**: `GeneratedSession::flush` revalidates parent and leaf containment immediately before replacement, re-verifies `disk_sha256 == previous_sha256` before renaming over manifest-owned destinations (preserving intervening human edits and restoring manifest consistency), and uses atomic no-replace publication (`renameat2(..., RENAME_NOREPLACE)` on Linux with `hard_link` fallback) for previously absent targets (`uncommitted_create`).
-- **SM-A02 (Temporary-file recovery ownership)**: `GeneratedSession::open` and `safe_purge_generated_root_locked` validate `.statememory-manifest.json` before any recovery mutation, failing closed with zero deletions on corrupt manifests; prefix-based temp sweeping is removed in favor of explicit `staged_temps` manifest tracking, preserving unknown `.statememory-tmp-*` files while recovering manifest-registered interrupted writes.
-- **SM-A03 (Stable manifest lock ownership)**: `safe_purge_generated_root_locked` retains the managed `Generated/` directory and `.statememory-manifest.lock` across purges (removing only `.statememory-manifest.json` and syncing `Generated/` once empty of preserved entries) so concurrent purges and generators contend on the same lock-file inode.
-- **SM-A04 (Durable publication error handling)**: `sync_dir` uses `O_NOFOLLOW | O_DIRECTORY` + `sync_all()` and propagates open/sync errors as `GeneratedError::Io` across manifest saves, publication directory syncs, file removal, vault creation, and purge without falsely reporting durable success.
+- **01C.1 Exclusive creation & ownership evidence**: `GeneratedSession::flush` tracks `ExclusiveCreationState` (`NotCreated`, `Created { dev, ino, parent_dev, parent_ino }`, `Disposed`); failed exclusive creation never unlinks a colliding file. `StagedTempEntry` records `StagedTempPhase` (`Proposed` -> `Created` -> `Synced`), `staging_nonce`, `expected_size`, `observed_size`, `dev`, `ino`, `parent_dev`, `parent_ino`, `created_ctime_sec`, `created_ctime_nsec`, `expected_sha256`, and optional `observed_partial_sha256` across two-phase proposal + durable ownership registration before publication.
+- **01C.2 Descriptor-relative containment**: Added `ConfinedDir` (`O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` anchored dirfd with `(dev, ino)` verification on Linux) for `openat`, `mkdirat`, `fstatat(AT_SYMLINK_NOFOLLOW)`, `openat(O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW)`, `renameat`, `renameat2(RENAME_NOREPLACE)`, `unlinkat`, and `openat(".")` + `fsync` across temp creation, manifest save, vault file creation, publication, and recovery.
+- **01C.3 Interrupted partial & ambiguous temp classification**: `reconcile_interrupted_state` removes registered temps only with multi-factor proof (`Synced`: nonce + `(dev, ino)` + `(parent_dev, parent_ino)` + `expected_sha256` + `expected_size`; `Created`: nonce + `(dev, ino)` + `(parent_dev, parent_ino)` + `ctime` + `0o600` + bounded partial proof). Interrupted `Proposed`-phase files, content mismatches, and externally replaced inodes are preserved under `preserved_temp_artifacts`, surfaced as `ConflictKind::AmbiguousStagedTempFile` with non-destructive inspection guidance, and pruned when the operator removes the file.
 
-## Last verified checkpoint (actual results, run on the implementation tree prior to this checkpoint update)
+## Last verified checkpoint (Assignment 01C exit gate, run on the implementation tree prior to this checkpoint update)
 
 | Command | Result |
 | --- | --- |
 | `cargo fmt --manifest-path v2/Cargo.toml -- --check` | clean |
 | `cargo clippy --manifest-path v2/Cargo.toml --locked --all-targets -- -D warnings` | clean |
-| `cargo test --manifest-path v2/Cargo.toml --locked` | lib 346 passed; lifecycle_e2e 1; manifest_safety 15 (incl. multi-process lock workers); privacy_e2e 2; 0 failed |
-| `env PYTHONPATH=src pytest tests/` | 156 passed |
-| `bash v2/tools/verify_local.sh` | PASS=61 FAIL=0 SKIP=0 (artifacts `v2/verification/20261127T154116Z`, git-ignored) |
+| `cargo test --manifest-path v2/Cargo.toml --locked generated_manifest` | 9 passed; 0 failed (includes exclusive-create collision & failed-create cleanup) |
+| `cargo test --manifest-path v2/Cargo.toml --locked --test manifest_safety` | 23 passed; 0 failed (covers all 10 01C.4 adversarial scenarios + SM-A01..SM-A04) |
+| `cargo test --manifest-path v2/Cargo.toml --locked purge_subcommand` | 3 passed; 0 failed |
+| `cargo test --manifest-path v2/Cargo.toml --locked` | lib 348 passed; lifecycle_e2e 1; manifest_safety 23; privacy_e2e 2; 0 failed |
 
-Note: Only this documentation file (`docs/DEVELOPMENT_CHECKPOINT.md`) was edited after running the verification suite above; all Rust and Python source/test files match the verified run verbatim.
+Previous Assignment 01B full suite (`verify_local.sh` `PASS=61 FAIL=0 SKIP=0`, `pytest` 156 passed) stood on `7a17f78`; full combined suite including `verify_local.sh` and `pytest` will run again at Assignment 02 completion. Note: Only this documentation file (`docs/DEVELOPMENT_CHECKPOINT.md`) was edited after the 01C exit-gate test run above.
 
 ## Open findings (canonical identifiers preserved)
 
 | ID | Disposition |
 | --- | --- |
-| DP-01 – DP-03, DP-06 – DP-16 | Unchanged by this assignment; prior status stands, subject to independent review. |
-| DP-04 | Remediated in Assignment 01 + Assignment 01B (`SM-A01`–`SM-A04`); **pending independent review**. |
-| DP-05 | Remediated in Assignment 01 + Assignment 01B (`SM-A01`–`SM-A04`); **pending independent review**. |
+| DP-01 | Unchanged by Assignment 01C; targeted for Assignment 02A audit & hardening. |
+| DP-02 | Unchanged by Assignment 01C; targeted for Assignment 02A remediation. |
+| DP-03 | Unchanged by Assignment 01C; targeted for Assignment 02B remediation. |
+| DP-04 | Remediated across Assignment 01 + 01B + 01C (`SM-A01`–`SM-A04`); **pending independent review**. |
+| DP-05 | Remediated across Assignment 01 + 01B + 01C (`SM-A01`–`SM-A04`); **pending independent review**. |
+| DP-06 – DP-16 | Unchanged by this assignment; prior status stands, subject to independent review. |
 | DP-17 | `OWNER_ACCEPTANCE_REQUIRED` (visual Obsidian inspection by owner). |
 
 No claim of independent acceptance; not all findings are declared closed.
 
 ## Remaining safety limitations
 
-- Containment walks every path component from `/` (or from the temp dir) and rejects any symlinked ancestor, so a vault under a symlinked home subdirectory is refused rather than followed.
+- Containment walks every path component via `ConfinedDir` dirfds (`O_PATH | O_DIRECTORY | O_NOFOLLOW` on Linux) from `abs_root` and rejects symlinked ancestors/parents/leaves, so vaults under a symlinked home subdirectory are refused rather than followed. Under an unconstrained hostile process actively mutating the same directory concurrently with same-UID write access outside advisory `flock`, kernel-level atomic `renameat` over an already-owned pathname remains subject to TOCTOU after user-space SHA-256 revalidation (whereas `renameat2(RENAME_NOREPLACE)` / `linkat` is kernel-atomic for absent targets). Human notes should reside outside `Generated/` (e.g., `Notes/`).
 - `.statememory-manifest.json` and `.statememory-manifest.lock` (retained across purges to preserve lock-inode identity) live inside `Generated/` and appear as non-note files to `vault-verify`.
-- Locking is advisory `flock`; **non-cooperating external editors**: for previously absent targets `renameat2(RENAME_NOREPLACE)` / `link(2)` is atomic at the kernel boundary, whereas for already manifest-owned targets POSIX provides no atomic compare-existing-content-and-rename syscall — a non-cooperating external process that ignores `.statememory-manifest.lock` and mutates an owned file in the microsecond window between user-space SHA-256 revalidation and `rename(2)` (or writes via an already-open descriptor) cannot be prevented at user space. Human notes should reside outside `Generated/` (e.g., `Notes/`).
 - No legacy-adoption command exists; pre-manifest vaults must be archived and regenerated (see `docs/PRODUCT_CONTRACT.md` §2.3).
 - Python V1 parity conflict (V1 overwrote/unlinked unmanifested notes) is deliberately resolved in favour of preservation; documented in `docs/PRODUCT_CONTRACT.md` §3.
-- Interrupted-write recovery is tested via simulated on-disk states and `sync_dir` failure injection (including permission-denied and thread-local sync hooks), not by sending `SIGKILL` to a running process mid-syscall; in-flight `.statememory-manifest.json` temp writes killed by `SIGKILL` before manifest rename leave a benign untracked `.statememory-tmp-manifest.json-*` file rather than deleting unmanifested files.
+- Interrupted-write recovery is tested via simulated on-disk states, exclusive-create collision hooks, parent substitution, and `sync_dir` failure injection (including permission-denied and thread-local sync hooks), not by sending `SIGKILL` to a running process mid-syscall; in-flight `.statememory-manifest.json` temp writes killed by `SIGKILL` before manifest rename leave a benign untracked `.statememory-tmp-manifest.json-*` file rather than deleting unmanifested files.
 
 ## Next authorized action
 
-Stop. Await GPT-6.2 / Grok independent review of Assignment 01B (`SM-A01` – `SM-A04`).
+Proceed to **Assignment 02A** (Authoritative Collection Authorization), followed by 02B–02C, then final qualification and independent GPT-6.2 / Grok review. Do not start Assignment 03.
 
 ## Production restrictions
 

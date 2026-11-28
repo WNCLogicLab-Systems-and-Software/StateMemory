@@ -1,17 +1,17 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::ffi::CString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-#[cfg(unix)]
-use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -103,10 +103,55 @@ pub struct ManifestFileEntry {
     pub schema_version: u32,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StagedTempPhase {
+    Proposed,
+    Created,
+    Synced,
+}
+
+fn default_temp_phase() -> StagedTempPhase {
+    StagedTempPhase::Proposed
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StagedTempEntry {
     pub target_key: String,
     pub expected_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ino: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_ino: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ctime_sec: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ctime_nsec: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_partial_sha256: Option<String>,
+    #[serde(default = "default_temp_phase")]
+    pub phase: StagedTempPhase,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreservedTempArtifact {
+    pub target_key: String,
+    pub reason: String,
+    pub detected_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ino: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,6 +162,8 @@ pub struct GeneratedManifest {
     pub files: BTreeMap<String, ManifestFileEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub staged_temps: BTreeMap<String, StagedTempEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preserved_temp_artifacts: BTreeMap<String, PreservedTempArtifact>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +191,7 @@ impl WriteOutcome {
 pub enum ConflictKind {
     HumanModifiedGeneratedFile,
     UnmanifestedExistingFile,
+    AmbiguousStagedTempFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +199,7 @@ pub struct OwnershipConflict {
     pub relative_path: String,
     pub full_path: PathBuf,
     pub kind: ConflictKind,
+    pub reason: Option<String>,
 }
 
 pub fn exclude_conflicted_paths(
@@ -163,8 +212,17 @@ pub fn exclude_conflicted_paths(
     }
     let conflict_keys: BTreeSet<&str> = conflicts
         .iter()
+        .filter(|conflict| {
+            matches!(
+                conflict.kind,
+                ConflictKind::HumanModifiedGeneratedFile | ConflictKind::UnmanifestedExistingFile
+            )
+        })
         .map(|conflict| conflict.relative_path.as_str())
         .collect();
+    if conflict_keys.is_empty() {
+        return;
+    }
     paths.retain(|path| {
         let Ok(rel) = path.strip_prefix(generated_root) else {
             return true;
@@ -187,6 +245,7 @@ impl Default for GeneratedManifest {
             updated_at: utc_now(),
             files: BTreeMap::new(),
             staged_temps: BTreeMap::new(),
+            preserved_temp_artifacts: BTreeMap::new(),
         }
     }
 }
@@ -585,6 +644,376 @@ fn ensure_confined_parent_dirs(
     Ok(Some(full_path))
 }
 
+#[cfg(target_os = "linux")]
+const CONFINED_DIR_OPEN_FLAGS: libc::c_int =
+    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+#[cfg(all(unix, not(target_os = "linux")))]
+const CONFINED_DIR_OPEN_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+#[cfg(unix)]
+fn cstring_for_path(path: &Path) -> Result<CString, std::io::Error> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in path"))
+}
+
+#[cfg(unix)]
+fn cstring_for_segment(seg: &str) -> Result<CString, std::io::Error> {
+    CString::new(seg.as_bytes()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in path segment")
+    })
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct ConfinedDir {
+    fd: OwnedFd,
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+impl ConfinedDir {
+    fn open_root(abs_root: &Path, canonical_root: &Path) -> Result<Self, GeneratedError> {
+        let c_root = cstring_for_path(abs_root)?;
+        let raw_fd = unsafe { libc::open(c_root.as_ptr(), CONFINED_DIR_OPEN_FLAGS) };
+        if raw_fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(match err.raw_os_error() {
+                Some(libc::ELOOP) => GeneratedError::SymlinkEscape {
+                    path: abs_root.to_path_buf(),
+                },
+                Some(libc::ENOTDIR) => GeneratedError::UnsafePath {
+                    path: abs_root.to_path_buf(),
+                    reason: "generated root is not a directory".to_owned(),
+                },
+                _ => GeneratedError::Io(err),
+            });
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return Err(GeneratedError::Io(std::io::Error::last_os_error()));
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return Err(GeneratedError::UnsafePath {
+                path: abs_root.to_path_buf(),
+                reason: "generated root is not a directory".to_owned(),
+            });
+        }
+        let canon_meta = fs::metadata(canonical_root)?;
+        let dev = st.st_dev;
+        let ino = st.st_ino;
+        if dev != canon_meta.dev() || ino != canon_meta.ino() {
+            return Err(GeneratedError::SymlinkEscape {
+                path: abs_root.to_path_buf(),
+            });
+        }
+        Ok(Self {
+            fd,
+            path: abs_root.to_path_buf(),
+            dev,
+            ino,
+        })
+    }
+
+    fn open_child(
+        &self,
+        segment: &str,
+        create_if_missing: bool,
+    ) -> Result<Option<Self>, GeneratedError> {
+        if segment.is_empty()
+            || matches!(segment, "." | "..")
+            || segment.contains('/')
+            || segment.contains('\\')
+            || segment.contains('\0')
+        {
+            return Err(GeneratedError::UnsafePath {
+                path: self.path.join(segment),
+                reason: "illegal directory component".to_owned(),
+            });
+        }
+        let c_seg = cstring_for_segment(segment)?;
+        let child_path = self.path.join(segment);
+
+        let mut raw_fd =
+            unsafe { libc::openat(self.fd.as_raw_fd(), c_seg.as_ptr(), CONFINED_DIR_OPEN_FLAGS) };
+        if raw_fd < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOENT) {
+                if !create_if_missing {
+                    return Ok(None);
+                }
+                if unsafe { libc::mkdirat(self.fd.as_raw_fd(), c_seg.as_ptr(), 0o700) } != 0 {
+                    let mkdir_err = std::io::Error::last_os_error();
+                    if mkdir_err.raw_os_error() != Some(libc::EEXIST) {
+                        return Err(GeneratedError::Io(mkdir_err));
+                    }
+                }
+                raw_fd = unsafe {
+                    libc::openat(self.fd.as_raw_fd(), c_seg.as_ptr(), CONFINED_DIR_OPEN_FLAGS)
+                };
+            }
+        }
+
+        if raw_fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(match err.raw_os_error() {
+                Some(libc::ELOOP) => GeneratedError::SymlinkEscape { path: child_path },
+                Some(libc::ENOTDIR) => match self.fstatat_nofollow(segment)? {
+                    Some(st) if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
+                        GeneratedError::SymlinkEscape { path: child_path }
+                    }
+                    _ => GeneratedError::UnsafePath {
+                        path: child_path,
+                        reason: "parent path is not a directory".to_owned(),
+                    },
+                },
+                Some(libc::ENOENT) if !create_if_missing => return Ok(None),
+                _ => GeneratedError::Io(err),
+            });
+        }
+
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return Err(GeneratedError::Io(std::io::Error::last_os_error()));
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return Err(GeneratedError::UnsafePath {
+                path: child_path,
+                reason: "parent path is not a directory".to_owned(),
+            });
+        }
+        Ok(Some(Self {
+            fd,
+            path: child_path,
+            dev: st.st_dev,
+            ino: st.st_ino,
+        }))
+    }
+
+    fn fstatat_nofollow(&self, leaf: &str) -> Result<Option<libc::stat>, GeneratedError> {
+        let c_leaf = cstring_for_segment(leaf)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                self.fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOENT) {
+                return Ok(None);
+            }
+            return Err(GeneratedError::Io(err));
+        }
+        Ok(Some(st))
+    }
+
+    fn open_regular_read_at(
+        &self,
+        leaf: &str,
+    ) -> Result<Option<(File, libc::stat)>, GeneratedError> {
+        let c_leaf = cstring_for_segment(leaf)?;
+        let leaf_path = self.path.join(leaf);
+        let raw_fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw_fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ENOENT) => Ok(None),
+                Some(libc::ELOOP) => Err(GeneratedError::SymlinkEscape { path: leaf_path }),
+                _ => Err(GeneratedError::Io(err)),
+            };
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return Err(GeneratedError::Io(std::io::Error::last_os_error()));
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(GeneratedError::UnsafePath {
+                path: leaf_path,
+                reason: "target is not a regular file".to_owned(),
+            });
+        }
+        Ok(Some((File::from(fd), st)))
+    }
+
+    fn create_exclusive_at(
+        &self,
+        leaf: &str,
+        mode: u32,
+    ) -> Result<(File, libc::stat), std::io::Error> {
+        let c_leaf = cstring_for_segment(leaf)?;
+        let raw_fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                mode as libc::c_uint,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((File::from(fd), st))
+    }
+
+    fn unlink_at(&self, leaf: &str) -> Result<(), std::io::Error> {
+        let c_leaf = cstring_for_segment(leaf)?;
+        if unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_leaf.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn rename_at(&self, old_leaf: &str, new_leaf: &str) -> Result<(), std::io::Error> {
+        let c_old = cstring_for_segment(old_leaf)?;
+        let c_new = cstring_for_segment(new_leaf)?;
+        if unsafe {
+            libc::renameat(
+                self.fd.as_raw_fd(),
+                c_old.as_ptr(),
+                self.fd.as_raw_fd(),
+                c_new.as_ptr(),
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn rename_noreplace_at(&self, old_leaf: &str, new_leaf: &str) -> Result<(), std::io::Error> {
+        let c_old = cstring_for_segment(old_leaf)?;
+        let c_new = cstring_for_segment(new_leaf)?;
+        #[cfg(target_os = "linux")]
+        {
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    self.fd.as_raw_fd(),
+                    c_old.as_ptr(),
+                    self.fd.as_raw_fd(),
+                    c_new.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            if !matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL)) {
+                return Err(err);
+            }
+        }
+        if unsafe {
+            libc::linkat(
+                self.fd.as_raw_fd(),
+                c_old.as_ptr(),
+                self.fd.as_raw_fd(),
+                c_new.as_ptr(),
+                0,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let _ = unsafe { libc::unlinkat(self.fd.as_raw_fd(), c_old.as_ptr(), 0) };
+        Ok(())
+    }
+
+    fn sync(&self) -> Result<(), GeneratedError> {
+        #[cfg(test)]
+        tests::check_injected_sync_dir_error()?;
+
+        let dot = cstring_for_segment(".")?;
+        let raw_fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                dot.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(GeneratedError::Io(std::io::Error::last_os_error()));
+        }
+        let handle = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        #[cfg(test)]
+        tests::check_injected_sync_all_error()?;
+        if unsafe { libc::fsync(handle.as_raw_fd()) } != 0 {
+            return Err(GeneratedError::Io(std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn open_confined_parent_dir(
+    abs_root: &Path,
+    canonical_root: &Path,
+    rel_path: &Path,
+    create_if_missing: bool,
+) -> Result<Option<(ConfinedDir, String)>, GeneratedError> {
+    let mut cur = ConfinedDir::open_root(abs_root, canonical_root)?;
+    let parent_rel = rel_path.parent().unwrap_or_else(|| Path::new(""));
+    for comp in parent_rel.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(GeneratedError::UnsafePath {
+                path: rel_path.to_path_buf(),
+                reason: "invalid parent component".to_owned(),
+            });
+        };
+        let seg_str = seg.to_str().ok_or_else(|| GeneratedError::UnsafePath {
+            path: rel_path.to_path_buf(),
+            reason: "non-UTF8 parent segment".to_owned(),
+        })?;
+        let Some(next) = cur.open_child(seg_str, create_if_missing)? else {
+            return Ok(None);
+        };
+        cur = next;
+    }
+    let leaf = rel_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| GeneratedError::UnsafePath {
+            path: rel_path.to_path_buf(),
+            reason: "missing or non-UTF8 leaf filename".to_owned(),
+        })?
+        .to_owned();
+    Ok(Some((cur, leaf)))
+}
+
+#[cfg(unix)]
+fn compute_reader_sha256(file: &mut File) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 16384];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 fn sync_dir(dir: &Path) -> Result<(), GeneratedError> {
     #[cfg(test)]
     tests::check_injected_sync_dir_error()?;
@@ -602,12 +1031,13 @@ fn sync_dir(dir: &Path) -> Result<(), GeneratedError> {
     Ok(())
 }
 
-fn allocate_temp_path(parent: &Path, leaf_hint: &str) -> Result<(String, PathBuf), GeneratedError> {
+fn allocate_temp_name(leaf_hint: &str) -> (String, String) {
     let pid = std::process::id();
-    let nonce = std::time::SystemTime::now()
+    let epoch_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = TEMP_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
     let sanitized_hint: String = leaf_hint
         .chars()
         .map(|c| {
@@ -619,85 +1049,75 @@ fn allocate_temp_path(parent: &Path, leaf_hint: &str) -> Result<(String, PathBuf
         })
         .take(32)
         .collect();
-    loop {
-        let seq = TEMP_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!("{TEMP_FILE_PREFIX}{sanitized_hint}-{pid}-{nonce}-{seq}");
-        let temp_path = parent.join(&temp_name);
-        match fs::symlink_metadata(&temp_path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((temp_name, temp_path));
-            }
-            Ok(_) => continue,
-            Err(err) => return Err(GeneratedError::Io(err)),
-        }
-    }
+    let nonce = format!("{pid}-{epoch_nanos}-{seq}");
+    let temp_name = format!("{TEMP_FILE_PREFIX}{sanitized_hint}-{nonce}");
+    (nonce, temp_name)
 }
 
-fn write_temp_file_and_sync(temp_path: &Path, content: &[u8]) -> Result<(), GeneratedError> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        opts.mode(0o600);
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-
-    let mut file = opts.open(temp_path)?;
-    if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(temp_path);
-        return Err(GeneratedError::Io(err));
-    }
-    Ok(())
-}
-
-fn write_atomic_temp_and_sync(
-    parent: &Path,
+#[cfg(unix)]
+fn allocate_uncolliding_temp_name(
+    dir: &ConfinedDir,
     leaf_hint: &str,
-    content: &[u8],
-) -> Result<PathBuf, GeneratedError> {
-    let (_, temp_path) = allocate_temp_path(parent, leaf_hint)?;
-    write_temp_file_and_sync(&temp_path, content)?;
-    Ok(temp_path)
+) -> Result<(String, String), GeneratedError> {
+    #[cfg(test)]
+    if let Some((forced_nonce, forced_name)) = tests::take_forced_temp_name() {
+        return Ok((forced_nonce, forced_name));
+    }
+    loop {
+        let (nonce, temp_name) = allocate_temp_name(leaf_hint);
+        if dir.fstatat_nofollow(&temp_name)?.is_none() {
+            return Ok((nonce, temp_name));
+        }
+    }
 }
 
-fn publish_temp_noreplace(temp_path: &Path, full_path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let c_temp = CString::new(temp_path.as_os_str().as_bytes()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in temp path")
-        })?;
-        let c_full = CString::new(full_path.as_os_str().as_bytes()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL byte in target path")
-        })?;
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                libc::AT_FDCWD,
-                c_temp.as_ptr(),
-                libc::AT_FDCWD,
-                c_full.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL)) {
-            fs::hard_link(temp_path, full_path)?;
-            let _ = fs::remove_file(temp_path);
-            return Ok(());
-        }
-        Err(err)
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExclusiveCreationState {
+    NotCreated,
+    Created {
+        dev: u64,
+        ino: u64,
+        parent_dev: u64,
+        parent_ino: u64,
+    },
+    Disposed,
+}
 
-    #[cfg(not(target_os = "linux"))]
-    {
-        fs::hard_link(temp_path, full_path)?;
-        let _ = fs::remove_file(temp_path);
-        Ok(())
+#[cfg(unix)]
+fn safe_unlink_created_temp(
+    abs_root: &Path,
+    canonical_root: &Path,
+    temp_rel: &Path,
+    temp_leaf: &str,
+    creation_state: &mut ExclusiveCreationState,
+) -> Result<bool, GeneratedError> {
+    let ExclusiveCreationState::Created {
+        dev,
+        ino,
+        parent_dev,
+        parent_ino,
+    } = *creation_state
+    else {
+        return Ok(false);
+    };
+    let Some((dir, resolved_leaf)) =
+        open_confined_parent_dir(abs_root, canonical_root, temp_rel, false)?
+    else {
+        return Ok(false);
+    };
+    if dir.dev != parent_dev || dir.ino != parent_ino || resolved_leaf != temp_leaf {
+        return Ok(false);
     }
+    let Some(st) = dir.fstatat_nofollow(temp_leaf)? else {
+        *creation_state = ExclusiveCreationState::Disposed;
+        return Ok(false);
+    };
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_dev != dev || st.st_ino != ino {
+        return Ok(false);
+    }
+    dir.unlink_at(temp_leaf)?;
+    *creation_state = ExclusiveCreationState::Disposed;
+    Ok(true)
 }
 
 fn open_lockfile(path: &Path) -> Result<File, GeneratedError> {
@@ -909,6 +1329,63 @@ impl GeneratedManifest {
                     reason: format!("invalid staged_temps sha256 digest for '{temp_key}'"),
                 });
             }
+            if let Some(partial) = temp_entry.observed_partial_sha256.as_deref() {
+                if !is_valid_sha256_hex(partial) {
+                    return Err(GeneratedError::CorruptManifest {
+                        path: manifest_path.to_path_buf(),
+                        reason: format!(
+                            "invalid staged_temps observed_partial_sha256 digest for '{temp_key}'"
+                        ),
+                    });
+                }
+            }
+            if let Some(nonce) = temp_entry.staging_nonce.as_deref() {
+                if nonce.is_empty()
+                    || nonce.contains('/')
+                    || nonce.contains('\\')
+                    || nonce.contains('\0')
+                {
+                    return Err(GeneratedError::CorruptManifest {
+                        path: manifest_path.to_path_buf(),
+                        reason: format!("invalid staged_temps staging_nonce for '{temp_key}'"),
+                    });
+                }
+            }
+        }
+
+        for (artifact_key, artifact) in &self.preserved_temp_artifacts {
+            let valid_artifact_key = !artifact_key.is_empty()
+                && !artifact_key.starts_with('/')
+                && !artifact_key.contains('\\')
+                && !artifact_key.contains('\0')
+                && !artifact_key
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..");
+            let leaf = artifact_key.rsplit('/').next().unwrap_or("");
+            if !valid_artifact_key || leaf == MANIFEST_FILENAME || leaf == MANIFEST_LOCK_FILENAME {
+                return Err(GeneratedError::CorruptManifest {
+                    path: manifest_path.to_path_buf(),
+                    reason: format!("unsafe preserved_temp_artifacts key '{artifact_key}'"),
+                });
+            }
+            let target = &artifact.target_key;
+            let valid_target = !target.is_empty()
+                && !target.starts_with('/')
+                && !target.contains('\\')
+                && !target.contains('\0')
+                && !target
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+                && !target
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(is_reserved_generated_leaf);
+            if !valid_target {
+                return Err(GeneratedError::CorruptManifest {
+                    path: manifest_path.to_path_buf(),
+                    reason: format!("unsafe preserved_temp_artifacts target_key '{target}'"),
+                });
+            }
         }
 
         Ok(())
@@ -926,31 +1403,83 @@ impl GeneratedManifest {
     }
 
     fn save_validated(&self, abs_root: &Path) -> Result<(), GeneratedError> {
-        let manifest_path = Self::manifest_path(abs_root);
-        if let Ok(meta) = fs::symlink_metadata(&manifest_path) {
-            if meta.file_type().is_symlink() {
-                return Err(GeneratedError::SymlinkEscape {
-                    path: manifest_path,
-                });
-            }
-            if !meta.is_file() {
-                return Err(GeneratedError::CorruptManifest {
-                    path: manifest_path,
-                    reason: "manifest path is not a regular file".to_owned(),
-                });
-            }
-        }
-
         let serialized = serde_json::to_vec_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
-        let temp_path = write_atomic_temp_and_sync(abs_root, "manifest.json", &serialized)?;
-        if let Err(err) = fs::rename(&temp_path, &manifest_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(GeneratedError::Io(err));
+        #[cfg(unix)]
+        {
+            let canonical_root = fs::canonicalize(abs_root)?;
+            let root_dir = ConfinedDir::open_root(abs_root, &canonical_root)?;
+            if let Some(st) = root_dir.fstatat_nofollow(MANIFEST_FILENAME)? {
+                let manifest_path = Self::manifest_path(abs_root);
+                if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                    return Err(GeneratedError::SymlinkEscape {
+                        path: manifest_path,
+                    });
+                }
+                if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                    return Err(GeneratedError::CorruptManifest {
+                        path: manifest_path,
+                        reason: "manifest path is not a regular file".to_owned(),
+                    });
+                }
+            }
+
+            let (_, temp_name) = allocate_uncolliding_temp_name(&root_dir, "manifest.json")?;
+            let (mut file, created_stat) = root_dir.create_exclusive_at(&temp_name, 0o600)?;
+            let created_dev = created_stat.st_dev;
+            let created_ino = created_stat.st_ino;
+
+            if let Err(err) = file.write_all(&serialized).and_then(|()| file.sync_all()) {
+                drop(file);
+                if let Ok(Some(st)) = root_dir.fstatat_nofollow(&temp_name) {
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+                        && st.st_dev == created_dev
+                        && st.st_ino == created_ino
+                    {
+                        let _ = root_dir.unlink_at(&temp_name);
+                    }
+                }
+                return Err(GeneratedError::Io(err));
+            }
+            drop(file);
+
+            if let Err(err) = root_dir.rename_at(&temp_name, MANIFEST_FILENAME) {
+                if let Ok(Some(st)) = root_dir.fstatat_nofollow(&temp_name) {
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+                        && st.st_dev == created_dev
+                        && st.st_ino == created_ino
+                    {
+                        let _ = root_dir.unlink_at(&temp_name);
+                    }
+                }
+                return Err(GeneratedError::Io(err));
+            }
+            root_dir.sync()?;
+            Ok(())
         }
-        sync_dir(abs_root)?;
-        Ok(())
+
+        #[cfg(not(unix))]
+        {
+            let manifest_path = Self::manifest_path(abs_root);
+            let (_, temp_name) = allocate_temp_name("manifest.json");
+            let temp_path = abs_root.join(&temp_name);
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            let mut file = opts.open(&temp_path)?;
+            if let Err(err) = file.write_all(&serialized).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(&temp_path);
+                return Err(GeneratedError::Io(err));
+            }
+            drop(file);
+            if let Err(err) = fs::rename(&temp_path, &manifest_path) {
+                let _ = fs::remove_file(&temp_path);
+                return Err(GeneratedError::Io(err));
+            }
+            sync_dir(abs_root)?;
+            Ok(())
+        }
     }
 
     pub fn record_file(
@@ -1054,8 +1583,13 @@ struct StagedWrite {
 
 struct PreparedWrite {
     write: StagedWrite,
+    staging_nonce: String,
+    temp_rel: PathBuf,
     temp_rel_key: String,
-    temp_path: PathBuf,
+    temp_leaf: String,
+    parent_dev: u64,
+    parent_ino: u64,
+    creation_state: ExclusiveCreationState,
 }
 
 pub struct GeneratedSession {
@@ -1083,8 +1617,9 @@ impl GeneratedSession {
         let lock = ManifestLockGuard::acquire(&abs_root)?;
         // Validate manifest strictly before performing any recovery mutations.
         let (mut manifest, mut manifest_existed) = GeneratedManifest::load_from_root(&abs_root)?;
+        let mut conflicts = Vec::new();
         let mut manifest_dirty = false;
-        if reconcile_interrupted_state(&abs_root, &canonical_root, &mut manifest)? {
+        if reconcile_interrupted_state(&abs_root, &canonical_root, &mut manifest, &mut conflicts)? {
             manifest.save_validated(&abs_root)?;
             manifest_existed = true;
             manifest_dirty = false;
@@ -1098,7 +1633,7 @@ impl GeneratedSession {
             manifest_existed,
             manifest_dirty,
             staged_writes: Vec::new(),
-            conflicts: Vec::new(),
+            conflicts,
             _lock: lock,
         })
     }
@@ -1163,13 +1698,23 @@ impl GeneratedSession {
         }
 
         let Some(entry) = self.manifest.files.get(&key).cloned() else {
-            self.record_conflict(&key, &full_path, ConflictKind::UnmanifestedExistingFile);
+            self.record_conflict(
+                &key,
+                &full_path,
+                ConflictKind::UnmanifestedExistingFile,
+                None,
+            );
             return Ok(None);
         };
 
         let disk_sha = compute_file_sha256(&full_path)?;
         if disk_sha != entry.sha256 {
-            self.record_conflict(&key, &full_path, ConflictKind::HumanModifiedGeneratedFile);
+            self.record_conflict(
+                &key,
+                &full_path,
+                ConflictKind::HumanModifiedGeneratedFile,
+                None,
+            );
             return Ok(None);
         }
 
@@ -1270,7 +1815,12 @@ impl GeneratedSession {
                 }
 
                 let Some(entry) = self.manifest.files.get(&key) else {
-                    self.record_conflict(&key, &full_path, ConflictKind::UnmanifestedExistingFile);
+                    self.record_conflict(
+                        &key,
+                        &full_path,
+                        ConflictKind::UnmanifestedExistingFile,
+                        None,
+                    );
                     return Ok(WriteOutcome::PreservedUnmanifested);
                 };
 
@@ -1281,6 +1831,7 @@ impl GeneratedSession {
                         &key,
                         &full_path,
                         ConflictKind::HumanModifiedGeneratedFile,
+                        None,
                     );
                     return Ok(WriteOutcome::PreservedUserModification);
                 }
@@ -1477,7 +2028,7 @@ impl GeneratedSession {
         required_identity_prefix: Option<&str>,
     ) -> Result<bool, GeneratedError> {
         let Some(entry) = self.manifest.files.get(key) else {
-            self.record_conflict(key, full_path, ConflictKind::UnmanifestedExistingFile);
+            self.record_conflict(key, full_path, ConflictKind::UnmanifestedExistingFile, None);
             return Ok(false);
         };
         if let Some(prefix) = required_identity_prefix {
@@ -1487,7 +2038,12 @@ impl GeneratedSession {
         }
         let disk_sha = compute_file_sha256(full_path)?;
         if disk_sha != entry.sha256 {
-            self.record_conflict(key, full_path, ConflictKind::HumanModifiedGeneratedFile);
+            self.record_conflict(
+                key,
+                full_path,
+                ConflictKind::HumanModifiedGeneratedFile,
+                None,
+            );
             return Ok(false);
         }
         fs::remove_file(full_path)?;
@@ -1500,43 +2056,42 @@ impl GeneratedSession {
         Ok(true)
     }
 
-    fn record_conflict(&mut self, key: &str, full_path: &Path, kind: ConflictKind) {
-        if self
-            .conflicts
-            .iter()
-            .any(|c| c.relative_path == key && c.kind == kind)
-        {
-            return;
-        }
-        match kind {
-            ConflictKind::HumanModifiedGeneratedFile => {
-                eprintln!(
-                    "StateMemory safety: Preserving human-modified generated file: {}",
-                    full_path.display()
-                );
-            }
-            ConflictKind::UnmanifestedExistingFile => {
-                eprintln!(
-                    "StateMemory safety: Preserving unmanifested existing file: {}",
-                    full_path.display()
-                );
-            }
-        }
-        self.conflicts.push(OwnershipConflict {
-            relative_path: key.to_owned(),
-            full_path: full_path.to_path_buf(),
-            kind,
-        });
+    fn record_conflict(
+        &mut self,
+        key: &str,
+        full_path: &Path,
+        kind: ConflictKind,
+        reason: Option<String>,
+    ) {
+        record_conflict_into(&mut self.conflicts, key, full_path, kind, reason);
     }
 
     fn abort_pending_writes(
         &mut self,
-        remaining: &[PreparedWrite],
+        remaining: &mut [PreparedWrite],
         prior_files: &BTreeMap<String, ManifestFileEntry>,
     ) {
         for item in remaining {
-            let _ = fs::remove_file(&item.temp_path);
-            self.manifest.staged_temps.remove(&item.temp_rel_key);
+            let unlinked = {
+                #[cfg(unix)]
+                {
+                    safe_unlink_created_temp(
+                        &self.abs_root,
+                        &self.canonical_root,
+                        &item.temp_rel,
+                        &item.temp_leaf,
+                        &mut item.creation_state,
+                    )
+                    .unwrap_or(false)
+                }
+                #[cfg(not(unix))]
+                {
+                    false
+                }
+            };
+            if unlinked || !matches!(item.creation_state, ExclusiveCreationState::Created { .. }) {
+                self.manifest.staged_temps.remove(&item.temp_rel_key);
+            }
             if let Some(prev) = prior_files.get(&item.write.key) {
                 self.manifest
                     .files
@@ -1559,248 +2114,468 @@ impl GeneratedSession {
             return Ok(());
         }
 
-        let prior_files = self.manifest.files.clone();
-        let staged = std::mem::take(&mut self.staged_writes);
-
-        let mut prepared = Vec::with_capacity(staged.len());
-        for write in staged {
-            let parent = write
-                .full_path
-                .parent()
-                .ok_or_else(|| GeneratedError::UnsafePath {
-                    path: write.full_path.clone(),
-                    reason: "target has no parent directory".to_owned(),
-                })?;
-            let leaf = write
-                .clean_rel
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("generated");
-            let (temp_name, temp_path) = allocate_temp_path(parent, leaf)?;
-            let rel_parent = write.clean_rel.parent().unwrap_or_else(|| Path::new(""));
-            let temp_rel = if rel_parent.as_os_str().is_empty() {
-                PathBuf::from(&temp_name)
-            } else {
-                rel_parent.join(&temp_name)
-            };
-            let temp_rel_key = normalize_rel_path(&temp_rel);
-            prepared.push(PreparedWrite {
-                write,
-                temp_rel_key,
-                temp_path,
+        #[cfg(not(unix))]
+        {
+            return Err(GeneratedError::UnsafePath {
+                path: self.abs_root.clone(),
+                reason: "descriptor-relative publication requires Unix".to_owned(),
             });
         }
 
-        // Phase 1: Write-ahead intent journal recording pending_sha256 and owned temp paths
-        // before materializing any temporary files on disk.
-        for item in &prepared {
-            self.manifest.staged_temps.insert(
-                item.temp_rel_key.clone(),
-                StagedTempEntry {
-                    target_key: item.write.key.clone(),
-                    expected_sha256: item.write.new_sha256.clone(),
-                },
-            );
-            let (sha_before, uncommitted_create) = match &item.write.previous_sha256 {
-                Some(prev) => (prev.clone(), false),
-                None => (item.write.new_sha256.clone(), true),
-            };
-            self.manifest.files.insert(
-                item.write.key.clone(),
-                ManifestFileEntry {
-                    sha256: sha_before,
-                    pending_sha256: Some(item.write.new_sha256.clone()),
-                    uncommitted_create,
-                    generated_at: item.write.generated_at.clone(),
-                    resource_identity: item.write.resource_identity.clone(),
-                    profile: item.write.profile.clone(),
-                    schema_version: 1,
-                },
-            );
-        }
-        self.manifest.updated_at = utc_now();
-        if let Err(err) = self.manifest.save_validated(&self.abs_root) {
-            self.manifest.files = prior_files;
-            self.manifest.staged_temps.clear();
-            return Err(err);
-        }
-        self.manifest_existed = true;
+        #[cfg(unix)]
+        {
+            let prior_files = self.manifest.files.clone();
+            let staged = std::mem::take(&mut self.staged_writes);
 
-        // Phase 2: Write and sync each manifest-registered temporary file.
-        for (idx, item) in prepared.iter().enumerate() {
-            let confined = ensure_confined_parent_dirs(
-                &self.abs_root,
-                &self.canonical_root,
-                &item.write.clean_rel,
-                false,
-            );
-            let prep_err = match confined {
-                Err(err) => Some(err),
-                Ok(None) => Some(GeneratedError::UnsafePath {
-                    path: item.write.full_path.clone(),
-                    reason: "target parent directory removed before staging".to_owned(),
-                }),
-                Ok(Some(_)) => write_temp_file_and_sync(&item.temp_path, &item.write.content).err(),
-            };
-            if let Some(err) = prep_err {
-                for created in &prepared[..idx] {
-                    let _ = fs::remove_file(&created.temp_path);
-                }
-                let _ = fs::remove_file(&item.temp_path);
+            let mut prepared = Vec::with_capacity(staged.len());
+            for write in staged {
+                let Some((parent_dir, _target_leaf)) = open_confined_parent_dir(
+                    &self.abs_root,
+                    &self.canonical_root,
+                    &write.clean_rel,
+                    false,
+                )?
+                else {
+                    return Err(GeneratedError::UnsafePath {
+                        path: write.full_path.clone(),
+                        reason: "target parent directory removed before staging".to_owned(),
+                    });
+                };
+                let leaf = write
+                    .clean_rel
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("generated");
+                let (staging_nonce, temp_leaf) = allocate_uncolliding_temp_name(&parent_dir, leaf)?;
+                let rel_parent = write.clean_rel.parent().unwrap_or_else(|| Path::new(""));
+                let temp_rel = if rel_parent.as_os_str().is_empty() {
+                    PathBuf::from(&temp_leaf)
+                } else {
+                    rel_parent.join(&temp_leaf)
+                };
+                let temp_rel_key = normalize_rel_path(&temp_rel);
+                prepared.push(PreparedWrite {
+                    write,
+                    staging_nonce,
+                    temp_rel,
+                    temp_rel_key,
+                    temp_leaf,
+                    parent_dev: parent_dir.dev,
+                    parent_ino: parent_dir.ino,
+                    creation_state: ExclusiveCreationState::NotCreated,
+                });
+            }
+
+            // Phase 1: Write-ahead proposal journal (Proposed) before attempting exclusive creation.
+            for item in &prepared {
+                self.manifest.staged_temps.insert(
+                    item.temp_rel_key.clone(),
+                    StagedTempEntry {
+                        target_key: item.write.key.clone(),
+                        expected_sha256: item.write.new_sha256.clone(),
+                        staging_nonce: Some(item.staging_nonce.clone()),
+                        expected_size: Some(item.write.content.len() as u64),
+                        observed_size: None,
+                        dev: None,
+                        ino: None,
+                        parent_dev: Some(item.parent_dev),
+                        parent_ino: Some(item.parent_ino),
+                        created_ctime_sec: None,
+                        created_ctime_nsec: None,
+                        observed_partial_sha256: None,
+                        phase: StagedTempPhase::Proposed,
+                    },
+                );
+                let (sha_before, uncommitted_create) = match &item.write.previous_sha256 {
+                    Some(prev) => (prev.clone(), false),
+                    None => (item.write.new_sha256.clone(), true),
+                };
+                self.manifest.files.insert(
+                    item.write.key.clone(),
+                    ManifestFileEntry {
+                        sha256: sha_before,
+                        pending_sha256: Some(item.write.new_sha256.clone()),
+                        uncommitted_create,
+                        generated_at: item.write.generated_at.clone(),
+                        resource_identity: item.write.resource_identity.clone(),
+                        profile: item.write.profile.clone(),
+                        schema_version: 1,
+                    },
+                );
+            }
+            self.manifest.updated_at = utc_now();
+            if let Err(err) = self.manifest.save_validated(&self.abs_root) {
                 self.manifest.files = prior_files;
                 self.manifest.staged_temps.clear();
-                self.manifest.updated_at = utc_now();
-                let _ = self.manifest.save_validated(&self.abs_root);
                 return Err(err);
             }
-        }
+            self.manifest_existed = true;
 
-        // Phase 3: Immediately before each replacement, revalidate containment and ownership.
-        for (idx, item) in prepared.iter().enumerate() {
-            let revalidated_full_path = match ensure_confined_parent_dirs(
-                &self.abs_root,
-                &self.canonical_root,
-                &item.write.clean_rel,
-                false,
-            ) {
-                Ok(Some(path)) => path,
-                Ok(None) => {
-                    let err = GeneratedError::UnsafePath {
-                        path: item.write.full_path.clone(),
-                        reason: "target parent directory disappeared before publication".to_owned(),
-                    };
-                    self.abort_pending_writes(&prepared[idx..], &prior_files);
-                    return Err(err);
-                }
-                Err(err) => {
-                    self.abort_pending_writes(&prepared[idx..], &prior_files);
-                    return Err(err);
-                }
-            };
+            // Phase 2: Exclusive descriptor-relative creation, write, sync, and durable
+            // registration of actual (dev, ino, ctime, observed_size, phase: Synced) proof.
+            for idx in 0..prepared.len() {
+                let (
+                    temp_rel,
+                    temp_leaf,
+                    parent_dev,
+                    parent_ino,
+                    temp_rel_key,
+                    content,
+                    target_full_path,
+                ) = {
+                    let item = &prepared[idx];
+                    (
+                        item.temp_rel.clone(),
+                        item.temp_leaf.clone(),
+                        item.parent_dev,
+                        item.parent_ino,
+                        item.temp_rel_key.clone(),
+                        item.write.content.clone(),
+                        item.write.full_path.clone(),
+                    )
+                };
 
-            match item.write.previous_sha256.as_deref() {
-                None => match publish_temp_noreplace(&item.temp_path, &revalidated_full_path) {
-                    Ok(()) => {
-                        self.manifest.staged_temps.remove(&item.temp_rel_key);
-                        if let Some(entry) = self.manifest.files.get_mut(&item.write.key) {
-                            entry.sha256 = item.write.new_sha256.clone();
-                            entry.pending_sha256 = None;
-                            entry.uncommitted_create = false;
-                        }
-                        if let Some(parent) = revalidated_full_path.parent() {
-                            if let Err(sync_err) = sync_dir(parent) {
-                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
-                                return Err(sync_err);
-                            }
-                        }
+                let parent_dir = match open_confined_parent_dir(
+                    &self.abs_root,
+                    &self.canonical_root,
+                    &temp_rel,
+                    false,
+                ) {
+                    Ok(Some((dir, _))) if dir.dev == parent_dev && dir.ino == parent_ino => dir,
+                    Ok(Some(_)) => {
+                        let err = GeneratedError::SymlinkEscape {
+                            path: target_full_path,
+                        };
+                        self.abort_pending_writes(&mut prepared, &prior_files);
+                        return Err(err);
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let _ = fs::remove_file(&item.temp_path);
-                        self.manifest.staged_temps.remove(&item.temp_rel_key);
-                        if let Some(prev) = prior_files.get(&item.write.key) {
-                            self.manifest
-                                .files
-                                .insert(item.write.key.clone(), prev.clone());
-                        } else {
-                            self.manifest.files.remove(&item.write.key);
-                        }
-                        match fs::symlink_metadata(&revalidated_full_path) {
-                            Ok(meta) if meta.file_type().is_symlink() => {
-                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
-                                return Err(GeneratedError::SymlinkEscape {
-                                    path: revalidated_full_path,
-                                });
-                            }
-                            Ok(meta) if !meta.is_file() => {
-                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
-                                return Err(GeneratedError::UnsafePath {
-                                    path: revalidated_full_path,
-                                    reason: "newly created target is not a regular file".to_owned(),
-                                });
-                            }
-                            Ok(_) | Err(_) => {
-                                self.record_conflict(
-                                    &item.write.key,
-                                    &revalidated_full_path,
-                                    ConflictKind::UnmanifestedExistingFile,
-                                );
-                            }
-                        }
+                    Ok(None) => {
+                        let err = GeneratedError::UnsafePath {
+                            path: target_full_path,
+                            reason: "target parent directory removed before staging".to_owned(),
+                        };
+                        self.abort_pending_writes(&mut prepared, &prior_files);
+                        return Err(err);
                     }
                     Err(err) => {
-                        self.abort_pending_writes(&prepared[idx..], &prior_files);
-                        return Err(GeneratedError::Io(err));
+                        self.abort_pending_writes(&mut prepared, &prior_files);
+                        return Err(err);
                     }
-                },
-                Some(expected_prev_sha) => match compute_file_sha256(&revalidated_full_path) {
-                    Ok(ref current_sha) if current_sha == expected_prev_sha => {
-                        if let Err(err) = fs::rename(&item.temp_path, &revalidated_full_path) {
-                            self.abort_pending_writes(&prepared[idx..], &prior_files);
+                };
+
+                let (mut file, created_stat) =
+                    match parent_dir.create_exclusive_at(&temp_leaf, 0o600) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            // Exclusive creation failed: item's creation_state remains NotCreated so
+                            // abort_pending_writes will NOT unlink any colliding file at temp_leaf.
+                            self.abort_pending_writes(&mut prepared, &prior_files);
                             return Err(GeneratedError::Io(err));
                         }
-                        self.manifest.staged_temps.remove(&item.temp_rel_key);
-                        if let Some(entry) = self.manifest.files.get_mut(&item.write.key) {
-                            entry.sha256 = item.write.new_sha256.clone();
-                            entry.pending_sha256 = None;
-                            entry.uncommitted_create = false;
-                        }
-                        if let Some(parent) = revalidated_full_path.parent() {
-                            if let Err(sync_err) = sync_dir(parent) {
-                                self.abort_pending_writes(&prepared[idx + 1..], &prior_files);
+                    };
+                prepared[idx].creation_state = ExclusiveCreationState::Created {
+                    dev: created_stat.st_dev,
+                    ino: created_stat.st_ino,
+                    parent_dev: parent_dir.dev,
+                    parent_ino: parent_dir.ino,
+                };
+
+                if let Err(err) = file.write_all(&content).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    self.abort_pending_writes(&mut prepared, &prior_files);
+                    return Err(GeneratedError::Io(err));
+                }
+                let mut synced_stat: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstat(file.as_raw_fd(), &mut synced_stat) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    drop(file);
+                    self.abort_pending_writes(&mut prepared, &prior_files);
+                    return Err(GeneratedError::Io(err));
+                }
+                drop(file);
+
+                if let Some(meta_entry) = self.manifest.staged_temps.get_mut(&temp_rel_key) {
+                    meta_entry.dev = Some(synced_stat.st_dev);
+                    meta_entry.ino = Some(synced_stat.st_ino);
+                    meta_entry.observed_size = Some(synced_stat.st_size as u64);
+                    meta_entry.created_ctime_sec = Some(synced_stat.st_ctime);
+                    meta_entry.created_ctime_nsec = Some(synced_stat.st_ctime_nsec);
+                    meta_entry.phase = StagedTempPhase::Synced;
+                }
+            }
+
+            self.manifest.updated_at = utc_now();
+            if let Err(err) = self.manifest.save_validated(&self.abs_root) {
+                self.abort_pending_writes(&mut prepared, &prior_files);
+                return Err(err);
+            }
+
+            // Phase 3: Descriptor-relative revalidation and publication.
+            let total = prepared.len();
+            for idx in 0..total {
+                let (
+                    clean_rel,
+                    key,
+                    full_path,
+                    new_sha256,
+                    previous_sha256,
+                    temp_rel,
+                    temp_rel_key,
+                    temp_leaf,
+                    parent_dev,
+                    parent_ino,
+                    creation_state,
+                ) = {
+                    let item = &prepared[idx];
+                    (
+                        item.write.clean_rel.clone(),
+                        item.write.key.clone(),
+                        item.write.full_path.clone(),
+                        item.write.new_sha256.clone(),
+                        item.write.previous_sha256.clone(),
+                        item.temp_rel.clone(),
+                        item.temp_rel_key.clone(),
+                        item.temp_leaf.clone(),
+                        item.parent_dev,
+                        item.parent_ino,
+                        item.creation_state,
+                    )
+                };
+
+                let (parent_dir, target_leaf) = match open_confined_parent_dir(
+                    &self.abs_root,
+                    &self.canonical_root,
+                    &clean_rel,
+                    false,
+                ) {
+                    Ok(Some((dir, leaf))) if dir.dev == parent_dev && dir.ino == parent_ino => {
+                        (dir, leaf)
+                    }
+                    Ok(Some(_)) => {
+                        let err = GeneratedError::SymlinkEscape { path: full_path };
+                        self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                        return Err(err);
+                    }
+                    Ok(None) => {
+                        let err = GeneratedError::UnsafePath {
+                            path: full_path,
+                            reason: "target parent directory disappeared before publication"
+                                .to_owned(),
+                        };
+                        self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                        return Err(err);
+                    }
+                };
+
+                // Revalidate our staged temp file was not externally replaced prior to publication.
+                let ExclusiveCreationState::Created { dev, ino, .. } = creation_state else {
+                    let err = GeneratedError::UnsafePath {
+                        path: parent_dir.path.join(&temp_leaf),
+                        reason: "staged temporary file missing creation identity".to_owned(),
+                    };
+                    self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                    return Err(err);
+                };
+                match parent_dir.fstatat_nofollow(&temp_leaf) {
+                    Ok(Some(st))
+                        if (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+                            && st.st_dev == dev
+                            && st.st_ino == ino => {}
+                    Ok(other) => {
+                        let reason = "staged temporary file externally replaced before publication (inspect manually before removing if unwanted)".to_owned();
+                        let temp_full = parent_dir.path.join(&temp_leaf);
+                        let (obs_dev, obs_ino) = match other {
+                            Some(st) => (Some(st.st_dev), Some(st.st_ino)),
+                            None => (None, None),
+                        };
+                        self.manifest.staged_temps.remove(&temp_rel_key);
+                        self.manifest.preserved_temp_artifacts.insert(
+                            temp_rel_key.clone(),
+                            PreservedTempArtifact {
+                                target_key: key.clone(),
+                                reason: reason.clone(),
+                                detected_at: utc_now(),
+                                dev: obs_dev,
+                                ino: obs_ino,
+                            },
+                        );
+                        self.record_conflict(
+                            &temp_rel_key,
+                            &temp_full,
+                            ConflictKind::AmbiguousStagedTempFile,
+                            Some(reason.clone()),
+                        );
+                        // Leave the externally replaced temp file untouched; dispose remaining items.
+                        prepared[idx].creation_state = ExclusiveCreationState::Disposed;
+                        self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                        return Err(GeneratedError::UnsafePath {
+                            path: temp_full,
+                            reason,
+                        });
+                    }
+                    Err(err) => {
+                        self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                        return Err(err);
+                    }
+                }
+
+                match previous_sha256.as_deref() {
+                    None => match parent_dir.rename_noreplace_at(&temp_leaf, &target_leaf) {
+                        Ok(()) => {
+                            prepared[idx].creation_state = ExclusiveCreationState::Disposed;
+                            self.manifest.staged_temps.remove(&temp_rel_key);
+                            if let Some(entry) = self.manifest.files.get_mut(&key) {
+                                entry.sha256 = new_sha256;
+                                entry.pending_sha256 = None;
+                                entry.uncommitted_create = false;
+                            }
+                            if let Err(sync_err) = parent_dir.sync() {
+                                self.abort_pending_writes(&mut prepared[idx + 1..], &prior_files);
                                 return Err(sync_err);
                             }
                         }
-                    }
-                    Ok(_) => {
-                        let _ = fs::remove_file(&item.temp_path);
-                        self.manifest.staged_temps.remove(&item.temp_rel_key);
-                        if let Some(prev) = prior_files.get(&item.write.key) {
-                            self.manifest
-                                .files
-                                .insert(item.write.key.clone(), prev.clone());
-                        }
-                        self.record_conflict(
-                            &item.write.key,
-                            &revalidated_full_path,
-                            ConflictKind::HumanModifiedGeneratedFile,
-                        );
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        let _ = fs::remove_file(&item.temp_path);
-                        self.manifest.staged_temps.remove(&item.temp_rel_key);
-                        self.manifest.files.remove(&item.write.key);
-                        self.record_conflict(
-                            &item.write.key,
-                            &revalidated_full_path,
-                            ConflictKind::HumanModifiedGeneratedFile,
-                        );
-                    }
-                    Err(err) => {
-                        let classified = match fs::symlink_metadata(&revalidated_full_path) {
-                            Ok(meta) if meta.file_type().is_symlink() => {
-                                GeneratedError::SymlinkEscape {
-                                    path: revalidated_full_path,
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                            let _ = safe_unlink_created_temp(
+                                &self.abs_root,
+                                &self.canonical_root,
+                                &temp_rel,
+                                &temp_leaf,
+                                &mut prepared[idx].creation_state,
+                            );
+                            self.manifest.staged_temps.remove(&temp_rel_key);
+                            if let Some(prev) = prior_files.get(&key) {
+                                self.manifest.files.insert(key.clone(), prev.clone());
+                            } else {
+                                self.manifest.files.remove(&key);
+                            }
+                            match parent_dir.fstatat_nofollow(&target_leaf) {
+                                Ok(Some(st)) if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
+                                    self.abort_pending_writes(
+                                        &mut prepared[idx + 1..],
+                                        &prior_files,
+                                    );
+                                    return Err(GeneratedError::SymlinkEscape { path: full_path });
+                                }
+                                Ok(Some(st)) if (st.st_mode & libc::S_IFMT) != libc::S_IFREG => {
+                                    self.abort_pending_writes(
+                                        &mut prepared[idx + 1..],
+                                        &prior_files,
+                                    );
+                                    return Err(GeneratedError::UnsafePath {
+                                        path: full_path,
+                                        reason: "newly created target is not a regular file"
+                                            .to_owned(),
+                                    });
+                                }
+                                Ok(_) | Err(_) => {
+                                    self.record_conflict(
+                                        &key,
+                                        &full_path,
+                                        ConflictKind::UnmanifestedExistingFile,
+                                        None,
+                                    );
                                 }
                             }
-                            Ok(meta) if !meta.is_file() => GeneratedError::UnsafePath {
-                                path: revalidated_full_path,
-                                reason: "target is no longer a regular file".to_owned(),
-                            },
-                            _ => GeneratedError::Io(err),
-                        };
-                        self.abort_pending_writes(&prepared[idx..], &prior_files);
-                        return Err(classified);
+                        }
+                        Err(err) => {
+                            self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                            return Err(GeneratedError::Io(err));
+                        }
+                    },
+                    Some(expected_prev_sha) => {
+                        match parent_dir.open_regular_read_at(&target_leaf) {
+                            Ok(Some((mut target_file, _target_st))) => {
+                                let current_sha = match compute_reader_sha256(&mut target_file) {
+                                    Ok(sha) => sha,
+                                    Err(err) => {
+                                        self.abort_pending_writes(
+                                            &mut prepared[idx..],
+                                            &prior_files,
+                                        );
+                                        return Err(GeneratedError::Io(err));
+                                    }
+                                };
+                                drop(target_file);
+                                if current_sha == expected_prev_sha {
+                                    if let Err(err) = parent_dir.rename_at(&temp_leaf, &target_leaf)
+                                    {
+                                        self.abort_pending_writes(
+                                            &mut prepared[idx..],
+                                            &prior_files,
+                                        );
+                                        return Err(GeneratedError::Io(err));
+                                    }
+                                    prepared[idx].creation_state = ExclusiveCreationState::Disposed;
+                                    self.manifest.staged_temps.remove(&temp_rel_key);
+                                    if let Some(entry) = self.manifest.files.get_mut(&key) {
+                                        entry.sha256 = new_sha256;
+                                        entry.pending_sha256 = None;
+                                        entry.uncommitted_create = false;
+                                    }
+                                    if let Err(sync_err) = parent_dir.sync() {
+                                        self.abort_pending_writes(
+                                            &mut prepared[idx + 1..],
+                                            &prior_files,
+                                        );
+                                        return Err(sync_err);
+                                    }
+                                } else {
+                                    let _ = safe_unlink_created_temp(
+                                        &self.abs_root,
+                                        &self.canonical_root,
+                                        &temp_rel,
+                                        &temp_leaf,
+                                        &mut prepared[idx].creation_state,
+                                    );
+                                    self.manifest.staged_temps.remove(&temp_rel_key);
+                                    if let Some(prev) = prior_files.get(&key) {
+                                        self.manifest.files.insert(key.clone(), prev.clone());
+                                    }
+                                    self.record_conflict(
+                                        &key,
+                                        &full_path,
+                                        ConflictKind::HumanModifiedGeneratedFile,
+                                        None,
+                                    );
+                                }
+                            }
+                            Ok(None) => {
+                                let _ = safe_unlink_created_temp(
+                                    &self.abs_root,
+                                    &self.canonical_root,
+                                    &temp_rel,
+                                    &temp_leaf,
+                                    &mut prepared[idx].creation_state,
+                                );
+                                self.manifest.staged_temps.remove(&temp_rel_key);
+                                self.manifest.files.remove(&key);
+                                self.record_conflict(
+                                    &key,
+                                    &full_path,
+                                    ConflictKind::HumanModifiedGeneratedFile,
+                                    None,
+                                );
+                            }
+                            Err(err) => {
+                                self.abort_pending_writes(&mut prepared[idx..], &prior_files);
+                                return Err(err);
+                            }
+                        }
                     }
-                },
+                }
             }
-        }
 
-        // Phase 4: Final durable manifest save.
-        self.manifest.staged_temps.clear();
-        self.manifest.updated_at = utc_now();
-        self.manifest.save_validated(&self.abs_root)?;
-        self.manifest_dirty = false;
-        Ok(())
+            // Phase 4: Final durable manifest save.
+            self.manifest.staged_temps.clear();
+            self.manifest.updated_at = utc_now();
+            self.manifest.save_validated(&self.abs_root)?;
+            self.manifest_dirty = false;
+            Ok(())
+        }
     }
 
     pub fn commit(mut self) -> Result<Vec<OwnershipConflict>, GeneratedError> {
@@ -1815,12 +2590,82 @@ impl Drop for GeneratedSession {
     }
 }
 
+fn record_conflict_into(
+    conflicts: &mut Vec<OwnershipConflict>,
+    key: &str,
+    full_path: &Path,
+    kind: ConflictKind,
+    reason: Option<String>,
+) {
+    if conflicts
+        .iter()
+        .any(|c| c.relative_path == key && c.kind == kind)
+    {
+        return;
+    }
+    match kind {
+        ConflictKind::HumanModifiedGeneratedFile => {
+            eprintln!(
+                "StateMemory safety: Preserving human-modified generated file: {}",
+                full_path.display()
+            );
+        }
+        ConflictKind::UnmanifestedExistingFile => {
+            eprintln!(
+                "StateMemory safety: Preserving unmanifested existing file: {}",
+                full_path.display()
+            );
+        }
+        ConflictKind::AmbiguousStagedTempFile => {
+            eprintln!(
+                "StateMemory safety: Preserving temporary file with ambiguous ownership at {}: {} (inspect non-destructively before removing if unwanted)",
+                full_path.display(),
+                reason.as_deref().unwrap_or("ownership could not be verified")
+            );
+        }
+    }
+    conflicts.push(OwnershipConflict {
+        relative_path: key.to_owned(),
+        full_path: full_path.to_path_buf(),
+        kind,
+        reason,
+    });
+}
+
 fn reconcile_interrupted_state(
     abs_root: &Path,
     canonical_root: &Path,
     manifest: &mut GeneratedManifest,
+    conflicts: &mut Vec<OwnershipConflict>,
 ) -> Result<bool, GeneratedError> {
     let mut dirty = false;
+
+    // Revalidate previously preserved ambiguous artifacts; prune metadata only if an operator
+    // has already removed them on disk.
+    let existing_preserved: Vec<String> =
+        manifest.preserved_temp_artifacts.keys().cloned().collect();
+    for temp_key in existing_preserved {
+        #[cfg(unix)]
+        {
+            match open_confined_parent_dir(abs_root, canonical_root, Path::new(&temp_key), false) {
+                Ok(Some((dir, leaf))) => {
+                    if let Ok(None) = dir.fstatat_nofollow(&leaf) {
+                        manifest.preserved_temp_artifacts.remove(&temp_key);
+                        dirty = true;
+                    }
+                }
+                Ok(None) => {
+                    manifest.preserved_temp_artifacts.remove(&temp_key);
+                    dirty = true;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = temp_key;
+        }
+    }
 
     let mut unrenamed_targets = BTreeSet::new();
     let staged_keys: Vec<(String, StagedTempEntry)> = manifest
@@ -1829,22 +2674,32 @@ fn reconcile_interrupted_state(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     for (temp_key, temp_entry) in &staged_keys {
-        let rel_path = Path::new(temp_key);
-        if let Some(full_temp_path) =
-            ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?
+        #[cfg(unix)]
         {
-            match fs::symlink_metadata(&full_temp_path) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(GeneratedError::SymlinkEscape {
-                        path: full_temp_path,
-                    });
+            if let Some((parent_dir, temp_leaf)) =
+                open_confined_parent_dir(abs_root, canonical_root, Path::new(temp_key), false)?
+            {
+                if let Some(st) = parent_dir.fstatat_nofollow(&temp_leaf)? {
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                        return Err(GeneratedError::SymlinkEscape {
+                            path: parent_dir.path.join(&temp_leaf),
+                        });
+                    }
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
+                        unrenamed_targets.insert(temp_entry.target_key.clone());
+                    }
                 }
-                Ok(meta) if meta.is_file() => {
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let rel_path = Path::new(temp_key);
+            if let Some(full_temp_path) =
+                ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?
+            {
+                if fs::symlink_metadata(&full_temp_path).is_ok_and(|m| m.is_file()) {
                     unrenamed_targets.insert(temp_entry.target_key.clone());
                 }
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(GeneratedError::Io(err)),
             }
         }
     }
@@ -1864,20 +2719,38 @@ fn reconcile_interrupted_state(
             continue;
         };
         let rel_path = Path::new(&key);
-        let full_path = ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?;
-        let disk_sha = match full_path {
-            Some(ref p) => match fs::symlink_metadata(p) {
-                Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
-                    Some(compute_file_sha256(p)?)
+        let disk_sha = {
+            #[cfg(unix)]
+            {
+                match open_confined_parent_dir(abs_root, canonical_root, rel_path, false)? {
+                    Some((parent_dir, target_leaf)) => {
+                        match parent_dir.open_regular_read_at(&target_leaf)? {
+                            Some((mut file, _)) => Some(compute_reader_sha256(&mut file)?),
+                            None => None,
+                        }
+                    }
+                    None => None,
                 }
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(GeneratedError::SymlinkEscape { path: p.clone() });
+            }
+            #[cfg(not(unix))]
+            {
+                let full_path =
+                    ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?;
+                match full_path {
+                    Some(ref p) => match fs::symlink_metadata(p) {
+                        Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                            Some(compute_file_sha256(p)?)
+                        }
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            return Err(GeneratedError::SymlinkEscape { path: p.clone() });
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                        Ok(_) => None,
+                        Err(err) => return Err(GeneratedError::Io(err)),
+                    },
+                    None => None,
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                Ok(_) => None,
-                Err(err) => return Err(GeneratedError::Io(err)),
-            },
-            None => None,
+            }
         };
 
         if entry.uncommitted_create {
@@ -1891,8 +2764,6 @@ fn reconcile_interrupted_state(
                     dirty = true;
                 }
                 _ => {
-                    // Target never landed from our create intent (or an external file appeared
-                    // while our staged temp remained unrenamed); drop unmanifested ownership claim.
                     manifest.files.remove(&key);
                     dirty = true;
                 }
@@ -1900,7 +2771,6 @@ fn reconcile_interrupted_state(
         } else {
             match disk_sha {
                 Some(ref sha) if sha == pending => {
-                    // Rename landed before final manifest commit; promote pending_sha256.
                     if let Some(m) = manifest.files.get_mut(&key) {
                         m.sha256 = pending.clone();
                         m.pending_sha256 = None;
@@ -1908,21 +2778,18 @@ fn reconcile_interrupted_state(
                     dirty = true;
                 }
                 Some(ref sha) if sha == &entry.sha256 => {
-                    // Pre-rename state intact on disk; clear pending intent.
                     if let Some(m) = manifest.files.get_mut(&key) {
                         m.pending_sha256 = None;
                     }
                     dirty = true;
                 }
                 Some(_) => {
-                    // Disk content matches neither old nor pending -> preserve user edit.
                     if let Some(m) = manifest.files.get_mut(&key) {
                         m.pending_sha256 = None;
                     }
                     dirty = true;
                 }
                 None => {
-                    // Target no longer exists on disk -> drop entry.
                     manifest.files.remove(&key);
                     dirty = true;
                 }
@@ -1930,33 +2797,151 @@ fn reconcile_interrupted_state(
         }
     }
 
-    // Only unlink temporary files explicitly registered in the validated manifest.
+    // Reconcile manifest-registered temporary files using multi-factor ownership proof.
     if !manifest.staged_temps.is_empty() {
         let tracked = std::mem::take(&mut manifest.staged_temps);
-        for (temp_key, _) in tracked {
-            let rel_path = Path::new(&temp_key);
-            if let Some(full_temp_path) =
-                ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?
+        for (temp_key, temp_entry) in tracked {
+            #[cfg(unix)]
             {
-                match fs::symlink_metadata(&full_temp_path) {
-                    Ok(meta) if meta.file_type().is_symlink() => {
-                        return Err(GeneratedError::SymlinkEscape {
-                            path: full_temp_path,
-                        });
-                    }
-                    Ok(meta) if meta.is_file() => {
-                        fs::remove_file(&full_temp_path)?;
-                        if let Some(parent) = full_temp_path.parent() {
-                            sync_dir(parent)?;
+                let rel_path = Path::new(&temp_key);
+                let Some((parent_dir, temp_leaf)) =
+                    open_confined_parent_dir(abs_root, canonical_root, rel_path, false)?
+                else {
+                    dirty = true;
+                    continue;
+                };
+
+                if temp_entry.parent_dev.is_some_and(|d| d != parent_dir.dev)
+                    || temp_entry.parent_ino.is_some_and(|i| i != parent_dir.ino)
+                {
+                    let temp_full = parent_dir.path.join(&temp_leaf);
+                    let reason = "parent directory identity mismatch for staged temporary file; inspect manually before removing if unwanted".to_owned();
+                    let (obs_dev, obs_ino) = match parent_dir.fstatat_nofollow(&temp_leaf)? {
+                        Some(st) => (Some(st.st_dev), Some(st.st_ino)),
+                        None => (None, None),
+                    };
+                    manifest.preserved_temp_artifacts.insert(
+                        temp_key.clone(),
+                        PreservedTempArtifact {
+                            target_key: temp_entry.target_key.clone(),
+                            reason: reason.clone(),
+                            detected_at: utc_now(),
+                            dev: obs_dev,
+                            ino: obs_ino,
+                        },
+                    );
+                    record_conflict_into(
+                        conflicts,
+                        &temp_key,
+                        &temp_full,
+                        ConflictKind::AmbiguousStagedTempFile,
+                        Some(reason),
+                    );
+                    dirty = true;
+                    continue;
+                }
+
+                let Some((mut file, stat)) = parent_dir.open_regular_read_at(&temp_leaf)? else {
+                    dirty = true;
+                    continue;
+                };
+
+                let actual_size = stat.st_size as u64;
+                let actual_dev = stat.st_dev;
+                let actual_ino = stat.st_ino;
+                let actual_sha256 = compute_reader_sha256(&mut file)?;
+                drop(file);
+
+                let temp_full = parent_dir.path.join(&temp_leaf);
+                let nonce_matches = temp_entry
+                    .staging_nonce
+                    .as_deref()
+                    .is_some_and(|nonce| !nonce.is_empty() && temp_leaf.ends_with(nonce));
+                let id_matches = temp_entry.dev == Some(actual_dev)
+                    && temp_entry.ino == Some(actual_ino)
+                    && temp_entry.parent_dev == Some(parent_dir.dev)
+                    && temp_entry.parent_ino == Some(parent_dir.ino);
+
+                let verdict: Result<(), String> = match temp_entry.phase {
+                    StagedTempPhase::Proposed => Err(
+                        "uncertain ownership after interruption before durable registration; inspect manually with stat/cat before removing if unwanted".to_owned(),
+                    ),
+                    StagedTempPhase::Synced => {
+                        if !nonce_matches {
+                            Err("missing or mismatched staging nonce on temporary file; inspect manually before removing if unwanted".to_owned())
+                        } else if !id_matches {
+                            Err("externally replaced temporary file (device/inode mismatch); inspect manually before removing if unwanted".to_owned())
+                        } else if actual_sha256 != temp_entry.expected_sha256 {
+                            Err("registered temporary file content mismatch against expected SHA-256; inspect manually before removing if unwanted".to_owned())
+                        } else if temp_entry
+                            .expected_size
+                            .is_some_and(|expected| expected != actual_size)
+                        {
+                            Err("registered temporary file size mismatch against expected byte length; inspect manually before removing if unwanted".to_owned())
+                        } else {
+                            Ok(())
                         }
                     }
-                    Ok(_) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => return Err(GeneratedError::Io(err)),
+                    StagedTempPhase::Created => {
+                        let ctime_matches = temp_entry.created_ctime_sec == Some(stat.st_ctime)
+                            && temp_entry.created_ctime_nsec == Some(stat.st_ctime_nsec);
+                        let mode_matches = (stat.st_mode & 0o777) == 0o600;
+                        let size_bounded = temp_entry
+                            .expected_size
+                            .is_some_and(|expected| actual_size <= expected);
+                        let partial_matches = (actual_size == 0
+                            && temp_entry.observed_size == Some(0))
+                            || (temp_entry.observed_size == Some(actual_size)
+                                && temp_entry.observed_partial_sha256.as_deref()
+                                    == Some(actual_sha256.as_str()))
+                            || actual_sha256 == temp_entry.expected_sha256;
+
+                        if !nonce_matches {
+                            Err("missing or mismatched staging nonce on partial temporary file; inspect manually before removing if unwanted".to_owned())
+                        } else if !id_matches || !ctime_matches || !mode_matches {
+                            Err("partial temporary file identity or creation metadata mismatch; inspect manually before removing if unwanted".to_owned())
+                        } else if !size_bounded || !partial_matches {
+                            Err("partial temporary file content could not be verified as StateMemory-owned; inspect manually before removing if unwanted".to_owned())
+                        } else {
+                            Ok(())
+                        }
+                    }
+                };
+
+                match verdict {
+                    Ok(()) => {
+                        parent_dir.unlink_at(&temp_leaf)?;
+                        parent_dir.sync()?;
+                        dirty = true;
+                    }
+                    Err(reason) => {
+                        manifest.preserved_temp_artifacts.insert(
+                            temp_key.clone(),
+                            PreservedTempArtifact {
+                                target_key: temp_entry.target_key.clone(),
+                                reason: reason.clone(),
+                                detected_at: utc_now(),
+                                dev: Some(actual_dev),
+                                ino: Some(actual_ino),
+                            },
+                        );
+                        record_conflict_into(
+                            conflicts,
+                            &temp_key,
+                            &temp_full,
+                            ConflictKind::AmbiguousStagedTempFile,
+                            Some(reason),
+                        );
+                        dirty = true;
+                    }
                 }
             }
+            #[cfg(not(unix))]
+            {
+                let _ = (temp_key, temp_entry);
+                dirty = true;
+            }
         }
-        dirty = true;
     }
 
     if dirty {
@@ -1984,10 +2969,14 @@ pub fn publish_manifest_file(
         false,
     )?;
     let conflicts = session.commit()?;
-    if let Some(conflict) = conflicts.into_iter().find(|c| c.relative_path == key) {
+    if let Some(conflict) = conflicts
+        .into_iter()
+        .find(|c| c.relative_path == key && c.kind != ConflictKind::AmbiguousStagedTempFile)
+    {
         return Ok(match conflict.kind {
             ConflictKind::HumanModifiedGeneratedFile => WriteOutcome::PreservedUserModification,
             ConflictKind::UnmanifestedExistingFile => WriteOutcome::PreservedUnmanifested,
+            ConflictKind::AmbiguousStagedTempFile => unreachable!(),
         });
     }
     Ok(outcome)
@@ -2050,38 +3039,67 @@ pub fn write_new_confined_vault_file(
         });
     };
     let (clean_rel, _) = validate_relative_target(&abs_root, vault_root, rel_path)?;
-    let full_path = ensure_confined_parent_dirs(&abs_root, &canonical_root, &clean_rel, true)?
+    let _full_path = ensure_confined_parent_dirs(&abs_root, &canonical_root, &clean_rel, true)?
         .expect("create_if_missing=true always yields Some(full_path)");
 
-    match fs::symlink_metadata(&full_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(GeneratedError::SymlinkEscape { path: full_path });
+    #[cfg(unix)]
+    {
+        let Some((parent_dir, leaf)) =
+            open_confined_parent_dir(&abs_root, &canonical_root, &clean_rel, false)?
+        else {
+            return Err(GeneratedError::UnsafePath {
+                path: abs_root.join(&clean_rel),
+                reason: "parent directory disappeared before creation".to_owned(),
+            });
+        };
+        if let Some(st) = parent_dir.fstatat_nofollow(&leaf)? {
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                return Err(GeneratedError::SymlinkEscape {
+                    path: parent_dir.path.join(&leaf),
+                });
             }
             return Ok(false);
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(GeneratedError::Io(err)),
+        match parent_dir.create_exclusive_at(&leaf, 0o600) {
+            Ok((mut file, created_st)) => {
+                if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    if let Ok(Some(cur)) = parent_dir.fstatat_nofollow(&leaf) {
+                        if (cur.st_mode & libc::S_IFMT) == libc::S_IFREG
+                            && cur.st_dev == created_st.st_dev
+                            && cur.st_ino == created_st.st_ino
+                        {
+                            let _ = parent_dir.unlink_at(&leaf);
+                        }
+                    }
+                    return Err(GeneratedError::Io(err));
+                }
+                drop(file);
+                parent_dir.sync()?;
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(GeneratedError::Io(err)),
+        }
     }
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
+    #[cfg(not(unix))]
     {
-        opts.mode(0o600);
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    match opts.open(&full_path) {
-        Ok(mut file) => {
-            file.write_all(content)?;
-            file.sync_all()?;
-            if let Some(parent) = full_path.parent() {
-                sync_dir(parent)?;
+        let full_path = _full_path;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        match opts.open(&full_path) {
+            Ok(mut file) => {
+                file.write_all(content)?;
+                file.sync_all()?;
+                if let Some(parent) = full_path.parent() {
+                    sync_dir(parent)?;
+                }
+                Ok(true)
             }
-            Ok(true)
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(GeneratedError::Io(err)),
         }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(err) => Err(GeneratedError::Io(err)),
     }
 }
 
@@ -2096,7 +3114,13 @@ pub(crate) fn safe_purge_generated_root_locked(
     let _lock = ManifestLockGuard::acquire(&abs_root)?;
     // Validate the manifest before performing any recovery or purge mutations.
     let (mut manifest, manifest_existed) = GeneratedManifest::load_from_root(&abs_root)?;
-    let reconciled_dirty = reconcile_interrupted_state(&abs_root, &canonical_root, &mut manifest)?;
+    let mut _recovery_conflicts = Vec::new();
+    let reconciled_dirty = reconcile_interrupted_state(
+        &abs_root,
+        &canonical_root,
+        &mut manifest,
+        &mut _recovery_conflicts,
+    )?;
 
     let mut preserved_entries = false;
     if let Err(err) = purge_recursive(
@@ -2220,13 +3244,36 @@ fn purge_recursive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use tempfile::tempdir;
 
     thread_local! {
         static INJECTED_SYNC_DIR_CALLS: Cell<usize> = const { Cell::new(0) };
         static FAIL_SYNC_DIR_ON_CALL: Cell<Option<usize>> = const { Cell::new(None) };
         static FAIL_SYNC_ALL_ON_CALL: Cell<Option<usize>> = const { Cell::new(None) };
+        static FORCED_TEMP_NAMES: RefCell<VecDeque<Option<(String, String)>>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    pub(super) fn take_forced_temp_name() -> Option<(String, String)> {
+        FORCED_TEMP_NAMES.with(|q| q.borrow_mut().pop_front().flatten())
+    }
+
+    struct ForcedTempNameGuard;
+    impl ForcedTempNameGuard {
+        fn push_sequence(items: Vec<Option<(String, String)>>) -> Self {
+            FORCED_TEMP_NAMES.with(|q| {
+                let mut q = q.borrow_mut();
+                q.clear();
+                q.extend(items);
+            });
+            Self
+        }
+    }
+    impl Drop for ForcedTempNameGuard {
+        fn drop(&mut self) {
+            FORCED_TEMP_NAMES.with(|q| q.borrow_mut().clear());
+        }
     }
 
     pub(super) fn check_injected_sync_dir_error() -> Result<(), GeneratedError> {
@@ -2484,9 +3531,10 @@ mod tests {
             )
             .unwrap();
 
-        // Call 1 = staging manifest sync; Call 2 = parent dir sync after renaming a.md.
+        // Call 1 = Phase 1 proposal sync; Call 2 = Phase 2 ownership-registration sync;
+        // Call 3 = parent dir sync after renaming a.md.
         let err = {
-            let _guard = SyncInjectionGuard::fail_sync_dir_on(2);
+            let _guard = SyncInjectionGuard::fail_sync_dir_on(3);
             session.commit().unwrap_err()
         };
         assert!(matches!(err, GeneratedError::Io(_)));
@@ -2536,9 +3584,10 @@ mod tests {
             )
             .unwrap();
 
-        // Call 1 = staging manifest sync, Call 2 = target parent dir sync, Call 3 = final manifest sync.
+        // Call 1 = Phase 1 proposal sync, Call 2 = Phase 2 ownership sync,
+        // Call 3 = target parent dir sync, Call 4 = Phase 4 final manifest sync.
         let err = {
-            let _guard = SyncInjectionGuard::fail_sync_all_on(3);
+            let _guard = SyncInjectionGuard::fail_sync_all_on(4);
             session.commit().unwrap_err()
         };
         assert!(matches!(err, GeneratedError::Io(_)));
@@ -2599,5 +3648,103 @@ mod tests {
             safe_purge_generated_root_locked(&gen).unwrap_err()
         };
         assert!(matches!(purge_err, GeneratedError::Io(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exclusive_create_collision_preserves_existing_file() {
+        let dir = tempdir().unwrap();
+        let gen = dir.path().join("Generated");
+        fs::create_dir_all(gen.join("Projects/Details")).unwrap();
+        let canon = fs::canonicalize(&gen).unwrap();
+        let (parent_dir, _) = open_confined_parent_dir(
+            &gen,
+            &canon,
+            Path::new("Projects/Details/placeholder.md"),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+
+        let colliding_name = format!("{TEMP_FILE_PREFIX}collider-1");
+        let colliding_path = gen.join("Projects/Details").join(&colliding_name);
+        fs::write(&colliding_path, b"precious colliding bytes").unwrap();
+        let meta_before = fs::metadata(&colliding_path).unwrap();
+
+        let err = parent_dir
+            .create_exclusive_at(&colliding_name, 0o600)
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read(&colliding_path).unwrap(),
+            b"precious colliding bytes"
+        );
+        let meta_after = fs::metadata(&colliding_path).unwrap();
+        assert_eq!(meta_before.ino(), meta_after.ino());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_temp_creation_cleanup_never_unlinks_colliding_file() {
+        let dir = tempdir().unwrap();
+        let gen = dir.path().join("Generated");
+        publish_manifest_file(
+            &gen,
+            Path::new("Projects/Details/seed.md"),
+            b"# seed\n",
+            "project:seed",
+            "developer",
+            "2026-09-20T12:00:00Z",
+        )
+        .unwrap();
+
+        let colliding_name = format!("{TEMP_FILE_PREFIX}forced-collision-1");
+        let colliding_path = gen.join("Projects/Details").join(&colliding_name);
+        fs::write(&colliding_path, b"foreign existing file at temp path").unwrap();
+        let meta_before = fs::metadata(&colliding_path).unwrap();
+
+        let mut session = GeneratedSession::open(&gen).unwrap();
+        session
+            .stage_file(
+                Path::new("Projects/Details/first.md"),
+                b"# First\n",
+                "project:first",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap();
+        session
+            .stage_file(
+                Path::new("Projects/Details/second.md"),
+                b"# Second\n",
+                "project:second",
+                "developer",
+                "2026-09-20T12:01:00Z",
+                false,
+            )
+            .unwrap();
+
+        // First write uses a normal fresh temp name (succeeds create_exclusive_at); second write
+        // attempts to create the pre-existing colliding_name and collides with AlreadyExists.
+        let err = {
+            let _guard = ForcedTempNameGuard::push_sequence(vec![
+                None,
+                Some(("collision-1".to_owned(), colliding_name.clone())),
+            ]);
+            session.commit().unwrap_err()
+        };
+        assert!(matches!(err, GeneratedError::Io(_)));
+
+        // Item 1's created temp MUST be cleaned up, while item 2's colliding file MUST survive!
+        assert_eq!(
+            fs::read(&colliding_path).unwrap(),
+            b"foreign existing file at temp path"
+        );
+        let meta_after = fs::metadata(&colliding_path).unwrap();
+        assert_eq!(meta_before.ino(), meta_after.ino());
+        assert_eq!(count_temp_files(&gen), 1);
+        assert!(!gen.join("Projects/Details/first.md").exists());
+        assert!(!gen.join("Projects/Details/second.md").exists());
     }
 }
