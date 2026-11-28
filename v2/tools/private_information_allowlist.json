@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "artifact_id": "c14c3680f4461f0414080a2c223ea2723f27bcec05b12a49715366739c7f7a53",
+      "line_sha256": "1f6c4d13c876a9ed29bd2b3265acb421c30d58178cb06068fd93a268877c76e2",
+      "rule": "home_path",
+      "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
+    },
+    {
+      "artifact_id": "c14c3680f4461f0414080a2c223ea2723f27bcec05b12a49715366739c7f7a53",
+      "line_sha256": "028aa03cfa5731c357a1c22ff68f266d9ffa4431f186024d3d9ac9e2b6c7805e",
+      "rule": "home_path",
+      "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
+    },
+    {
+      "artifact_id": "c14c3680f4461f0414080a2c223ea2723f27bcec05b12a49715366739c7f7a53",
+      "line_sha256": "d9ec15bd0eace098256de98656e09fdaf91dc3860d245a328f9e21be1cd0138f",
+      "rule": "home_path",
+      "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
+    },
+    {
+      "artifact_id": "e0089c9ba8ee2c9cab816701a9b7ea582000f99fe515a06633a98c61ec2c94e0",
+      "line_sha256": "1f6c4d13c876a9ed29bd2b3265acb421c30d58178cb06068fd93a268877c76e2",
+      "rule": "home_path",
+      "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
+    },
+    {
+      "artifact_id": "e0089c9ba8ee2c9cab816701a9b7ea582000f99fe515a06633a98c61ec2c94e0",
+      "line_sha256": "028aa03cfa5731c357a1c22ff68f266d9ffa4431f186024d3d9ac9e2b6c7805e",
+      "rule": "home_path",
+      "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
+    },
+    {
+      "artifact_id": "e0089c9ba8ee2c9cab816701a9b7ea582000f99fe515a06633a98c61ec2c94e0",
+      "line_sha256": "d9ec15bd0eace098256de98656e09fdaf91dc3860d245a328f9e21be1cd0138f",
+      "rule": "home_path",
+      "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
+    },
+    {
+      "artifact_id": "68f1db3a1b99affcf156b8c86e9c6e80497ccb10b08841c401ac0bb8170af184",
+      "line_sha256": "4a1eec8c8d68ed87eb94683c7f9a07c2135e81ed6fde933daa405aa5f0dfffb2",
+      "rule": "home_path",
+      "reason": "Deliberate synthetic negative scanner fixture and assertions; not observed private evidence."
+    },
+    {
+      "artifact_id": "68f1db3a1b99affcf156b8c86e9c6e80497ccb10b08841c401ac0bb8170af184",
+      "line_sha256": "3d9a43ba07b57bc7a3aa18ccda7b03556e589d891002f99ae39ad9b1a60f7d6c",
+      "rule": "home_path",
+      "reason": "Deliberate synthetic negative scanner fixture and assertions; not observed private evidence."
+    },
+    {
+      "artifact_id": "68f1db3a1b99affcf156b8c86e9c6e80497ccb10b08841c401ac0bb8170af184",
+      "line_sha256": "a3b317c4ddd06da4b8d1b374822d23b8312977f400599b0cb84b1b4a940b8c45",
+      "rule": "home_path",
+      "reason": "Deliberate synthetic negative scanner fixture and assertions; not observed private evidence."
+    },
+    {
+      "artifact_id": "4f0a5c806467947bf8f3a4970fba5aa4d51272580fcee34c4f5d1fd71f594a03",
+      "line_sha256": "fc0ec8bc960642f21b6324b0615a93267393f7351c6a7415f77ec48d9fa86ed9",
+      "rule": "home_path",
+      "reason": "Explicit owner-specified development destination in engineering instructions; not collected workstation evidence."
+    },
+    {
+      "artifact_id": "4f0a5c806467947bf8f3a4970fba5aa4d51272580fcee34c4f5d1fd71f594a03",
+      "line_sha256": "fc0ec8bc960642f21b6324b0615a93267393f7351c6a7415f77ec48d9fa86ed9",
+      "rule": "exact_local_value",
+      "reason": "Explicit owner-specified development destination in engineering instructions; not collected workstation evidence."
+    }
+  ]
+}

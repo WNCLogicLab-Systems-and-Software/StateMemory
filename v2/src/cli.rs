@@ -15,13 +15,17 @@ use crate::config::{
     config_history_start, default_database_path, expand_user_path, load_observer_config,
     ConfigError, ObserverConfig,
 };
-use crate::context_scan::{preview_context_scan, run_context_scan, ContextScanError};
-use crate::core_scan::{run_core_scan, CoreScanError};
+use crate::context_scan::{
+    preview_context_scan, run_context_scan_deferred_snapshot, ContextScanError,
+};
+use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError};
 use crate::correlation::{
     diagnose_project_since_checkpoint_with_window, diagnose_project_since_known_good_with_window,
     diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
-use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
+use crate::developer_scan::{
+    preview_developer_scan, run_developer_scan_deferred_snapshot, DeveloperScanError,
+};
 use crate::historical_access::{
     inspect_historical_evidence, HistoricalAccessError, HistoricalAccessRequest, HistoricalScope,
     HistoricalSurface,
@@ -43,7 +47,9 @@ use crate::resident_service::ResidentServiceError;
 use crate::scan::{preview_scan_with_authorizer, run_scan_with_authorizer, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
-use crate::toolchain_scan::{preview_toolchain_scan, run_toolchain_scan, ToolchainScanError};
+use crate::toolchain_scan::{
+    preview_toolchain_scan, run_toolchain_scan_deferred_snapshot, ToolchainScanError,
+};
 use crate::v2_history::v2_history_summary_to_json;
 use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -479,6 +485,52 @@ fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError>
     })
 }
 
+fn verify_direct_publication_policy(
+    config: &ObserverConfig,
+    authorizer: &CollectionAuthorizer,
+    acknowledged: bool,
+    profile_override: Option<&str>,
+    refresh_on_change: bool,
+) -> Result<(), CliError> {
+    let source_unchanged = authorizer.source_config_unchanged();
+    let mut reloaded = load_observer_config(
+        config.config_path.as_deref(),
+        Some(&config.database_path),
+        Some(&config.projects_root),
+        Some(&config.generated_root),
+        Some(&config.project_metadata_path),
+    );
+    if source_unchanged {
+        if let Ok(ref mut cfg) = reloaded {
+            apply_cli_profile_override(cfg, profile_override)?;
+        }
+    }
+    let valid = source_unchanged
+        && reloaded.as_ref().is_ok_and(|cfg| {
+            authorizer
+                .verify_policy_revision(cfg.policy_revision)
+                .is_ok()
+                && CollectionAuthorizer::from_config(cfg, acknowledged).is_ok()
+        });
+    if valid && authorizer.source_config_unchanged() {
+        return Ok(());
+    }
+    // A preview/dry-run must reject revocation without persisting anything.
+    if !refresh_on_change {
+        return Err(CliError::Usage("collection_policy_changed".to_owned()));
+    }
+    let mut effective = reloaded.unwrap_or_else(|_| config.clone());
+    if CollectionAuthorizer::from_config(&effective, acknowledged).is_err()
+        || effective.policy_revision == config.policy_revision
+    {
+        effective.profiles.clear();
+        effective.profile_selection = crate::config::ProfileSelection::Explicit(Vec::new());
+    }
+    crate::reconcile::refresh_visibility_projections(&effective, &now_utc())
+        .map_err(|_| CliError::Usage("policy_projection_refresh_failed".to_owned()))?;
+    Err(CliError::Usage("collection_policy_changed".to_owned()))
+}
+
 fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
@@ -487,7 +539,7 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         &["--dry-run", "--acknowledge-privacy"],
     )?;
     let db_override = options.one_path("--database");
-    let (config, _authorizer) = authorize_direct_collector(
+    let (config, authorizer) = authorize_direct_collector(
         &options,
         db_override.as_deref(),
         CollectorId::DeveloperDescriptorsV2,
@@ -495,6 +547,13 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 
     if options.flag("--dry-run") {
         let result = preview_developer_scan(&config.database_path)?;
+        verify_direct_publication_policy(
+            &config,
+            &authorizer,
+            options.flag("--acknowledge-privacy"),
+            options.one("--profile"),
+            false,
+        )?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -505,11 +564,28 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
+    let visible_v1_before =
+        crate::storage::visible_v1_revision(&config.database_path, &config.profiles).unwrap_or(0);
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_developer_scan(&config.database_path, &observed_at)?;
+    let result = run_developer_scan_deferred_snapshot(&config.database_path, &observed_at)?;
+
+    verify_direct_publication_policy(
+        &config,
+        &authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        true,
+    )?;
+    crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+        &config.database_path,
+        &result.snapshot_path,
+        &observed_at,
+        Some(&config.profiles),
+    )
+    .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
         value: json!({
@@ -519,9 +595,9 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "evidence": result.evidence,
             "changes": result.changes,
             "removals": result.removals,
-            "v1_revision_before": result.v1_revision_before,
-            "v1_revision_after": result.v1_revision_after,
-            "v2_revision": result.v2_revision,
+            "v1_revision_before": visible_v1_before,
+            "v1_revision_after": crate::storage::visible_v1_revision(&config.database_path, &config.profiles)?,
+            "v2_revision": crate::v2_storage::visible_v2_revision(&config.database_path, &config.profiles)?,
             "snapshot_path": result.snapshot_path.to_string_lossy(),
         }),
     })
@@ -567,7 +643,7 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         &["--dry-run", "--acknowledge-privacy"],
     )?;
     let db_override = options.one_path("--database");
-    let (config, _authorizer) = authorize_direct_collector(
+    let (config, authorizer) = authorize_direct_collector(
         &options,
         db_override.as_deref(),
         CollectorId::ToolchainContextV2,
@@ -576,6 +652,13 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 
     if options.flag("--dry-run") {
         let result = preview_toolchain_scan(&config.database_path, mise_executable.as_deref())?;
+        verify_direct_publication_policy(
+            &config,
+            &authorizer,
+            options.flag("--acknowledge-privacy"),
+            options.one("--profile"),
+            false,
+        )?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -586,15 +669,32 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
+    let visible_v1_before =
+        crate::storage::visible_v1_revision(&config.database_path, &config.profiles).unwrap_or(0);
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_toolchain_scan(
+    let result = run_toolchain_scan_deferred_snapshot(
         &config.database_path,
         &observed_at,
         mise_executable.as_deref(),
     )?;
+
+    verify_direct_publication_policy(
+        &config,
+        &authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        true,
+    )?;
+    crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+        &config.database_path,
+        &result.snapshot_path,
+        &observed_at,
+        Some(&config.profiles),
+    )
+    .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
         value: json!({
@@ -604,9 +704,9 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "evidence": result.evidence,
             "changes": result.changes,
             "removals": result.removals,
-            "v1_revision_before": result.v1_revision_before,
-            "v1_revision_after": result.v1_revision_after,
-            "v2_revision": result.v2_revision,
+            "v1_revision_before": visible_v1_before,
+            "v1_revision_after": crate::storage::visible_v1_revision(&config.database_path, &config.profiles)?,
+            "v2_revision": crate::v2_storage::visible_v2_revision(&config.database_path, &config.profiles)?,
             "snapshot_path": result.snapshot_path.to_string_lossy(),
         }),
     })
@@ -649,7 +749,7 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         &["--dry-run", "--acknowledge-privacy"],
     )?;
     let db_override = options.one_path("--database");
-    let (config, _authorizer) = authorize_direct_collector(
+    let (config, authorizer) = authorize_direct_collector(
         &options,
         db_override.as_deref(),
         CollectorId::PersonalDesktopContextV2,
@@ -660,6 +760,13 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 
     if options.flag("--dry-run") {
         let result = preview_context_scan(&context_snapshot);
+        verify_direct_publication_policy(
+            &config,
+            &authorizer,
+            options.flag("--acknowledge-privacy"),
+            options.one("--profile"),
+            false,
+        )?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -669,11 +776,29 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
+    let visible_v1_before =
+        crate::storage::visible_v1_revision(&config.database_path, &config.profiles).unwrap_or(0);
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_context_scan(&config.database_path, &context_snapshot, &observed_at)?;
+    let result =
+        run_context_scan_deferred_snapshot(&config.database_path, &context_snapshot, &observed_at)?;
+
+    verify_direct_publication_policy(
+        &config,
+        &authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        true,
+    )?;
+    crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+        &config.database_path,
+        &result.snapshot_path,
+        &observed_at,
+        Some(&config.profiles),
+    )
+    .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
         value: json!({
@@ -684,9 +809,9 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "transitions": result.transitions,
             "coverage_status": result.coverage_status,
             "reason_code": result.reason_code,
-            "v1_revision_before": result.v1_revision_before,
-            "v1_revision_after": result.v1_revision_after,
-            "v2_revision": result.v2_revision,
+            "v1_revision_before": visible_v1_before,
+            "v1_revision_after": crate::storage::visible_v1_revision(&config.database_path, &config.profiles)?,
+            "v2_revision": crate::v2_storage::visible_v2_revision(&config.database_path, &config.profiles)?,
             "snapshot_path": result.snapshot_path.to_string_lossy(),
         }),
     })
@@ -994,11 +1119,18 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         &["--dry-run", "--acknowledge-privacy"],
     )?;
     let db_override = options.one_path("--database");
-    let (config, _authorizer) =
+    let (config, authorizer) =
         authorize_direct_collector(&options, db_override.as_deref(), CollectorId::CoreHardware)?;
 
     if options.flag("--dry-run") {
         let results = collect_core_preview(&CorePaths::default());
+        verify_direct_publication_policy(
+            &config,
+            &authorizer,
+            options.flag("--acknowledge-privacy"),
+            options.one("--profile"),
+            false,
+        )?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -1009,11 +1141,28 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
+    let visible_v1_before =
+        crate::storage::visible_v1_revision(&config.database_path, &config.profiles).unwrap_or(0);
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_core_scan(&config.database_path, &observed_at)?;
+    let result = run_core_scan_deferred_snapshot(&config.database_path, &observed_at)?;
+
+    verify_direct_publication_policy(
+        &config,
+        &authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        true,
+    )?;
+    crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+        &config.database_path,
+        &result.snapshot_path,
+        &observed_at,
+        Some(&config.profiles),
+    )
+    .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
         value: json!({
@@ -1024,9 +1173,9 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             "evidence": result.evidence,
             "changes": result.changes,
             "removals": result.removals,
-            "v1_revision_before": result.v1_revision_before,
-            "v1_revision_after": result.v1_revision_after,
-            "v2_revision": result.v2_revision,
+            "v1_revision_before": visible_v1_before,
+            "v1_revision_after": crate::storage::visible_v1_revision(&config.database_path, &config.profiles)?,
+            "v2_revision": crate::v2_storage::visible_v2_revision(&config.database_path, &config.profiles)?,
             "snapshot_path": result.snapshot_path.to_string_lossy(),
         }),
     })

@@ -140,6 +140,229 @@ struct ReconcileSourceOverrides<'a> {
     curl_executable: Option<&'a Path>,
 }
 
+/// Refresh ordinary projections from retained evidence only. Never invokes collectors.
+/// Errors are propagated so a resident cannot mark stale projections as refreshed.
+pub fn refresh_visibility_projections(
+    config: &ObserverConfig,
+    observed_at: &str,
+) -> Result<crate::generated_cleanup::ProfileCleanupReport, ReconcileError> {
+    let mut daily_dates =
+        std::collections::BTreeSet::from([observed_at.get(..10).unwrap_or(observed_at).to_owned()]);
+    let failed = |_| ReconcileError {
+        code: "visibility_projection_refresh_failed",
+    };
+    initialize_v2_extension(&config.database_path).map_err(failed)?;
+    crate::snapshot::publish_current_snapshot_with_profiles(
+        &config.database_path,
+        &config.export_root().join("current-v1.json"),
+        observed_at,
+        Some(&config.profiles),
+    )
+    .map_err(|_| ReconcileError {
+        code: "visibility_projection_refresh_failed",
+    })?;
+    crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+        &config.database_path,
+        &config.export_root().join("current-v2.json"),
+        observed_at,
+        Some(&config.profiles),
+    )
+    .map_err(|_| ReconcileError {
+        code: "visibility_projection_refresh_failed",
+    })?;
+    let mut report = crate::generated_cleanup::prune_disabled_profile_views_with_report(
+        &config.generated_root,
+        &config.profiles,
+    )
+    .map_err(|_| ReconcileError {
+        code: "visibility_projection_refresh_failed",
+    })?;
+    if crate::generated_manifest::validate_generated_root(&config.generated_root, false)
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?
+        .is_some()
+    {
+        // Dated/shared projections can contain multiple profiles. Invalidate managed
+        // copies before rebuilding; modified human copies remain explicit conflicts.
+        let mut session = crate::generated_manifest::GeneratedSession::open(&config.generated_root)
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+        for name in session.manifest().files.keys() {
+            if let Some(day) = name
+                .strip_prefix("Daily/")
+                .and_then(|name| name.strip_suffix(".md"))
+            {
+                if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok() {
+                    daily_dates.insert(day.to_owned());
+                }
+            }
+        }
+        report.removed.extend(
+            session
+                .remove_owned_dir_markdown_for_disabled_profile(
+                    Path::new("Daily"),
+                    None,
+                    "current-visibility-policy",
+                )
+                .map_err(|_| ReconcileError {
+                    code: "visibility_projection_refresh_failed",
+                })?,
+        );
+        for rel in ["Systems/System Provenance.md", "Systems/Setup History.md"] {
+            if let Some(path) = session
+                .remove_owned_relative_file_for_disabled_profile(
+                    Path::new(rel),
+                    None,
+                    "current-visibility-policy",
+                )
+                .map_err(|_| ReconcileError {
+                    code: "visibility_projection_refresh_failed",
+                })?
+            {
+                report.removed.push(path);
+            }
+        }
+        report
+            .privacy_conflicts
+            .extend(session.commit().map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?);
+    }
+    if !config.profiles.is_empty() {
+        let semantic = render_reconciliation_semantic_views_safely_with_profiles(
+            &config.generated_root,
+            &config.database_path,
+            observed_at,
+            Some(&config.profiles),
+        );
+        if semantic.status != "healthy" {
+            return Err(ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            });
+        }
+        crate::computer_map::render_computer_map_canvas_with_profiles(
+            &config.generated_root,
+            &config.profiles,
+        )
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?;
+        if config.profiles.contains(&Profile::Core) {
+            let snapshot = crate::snapshot::build_current_snapshot_with_profiles(
+                &config.database_path,
+                observed_at,
+                Some(&config.profiles),
+            )
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+            let summary = crate::history::summarize_history_with_profiles(
+                &config.database_path,
+                Some(&config.profiles),
+            )
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+            let projects = snapshot["states"]["projects"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let runtimes = snapshot["states"]["runtimes"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            for day in daily_dates {
+                let events = crate::history::list_events_for_date_with_profiles(
+                    &config.database_path,
+                    &day,
+                    Some(&config.profiles),
+                )
+                .map_err(|_| ReconcileError {
+                    code: "visibility_projection_refresh_failed",
+                })?;
+                crate::daily_views::render_daily_views_for_date(
+                    &config.generated_root,
+                    observed_at,
+                    &day,
+                    projects,
+                    runtimes,
+                    &events,
+                    &summary,
+                )
+                .map_err(|_| ReconcileError {
+                    code: "visibility_projection_refresh_failed",
+                })?;
+            }
+            let setup_types = [
+                "software_installed",
+                "software_upgraded",
+                "software_removed",
+                "software_purged",
+                "apt_history_summary",
+            ]
+            .map(str::to_owned);
+            let setup_events = crate::history::list_events_by_types_with_profiles(
+                &config.database_path,
+                &setup_types,
+                20,
+                Some(&config.profiles),
+            )
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+            crate::setup_history_views::render_setup_history_view(
+                &config.generated_root,
+                observed_at,
+                &summary,
+                &setup_events,
+            )
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+            let provenance_events = crate::history::list_events_with_profiles(
+                &config.database_path,
+                30,
+                Some(&config.profiles),
+            )
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+            let coverage: std::collections::BTreeMap<_, _> = snapshot["coverage"]
+                .as_object()
+                .into_iter()
+                .flat_map(|items| items.iter())
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        crate::snapshot::PeriodicCoverageInput {
+                            complete: value["coverage_status"].as_str() == Some("healthy"),
+                            status: value["coverage_status"].as_str().map(str::to_owned),
+                        },
+                    )
+                })
+                .collect();
+            crate::system_provenance_views::render_system_provenance_view(
+                &config.generated_root,
+                observed_at,
+                runtimes,
+                projects,
+                snapshot["states"]["environments"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                &coverage,
+                &provenance_events,
+            )
+            .map_err(|_| ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            })?;
+        }
+    }
+    Ok(report)
+}
+
 pub fn run_reconciliation(
     database_path: &Path,
     config: &ObserverConfig,

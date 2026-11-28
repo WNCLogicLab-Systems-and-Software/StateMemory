@@ -144,6 +144,7 @@ pub struct CollectionAuthorizer {
     policy_revision: u64,
     authorized_profiles: Vec<Profile>,
     invocations: Arc<Mutex<BTreeMap<CollectorId, usize>>>,
+    source_config: Option<(PathBuf, Option<Vec<u8>>)>,
 }
 
 impl CollectionAuthorizer {
@@ -157,7 +158,17 @@ impl CollectionAuthorizer {
             policy_revision: config.policy_revision,
             authorized_profiles: config.profiles.clone(),
             invocations: Arc::new(Mutex::new(BTreeMap::new())),
+            source_config: config
+                .config_path
+                .as_ref()
+                .map(|path| (path.clone(), fs::read(path).ok())),
         })
+    }
+
+    pub fn source_config_unchanged(&self) -> bool {
+        self.source_config
+            .as_ref()
+            .map_or(true, |(path, before)| &fs::read(path).ok() == before)
     }
 
     pub fn policy_revision(&self) -> u64 {

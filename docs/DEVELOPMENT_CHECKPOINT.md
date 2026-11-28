@@ -6,12 +6,13 @@
 - Assignment 01B reviewed baseline commit: `7a17f78e3966a4b007df75221251e7e5633207c0` (Assignment 01 baseline `e6e3e30e9b8666b21642153a5ad3299c979cf54b`)
 - Assignment 01C local candidate (`SM-A02`): `af2abddab507fff62d06ba88f1d8530c6682b19f`
 - Assignment 02A local candidate (`DP-02`, preserving `DP-01`): `c3da87b59dc8c8fdb9c12cd072b336a02f161c27`
-- Assignment 02B local candidate (`DP-03`): this local checkpoint commit on `develop/developer-preview` (proceeding to Assignment 02C before pushing / independent review)
+- Assignment 02B candidate (`DP-03`): `31673d4fb5820784a7dbd50acddb7be4dc1e52a7`
+- Assignment 02C engineering candidate: this commit on `develop/developer-preview`; exact frozen SHA is recorded in the review handoff evidence.
 - Previously independently reviewed candidate: `7a17f78e3966a4b007df75221251e7e5633207c0`
 
 ## Active assignment
 
-Assignment 02B (Historical Evidence Attribution & Visibility — `DP-03`) complete through its engineering exit gate; proceeding to Assignment 02C (Adversarial Privacy Qualification & Scanner). Assignment 03 remains unauthorized.
+Assignment 02C engineering qualification is complete. Stop for independent GPT/Grok review. Assignment 03 remains unauthorized. The owner demo and historical engineering documentation remain blocked from distribution pending separate sanitization.
 
 ### 02A.1 Collection entry-point & collector-to-profile inventory
 
@@ -43,7 +44,7 @@ Assignment 02B (Historical Evidence Attribution & Visibility — `DP-03`) comple
 - **Stale output invalidation & privacy conflicts (`generated_manifest.rs`, `generated_cleanup.rs`, `reconcile.rs`)**: Profile disablement/reconciliation prunes unmodified disabled-profile generated views (`Developer`, `Ai`, `Gaming`, and `Core` when `profiles: []`), refreshes `current-v1.json`/`current-v2.json` and shared `Daily`/`Setup History`/`Views/StateMemory.base` surfaces, and preserves human-modified or unmanifested disabled-profile files with explicit `ConflictKind::DisabledProfilePreservedInHumanFile` privacy conflict reports instead of overwriting user content.
 - **Operational metadata & deferral**: Necessary operational metadata remains non-profile-identifying daemon/health/schema/checkpoint envelope state (`doctor`, `version`, policy lock/revision checks). Destructive deletion or selective erasure of retained SQLite history remains explicitly deferred to Assignment 04.
 
-## Last verified checkpoint (Assignment 02B exit gate)
+## Prior verified checkpoint (Assignment 02B exit gate)
 
 | Command | Result |
 | --- | --- |
@@ -54,6 +55,19 @@ Assignment 02B (Historical Evidence Attribution & Visibility — `DP-03`) comple
 | `env PYTHONPATH=src python3 -m pytest -q tests` | passed inside `verify_local.sh` (`PASS`) |
 
 Note: Assignment 01C (`SM-A02`) remains locally committed at `af2abddab507fff62d06ba88f1d8530c6682b19f` and Assignment 02A at `c3da87b59dc8c8fdb9c12cd072b336a02f161c27`; all Assignment 02 commits will be pushed together after Assignment 02C final qualification. Only `docs/DEVELOPMENT_CHECKPOINT.md` was updated after `verify_local.sh` passed (`PASS=61 FAIL=0 SKIP=0`).
+
+## Assignment 02C qualification checkpoint
+
+- Full verifier: `PASS=63 FAIL=0 SKIP=0`, artifacts `v2/verification/20261128T025458Z` after final source edits.
+- Rust: 348 library tests; 5 attribution/visibility; 5 authorization; 1 lifecycle; 23 manifest safety; 10 adversarial privacy; 2 prior privacy tests. All passed (394 primary tests; subprocess cases are included in their parent suite).
+- Frozen Python V1 regression: 156 passed, 5 subtests passed. Scanner contract: 7 passed.
+- Formatting and strict Clippy (`--all-targets -- -D warnings`) passed inside the verifier.
+- Expanded review-scope scanner: 22 files scanned, zero findings, 11 exact allowlisted synthetic examples/negative fixtures and explicit engineering-location instructions. Broader historical docs/demo audit remains FAIL/distribution-blocked; no values copied into scanner reports.
+- New actual-executable regressions reproduced then corrected resident startup/revocation stale exports, direct single-profile scan disclosure of disabled AI evidence, visible revision counts, in-collector configuration revocation, dry-run no-write behavior, publication failure reporting and authorized historical navigation preservation.
+- Resident refresh is projection-only and precedes startup IPC admission; it preserves SQLite rows and human-modified files. Shared dated/system views rebuild from filtered retained evidence without invoking collectors.
+- The verifier now supplies disposable default paths and a synthetic config before every test. Development guards remain enabled. Serial scheduling avoids existing process-global environment mutations; internal concurrency and multiprocess adversarial cases remain enabled.
+- Auxiliary source review identified and re-reviewed corrections; no introduced P1/P2 finding remained in the final review. This is not independent GPT/Grok or owner acceptance.
+- Coverage inventory, privacy scanner contract, limitations and future planning-only 03A–03C scopes: `docs/v2/PRIVACY_02C_QUALIFICATION.md`.
 
 ## Open findings (canonical identifiers preserved)
 
@@ -71,14 +85,21 @@ No claim of independent acceptance; not all findings are declared closed.
 
 ## Remaining safety limitations
 
-- Pre-existing Assignment 01C filesystem containment limitations stand. Human-modified disabled-profile Obsidian files are preserved rather than deleted, leaving manual review responsibility with the human owner (surfaced via `privacy_conflicts`). Adversarial privacy/boundary suite and privacy leak scanner verification remain for Assignment 02C. Destructive deletion/erasure of retained SQLite history remains deferred to Assignment 04.
+- Pre-existing Assignment 01C filesystem containment limitations stand. Human-modified disabled-profile Obsidian files are preserved rather than deleted, leaving manual review responsibility with the human owner (surfaced via `privacy_conflicts`). Assignment 02C adversarial and scanner behavior gates pass for the documented review scope; existing demo and historical document distribution blockers remain. Revision checks do not establish a kernel transaction with an uncooperative config editor. Destructive deletion/erasure of retained SQLite history remains deferred to Assignment 04.
 
 ## Next authorized action
 
-Proceed to **Assignment 02C** (Adversarial Privacy Qualification & Scanner), then run full Assignment 02A–02C qualification and push to `origin/develop/developer-preview` for independent GPT-6.2 / Grok review. Do not start Assignment 03.
+Submit the frozen qualified Assignments 01C/02A/02B/02C commits on `origin/develop/developer-preview` for independent GPT-6.2 / Grok review. Await review; do not start Assignment 03. Do not distribute the preserved owner demo or historical documentation without separate sanitization.
 
 ## Production restrictions
 
 Do not modify the production binary, database, config, systemd units/timer, runtime sockets, `~/Knowledge/LogicLab`, backups, BEAR/AIOS, or `demo_vault/`. Development only under `/home/dad/Projects/logiclab-statememory-dev` with `STATEMEMORY_DEV=1 STATEMEMORY_ISOLATED=1` and synthetic fixtures. No `sudo`, no merge to `main`, no release, no license decision. See `AGENTS.md`.
 
 Production evidence after qualification: binary SHA-256 `861408e42f14447209709f0bc347044d9a4b393d85351c41cac2bcf045ca65d9` (`size=5223096`, `mtime=1791317427`) unchanged; observer service and scan timer `active`; `~/Knowledge/LogicLab` `mtime=1795677353` unchanged; `demo_vault/` clean in git.
+
+Production protection in this continuation: production binary digest, size and mtime
+and vault-root mtime match the preflight baseline; observer and scan timer remain
+active. Production database mtime advanced while its existing observer stayed
+active, so database byte-for-byte immutability is not claimed. No production write,
+restart, migration, installation or service change was performed. Repository
+privacy was checked live and remains private; `demo_vault/` has no Git changes.

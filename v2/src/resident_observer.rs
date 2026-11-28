@@ -316,13 +316,40 @@ impl ResidentObserver {
         let _ = CollectionAuthorizer::from_config(&self.config, false)?;
         self.rebuild_watches()?;
         let started = Instant::now();
+        // Separate from collector configuration: a queued collection can reload
+        // configuration before the corresponding projections have been refreshed.
+        let mut projected_revision = None;
 
         while !stop.load(Ordering::Acquire) {
             if let Some(policy) = self.policy.clone() {
-                if policy.reload_if_changed() {
-                    self.config = policy.current_config();
-                    self.rebuild_watches()?;
+                policy.reload_if_changed();
+                let mut next = policy.current_config();
+                // Reload can be consumed by ingestion/rendering first. Compare the
+                // applied revision, rather than treating reload's boolean as a broadcast.
+                if projected_revision != Some(next.policy_revision) {
                     let auth = policy.authorizer().ok();
+                    if auth.is_none() {
+                        // Invalid configuration or expanded scope without consent:
+                        // retain history but invalidate all ordinary projections.
+                        next.profiles.clear();
+                        next.profile_selection =
+                            crate::config::ProfileSelection::Explicit(Vec::new());
+                        next.config_path = None;
+                    }
+                    let report =
+                        crate::reconcile::refresh_visibility_projections(&next, &utc_now())
+                            .map_err(|_| {
+                                ResidentObserverError::Unauthorized(
+                                    "policy_projection_refresh_failed".to_owned(),
+                                )
+                            })?;
+                    if !report.privacy_conflicts.is_empty() {
+                        // No private resource names/content in ordinary daemon output.
+                        eprintln!("statememoryd: privacy_conflict_preserved; inspect managed files locally");
+                    }
+                    projected_revision = Some(next.policy_revision);
+                    self.config = next;
+                    self.rebuild_watches()?;
                     self.queue.retain_authorized(auth.as_ref());
                 }
             }

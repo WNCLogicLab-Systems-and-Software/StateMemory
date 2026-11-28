@@ -6,7 +6,7 @@ use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::ipc::{current_uid, secure_runtime_directory, IpcSecurityError};
 use crate::live_server::{LiveEventServer, LiveServerError};
 use crate::resident_observer::{ResidentObserver, ResidentObserverError};
-use crate::snapshot::{publish_current_snapshot_with_profiles, SnapshotError};
+use crate::snapshot::SnapshotError;
 use crate::storage::{
     initialize_database, list_collector_coverage, put_collector_coverage, StorageError,
 };
@@ -150,7 +150,6 @@ pub fn run_resident_service_with_policy(
     let live_socket_path = resolved_runtime_dir.join("live.sock");
     let bear_socket_path = resolved_runtime_dir.join("bear-provenance.sock");
     let control_socket_path = resolved_runtime_dir.join("control.sock");
-    let export_path = config.export_root().join("current-v1.json");
 
     let startup_observed_at = utc_now();
     for collector_key in startup_collectors(&config) {
@@ -169,12 +168,14 @@ pub fn run_resident_service_with_policy(
         }
     }
 
-    publish_current_snapshot_with_profiles(
-        &config.database_path,
-        &export_path,
-        &startup_observed_at,
-        Some(&config.profiles),
-    )?;
+    // Invalidate prior exports before admitting resident IPC consumers.
+    let refresh = crate::reconcile::refresh_visibility_projections(&config, &startup_observed_at)
+        .map_err(|_| {
+        ResidentServiceError::Unauthorized("policy_projection_refresh_failed".to_owned())
+    })?;
+    if !refresh.privacy_conflicts.is_empty() {
+        eprintln!("statememoryd: privacy_conflict_preserved; inspect managed files locally");
+    }
     if authorizer.is_authorized(CollectorId::BearProvenanceIngest) {
         render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
     }

@@ -15,26 +15,54 @@ pub fn render_daily_views(
     events: &[HistoryEvent],
     history_summary: &HistorySummary,
 ) -> std::io::Result<Vec<PathBuf>> {
-    let day_key = observed_at.get(..10).unwrap_or(observed_at);
+    render_daily_views_for_date(
+        generated_root,
+        observed_at,
+        observed_at.get(..10).unwrap_or(observed_at),
+        projects,
+        runtimes,
+        events,
+        history_summary,
+    )
+}
+
+pub fn render_daily_views_for_date(
+    generated_root: &Path,
+    observed_at: &str,
+    day_key: &str,
+    projects: &[Value],
+    runtimes: &[Value],
+    events: &[HistoryEvent],
+    history_summary: &HistorySummary,
+) -> std::io::Result<Vec<PathBuf>> {
     let today_path = generated_root.join("Daily").join("Today.md");
     let dated_path = generated_root.join("Daily").join(format!("{day_key}.md"));
 
-    let markdown = daily_markdown(observed_at, projects, runtimes, events, history_summary);
+    let markdown = daily_markdown(
+        observed_at,
+        day_key,
+        projects,
+        runtimes,
+        events,
+        history_summary,
+    );
     let mut session = crate::generated_manifest::GeneratedSession::open(generated_root)
         .map_err(std::io::Error::from)?;
     let mut generated = Vec::new();
-    let outcome1 = session
-        .stage_file(
-            Path::new("Daily/Today.md"),
-            markdown.as_bytes(),
-            "daily:today",
-            "core",
-            observed_at,
-            true,
-        )
-        .map_err(std::io::Error::from)?;
-    if outcome1.is_managed() {
-        generated.push(today_path);
+    if day_key == observed_at.get(..10).unwrap_or(observed_at) {
+        let outcome1 = session
+            .stage_file(
+                Path::new("Daily/Today.md"),
+                markdown.as_bytes(),
+                "daily:today",
+                "core",
+                observed_at,
+                true,
+            )
+            .map_err(std::io::Error::from)?;
+        if outcome1.is_managed() {
+            generated.push(today_path);
+        }
     }
     let dated_rel = PathBuf::from("Daily").join(format!("{day_key}.md"));
     let outcome2 = session
@@ -57,12 +85,13 @@ pub fn render_daily_views(
 
 fn daily_markdown(
     observed_at: &str,
+    day_key: &str,
     projects: &[Value],
     runtimes: &[Value],
     events: &[HistoryEvent],
     history_summary: &HistorySummary,
 ) -> String {
-    let title = DateTime::<FixedOffset>::parse_from_rfc3339(observed_at)
+    let title = chrono::NaiveDate::parse_from_str(day_key, "%Y-%m-%d")
         .map(|stamp| {
             format!(
                 "{}, {} {}, {}",

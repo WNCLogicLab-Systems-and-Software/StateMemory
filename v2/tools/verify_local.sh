@@ -12,6 +12,27 @@ SUMMARY="$OUT/summary.tsv"
 : >"$REPORT"
 : >"$SUMMARY"
 
+# Defaults used by legacy CLI tests must also stay inside this disposable root.
+# Development guards remain enabled; no production-path exemption is introduced.
+TMP="$(mktemp -d -t statememory-v2-verify-XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/default-state" "$TMP/default-generated" "$TMP/default-projects"
+export STATEMEMORY_DEV=1 STATEMEMORY_ISOLATED=1
+export XDG_STATE_HOME="$TMP/default-state"
+export STATEMEMORY_GENERATED_ROOT="$TMP/default-generated"
+export STATEMEMORY_PROJECTS_ROOT="$TMP/default-projects"
+# Existing unit tests change process-wide environment variables. Serial test
+# scheduling avoids those races; tests' internal thread/process races still run.
+export RUST_TEST_THREADS=1
+cat >"$TMP/verify-config.json" <<'EOF'
+{
+  "profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"],
+  "first_run_notice_acknowledged": true,
+  "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"]
+}
+EOF
+export STATEMEMORY_CONFIG="$TMP/verify-config.json"
+
 PASS=0
 FAIL=0
 SKIP=0
@@ -80,6 +101,24 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 record "Rust toolchain available" PASS
 
+# Mandatory privacy gates fail immediately; failure is never ignored.
+if ! run_step "private-information scanner synthetic contract" python3 "$V2/tools/test_private_information_scan.py"; then
+  log "Mandatory privacy scanner contract failed."
+  exit 1
+fi
+if ! run_step "private-information synthetic fixtures and new qualification artifacts" \
+  python3 "$V2/tools/private_information_scan.py" --root "$ROOT" \
+  --include docs/superpowers/fixtures --include v2/tests/privacy_adversarial_02c.rs \
+  --include docs/v2/PRIVACY_02C_QUALIFICATION.md --include docs/DEVELOPMENT_CHECKPOINT.md \
+  --include v2/src/authorization.rs --include v2/src/cli.rs --include v2/src/daily_views.rs \
+  --include v2/src/reconcile.rs --include v2/src/resident_observer.rs --include v2/src/resident_service.rs \
+  --include v2/tools/private_information_scan.py --include v2/tools/test_private_information_scan.py \
+  --include v2/tools/verify_local.sh \
+  --allowlist "$V2/tools/private_information_allowlist.json"; then
+  log "Mandatory review-scope privacy scan failed."
+  exit 1
+fi
+
 run_step "cargo fmt check" cargo fmt --manifest-path "$V2/Cargo.toml" -- --check || true
 run_step "cargo check locked" cargo check --manifest-path "$V2/Cargo.toml" --locked || true
 run_step "cargo test locked" cargo test --manifest-path "$V2/Cargo.toml" --locked || true
@@ -97,16 +136,7 @@ else
   skip_step "cargo clippy" "clippy component is not installed"
 fi
 
-TMP="$(mktemp -d -t statememory-v2-verify-XXXXXX)"
-trap 'rm -rf "$TMP"' EXIT
-cat >"$TMP/verify-config.json" <<'EOF'
-{
-  "profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"],
-  "first_run_notice_acknowledged": true,
-  "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"]
-}
-EOF
-export STATEMEMORY_CONFIG="$TMP/verify-config.json"
+
 
 if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
   run_step "daemon identity smoke" "$BIN" || true
