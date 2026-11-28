@@ -97,6 +97,17 @@ else
   skip_step "cargo clippy" "clippy component is not installed"
 fi
 
+TMP="$(mktemp -d -t statememory-v2-verify-XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+cat >"$TMP/verify-config.json" <<'EOF'
+{
+  "profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"],
+  "first_run_notice_acknowledged": true,
+  "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"]
+}
+EOF
+export STATEMEMORY_CONFIG="$TMP/verify-config.json"
+
 if (( BUILD_OK == 1 )) && [[ -x "$BIN" ]]; then
   run_step "daemon identity smoke" "$BIN" || true
   run_step "CLI help smoke" "$BIN" help || true
@@ -144,8 +155,6 @@ else
   skip_step "Core preview privacy surface" "debug binary was not built"
 fi
 
-TMP="$(mktemp -d -t statememory-v2-verify-XXXXXX)"
-trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/Projects/demo"
 cat >"$TMP/Projects/demo/Cargo.toml" <<'EOF'
 [package]
@@ -290,6 +299,9 @@ context.write_text(
 config.write_text(
     json.dumps(
         {
+            "profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
+            "first_run_notice_acknowledged": True,
+            "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
             "provenance": {
                 "runtime_managers": {
                     "nvm": {"enabled": False},
@@ -737,6 +749,9 @@ projects.mkdir(parents=True)
 config.write_text(
     json.dumps(
         {
+            "profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
+            "first_run_notice_acknowledged": True,
+            "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
             "provenance": {
                 "runtime_managers": {
                     "nvm": {"enabled": False},
@@ -821,6 +836,9 @@ projects.mkdir(parents=True)
 config.write_text(
     json.dumps(
         {
+            "profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
+            "first_run_notice_acknowledged": True,
+            "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
             "provenance": {
                 "runtime_managers": {
                     "nvm": {"enabled": False},
@@ -915,6 +933,9 @@ fake_python.chmod(0o755)
 config.write_text(
     json.dumps(
         {
+            "profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
+            "first_run_notice_acknowledged": True,
+            "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
             "provenance": {
                 "runtime_managers": {
                     "nvm": {"enabled": False},
@@ -1022,6 +1043,9 @@ projects.mkdir(parents=True)
 config.write_text(
     json.dumps(
         {
+            "profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
+            "first_run_notice_acknowledged": True,
+            "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
             "provenance": {
                 "runtime_managers": {
                     "nvm": {"enabled": False},
@@ -1130,6 +1154,9 @@ projects.mkdir(parents=True)
 config.write_text(
     json.dumps(
         {
+            "profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
+            "first_run_notice_acknowledged": True,
+            "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop"],
             "provenance": {
                 "runtime_managers": {
                     "nvm": {"enabled": False},

@@ -1,0 +1,375 @@
+use crate::config::{
+    enforce_privacy_consent, load_observer_config, ObserverConfig, ProfileSelection,
+};
+use crate::profile::Profile;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CollectorId {
+    CoreHardware,
+    CoreOs,
+    CoreStorage,
+    CoreGraphics,
+    CoreDisplays,
+    CoreAptHistory,
+    V1CompatibilityScan,
+    LiveProjects,
+    LiveProjectDescriptors,
+    LiveProjectPythonEnvs,
+    LiveNvm,
+    LiveUv,
+    LiveRustup,
+    DeveloperDescriptorsV2,
+    ToolchainContextV2,
+    PersonalDesktopContextV2,
+    LocalAiV2,
+    BearProvenanceIngest,
+    GamingV2,
+    WorkV2,
+}
+
+impl CollectorId {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CoreHardware => "core-hardware",
+            Self::CoreOs => "core-os",
+            Self::CoreStorage => "core-storage",
+            Self::CoreGraphics => "core-graphics",
+            Self::CoreDisplays => "core-displays",
+            Self::CoreAptHistory => "core-apt-history",
+            Self::V1CompatibilityScan => "v1-compatibility-scan",
+            Self::LiveProjects => "projects",
+            Self::LiveProjectDescriptors => "project-descriptors",
+            Self::LiveProjectPythonEnvs => "project-python-environments",
+            Self::LiveNvm => "nvm",
+            Self::LiveUv => "uv",
+            Self::LiveRustup => "rustup",
+            Self::DeveloperDescriptorsV2 => "developer-v2",
+            Self::ToolchainContextV2 => "toolchain-v2",
+            Self::PersonalDesktopContextV2 => "context-v2",
+            Self::LocalAiV2 => "local-ai-v2",
+            Self::BearProvenanceIngest => "bear-provenance-ingest",
+            Self::GamingV2 => "gaming-v2",
+            Self::WorkV2 => "work-v2",
+        }
+    }
+
+    pub const fn authorizing_profiles(self) -> &'static [Profile] {
+        match self {
+            Self::CoreHardware
+            | Self::CoreOs
+            | Self::CoreStorage
+            | Self::CoreGraphics
+            | Self::CoreDisplays
+            | Self::CoreAptHistory => &[Profile::Core],
+            Self::V1CompatibilityScan
+            | Self::LiveProjects
+            | Self::LiveProjectDescriptors
+            | Self::LiveProjectPythonEnvs
+            | Self::LiveNvm
+            | Self::LiveUv
+            | Self::LiveRustup
+            | Self::DeveloperDescriptorsV2
+            | Self::ToolchainContextV2 => &[Profile::Developer],
+            Self::PersonalDesktopContextV2 => &[Profile::PersonalDesktop],
+            Self::LocalAiV2 | Self::BearProvenanceIngest => &[Profile::Ai],
+            Self::GamingV2 => &[Profile::Gaming],
+            Self::WorkV2 => &[Profile::Work],
+        }
+    }
+
+    pub fn from_live_key(key: &str) -> Option<Self> {
+        match key {
+            "projects" => Some(Self::LiveProjects),
+            "project-descriptors" => Some(Self::LiveProjectDescriptors),
+            "project-python-environments" => Some(Self::LiveProjectPythonEnvs),
+            "nvm" => Some(Self::LiveNvm),
+            "uv" => Some(Self::LiveUv),
+            "rustup" => Some(Self::LiveRustup),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthorizationError {
+    ConsentRequired(String),
+    ProfileDisabled {
+        collector: &'static str,
+        required_profiles: Vec<Profile>,
+    },
+    PolicyRevisionMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    PolicyInvalid(String),
+}
+
+impl fmt::Display for AuthorizationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConsentRequired(msg) => formatter.write_str(msg),
+            Self::ProfileDisabled {
+                collector,
+                required_profiles,
+            } => {
+                let req = required_profiles
+                    .iter()
+                    .map(|p| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    formatter,
+                    "collector '{collector}' is unauthorized because required profile(s) [{req}] are disabled"
+                )
+            }
+            Self::PolicyRevisionMismatch { expected, actual } => write!(
+                formatter,
+                "collection policy revision changed during operation (expected {expected}, got {actual})"
+            ),
+            Self::PolicyInvalid(msg) => write!(formatter, "invalid collection policy: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AuthorizationError {}
+
+/// Single authoritative policy decision & invocation accounting gate for all observation entry points.
+#[derive(Debug, Clone)]
+pub struct CollectionAuthorizer {
+    policy_revision: u64,
+    authorized_profiles: Vec<Profile>,
+    invocations: Arc<Mutex<BTreeMap<CollectorId, usize>>>,
+}
+
+impl CollectionAuthorizer {
+    pub fn from_config(
+        config: &ObserverConfig,
+        cli_acknowledged: bool,
+    ) -> Result<Self, AuthorizationError> {
+        enforce_privacy_consent(config, cli_acknowledged)
+            .map_err(|err| AuthorizationError::ConsentRequired(err.to_string()))?;
+        Ok(Self {
+            policy_revision: config.policy_revision,
+            authorized_profiles: config.profiles.clone(),
+            invocations: Arc::new(Mutex::new(BTreeMap::new())),
+        })
+    }
+
+    pub fn policy_revision(&self) -> u64 {
+        self.policy_revision
+    }
+
+    pub fn authorized_profiles(&self) -> &[Profile] {
+        &self.authorized_profiles
+    }
+
+    pub fn verify_policy_revision(&self, current_revision: u64) -> Result<(), AuthorizationError> {
+        if self.policy_revision != current_revision {
+            return Err(AuthorizationError::PolicyRevisionMismatch {
+                expected: self.policy_revision,
+                actual: current_revision,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn is_authorized(&self, collector: CollectorId) -> bool {
+        collector
+            .authorizing_profiles()
+            .iter()
+            .any(|p| self.authorized_profiles.contains(p))
+    }
+
+    pub fn authorize(&self, collector: CollectorId) -> Result<Vec<Profile>, AuthorizationError> {
+        let active_scope: Vec<Profile> = collector
+            .authorizing_profiles()
+            .iter()
+            .copied()
+            .filter(|p| self.authorized_profiles.contains(p))
+            .collect();
+        if active_scope.is_empty() {
+            return Err(AuthorizationError::ProfileDisabled {
+                collector: collector.as_str(),
+                required_profiles: collector.authorizing_profiles().to_vec(),
+            });
+        }
+        let mut counts = self.invocations.lock().unwrap();
+        *counts.entry(collector).or_insert(0) += 1;
+        Ok(active_scope)
+    }
+
+    /// Authorizes a shared collector strictly within the intersection of `candidate_profiles`
+    /// and the currently authorized profiles. Never implicitly authorizes unenabled profiles.
+    pub fn authorize_shared(
+        &self,
+        collector_name: &'static str,
+        candidate_profiles: &[Profile],
+    ) -> Result<Vec<Profile>, AuthorizationError> {
+        let mut active_scope = Vec::new();
+        for &p in candidate_profiles {
+            if self.authorized_profiles.contains(&p) && !active_scope.contains(&p) {
+                active_scope.push(p);
+            }
+        }
+        if active_scope.is_empty() {
+            return Err(AuthorizationError::ProfileDisabled {
+                collector: collector_name,
+                required_profiles: candidate_profiles.to_vec(),
+            });
+        }
+        Ok(active_scope)
+    }
+
+    pub fn invocation_count(&self, collector: CollectorId) -> usize {
+        self.invocations
+            .lock()
+            .unwrap()
+            .get(&collector)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn total_invocations(&self) -> usize {
+        self.invocations.lock().unwrap().values().sum()
+    }
+
+    pub fn invocation_counts(&self) -> BTreeMap<CollectorId, usize> {
+        self.invocations.lock().unwrap().clone()
+    }
+}
+
+#[derive(Debug)]
+struct PolicyInner {
+    config: ObserverConfig,
+    cli_acknowledged: bool,
+    config_path: Option<PathBuf>,
+    database_override: Option<PathBuf>,
+    projects_override: Option<PathBuf>,
+    generated_override: Option<PathBuf>,
+    last_raw_bytes: Option<Vec<u8>>,
+    policy_error: Option<String>,
+}
+
+/// Thread-safe, reloadable collection policy state for resident daemon components.
+#[derive(Debug)]
+pub struct SharedPolicyState {
+    inner: RwLock<PolicyInner>,
+}
+
+impl SharedPolicyState {
+    pub fn new(
+        config: ObserverConfig,
+        cli_acknowledged: bool,
+        database_override: Option<PathBuf>,
+        projects_override: Option<PathBuf>,
+        generated_override: Option<PathBuf>,
+    ) -> Result<Self, AuthorizationError> {
+        let _ = CollectionAuthorizer::from_config(&config, cli_acknowledged)?;
+        let config_path = config.config_path.clone();
+        let last_raw_bytes = config_path
+            .as_ref()
+            .filter(|p| p.is_file())
+            .and_then(|p| fs::read(p).ok());
+        Ok(Self {
+            inner: RwLock::new(PolicyInner {
+                config,
+                cli_acknowledged,
+                config_path,
+                database_override,
+                projects_override,
+                generated_override,
+                last_raw_bytes,
+                policy_error: None,
+            }),
+        })
+    }
+
+    /// Checks whether the backing config file changed on disk and reloads it atomically.
+    /// Returns `true` if effective policy changed (including failing closed on invalid config).
+    pub fn reload_if_changed(&self) -> bool {
+        let (path, prev_bytes, db_ov, proj_ov, gen_ov, prev_rev) = {
+            let guard = self.inner.read().unwrap();
+            let Some(ref path) = guard.config_path else {
+                return false;
+            };
+            (
+                path.clone(),
+                guard.last_raw_bytes.clone(),
+                guard.database_override.clone(),
+                guard.projects_override.clone(),
+                guard.generated_override.clone(),
+                guard.config.policy_revision,
+            )
+        };
+
+        let current_bytes = if path.exists() {
+            match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(err) => {
+                    let mut guard = self.inner.write().unwrap();
+                    guard.config.profiles = Vec::new();
+                    guard.config.profile_selection = ProfileSelection::Explicit(Vec::new());
+                    guard.config.policy_revision = guard.config.policy_revision.wrapping_add(1);
+                    guard.policy_error = Some(err.to_string());
+                    return true;
+                }
+            }
+        } else {
+            None
+        };
+
+        if current_bytes == prev_bytes {
+            return false;
+        }
+
+        let mut guard = self.inner.write().unwrap();
+        if current_bytes == guard.last_raw_bytes {
+            return false;
+        }
+        guard.last_raw_bytes = current_bytes;
+
+        match load_observer_config(
+            Some(&path),
+            db_ov.as_deref(),
+            proj_ov.as_deref(),
+            gen_ov.as_deref(),
+            None,
+        ) {
+            Ok(new_cfg) => {
+                let changed = new_cfg.policy_revision != prev_rev || guard.policy_error.is_some();
+                guard.config = new_cfg;
+                guard.policy_error = None;
+                changed
+            }
+            Err(err) => {
+                // Fail closed on malformed/unreadable config reload
+                guard.config.profiles = Vec::new();
+                guard.config.profile_selection = ProfileSelection::Explicit(Vec::new());
+                guard.config.policy_revision = guard.config.policy_revision.wrapping_add(1);
+                guard.policy_error = Some(err.to_string());
+                true
+            }
+        }
+    }
+
+    pub fn authorizer(&self) -> Result<CollectionAuthorizer, AuthorizationError> {
+        let guard = self.inner.read().unwrap();
+        if let Some(ref err) = guard.policy_error {
+            return Err(AuthorizationError::PolicyInvalid(err.clone()));
+        }
+        CollectionAuthorizer::from_config(&guard.config, guard.cli_acknowledged)
+    }
+
+    pub fn current_config(&self) -> ObserverConfig {
+        self.inner.read().unwrap().config.clone()
+    }
+
+    pub fn policy_revision(&self) -> u64 {
+        self.inner.read().unwrap().config.policy_revision
+    }
+}

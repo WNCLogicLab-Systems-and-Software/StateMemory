@@ -1,3 +1,4 @@
+use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
 use crate::collectors::descriptor::collect_project_descriptors;
 use crate::collectors::project::collect_projects;
 use crate::collectors::runtime::{
@@ -70,6 +71,7 @@ pub enum ScanError {
     ProjectMetadata(ProjectMetadataError),
     View(std::io::Error),
     Lock(crate::database_lock::DatabaseLockError),
+    Unauthorized(String),
 }
 
 impl fmt::Display for ScanError {
@@ -80,11 +82,18 @@ impl fmt::Display for ScanError {
             Self::ProjectMetadata(error) => write!(formatter, "{error}"),
             Self::View(error) => write!(formatter, "{error}"),
             Self::Lock(error) => write!(formatter, "{error}"),
+            Self::Unauthorized(message) => formatter.write_str(message),
         }
     }
 }
 
 impl std::error::Error for ScanError {}
+
+impl From<AuthorizationError> for ScanError {
+    fn from(value: AuthorizationError) -> Self {
+        Self::Unauthorized(value.to_string())
+    }
+}
 
 impl From<StorageError> for ScanError {
     fn from(value: StorageError) -> Self {
@@ -120,22 +129,41 @@ pub fn preview_scan(config: &ObserverConfig, runtime_search_path: Option<&str>) 
     preview_scan_with_specs(config, runtime_search_path, DEFAULT_RUNTIME_SPECS)
 }
 
+pub fn preview_scan_with_authorizer(
+    config: &ObserverConfig,
+    runtime_search_path: Option<&str>,
+    authorizer: &CollectionAuthorizer,
+) -> ScanResult {
+    preview_scan_with_specs_authorized(
+        config,
+        runtime_search_path,
+        DEFAULT_RUNTIME_SPECS,
+        authorizer,
+    )
+}
+
 pub fn preview_scan_with_specs(
     config: &ObserverConfig,
     runtime_search_path: Option<&str>,
     runtime_specs: &[RuntimeSpec],
 ) -> ScanResult {
-    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
-        return ScanResult {
-            projects: 0,
-            runtimes: 0,
-            changes: 0,
-            dry_run: true,
-            generated_files: 0,
-            project_environments: 0,
-            project_descriptors: 0,
-            coverage: BTreeMap::new(),
-        };
+    let Ok(authorizer) = CollectionAuthorizer::from_config(config, false) else {
+        return empty_scan_result(true);
+    };
+    preview_scan_with_specs_authorized(config, runtime_search_path, runtime_specs, &authorizer)
+}
+
+pub fn preview_scan_with_specs_authorized(
+    config: &ObserverConfig,
+    runtime_search_path: Option<&str>,
+    runtime_specs: &[RuntimeSpec],
+    authorizer: &CollectionAuthorizer,
+) -> ScanResult {
+    if authorizer
+        .authorize(CollectorId::V1CompatibilityScan)
+        .is_err()
+    {
+        return empty_scan_result(true);
     }
 
     let project_result = collect_projects(&config.projects_root);
@@ -184,18 +212,50 @@ pub fn preview_scan_with_specs(
     }
 }
 
+fn empty_scan_result(dry_run: bool) -> ScanResult {
+    ScanResult {
+        projects: 0,
+        runtimes: 0,
+        changes: 0,
+        dry_run,
+        generated_files: 0,
+        project_environments: 0,
+        project_descriptors: 0,
+        coverage: BTreeMap::new(),
+    }
+}
+
 pub fn run_scan(
     database_path: &Path,
     config: &ObserverConfig,
     observed_at: &str,
     runtime_search_path: Option<&str>,
 ) -> Result<ScanResult, ScanError> {
-    run_scan_with_specs(
+    let authorizer = CollectionAuthorizer::from_config(config, false)?;
+    run_scan_with_specs_authorized(
         database_path,
         config,
         observed_at,
         runtime_search_path,
         DEFAULT_RUNTIME_SPECS,
+        &authorizer,
+    )
+}
+
+pub fn run_scan_with_authorizer(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    authorizer: &CollectionAuthorizer,
+) -> Result<ScanResult, ScanError> {
+    run_scan_with_specs_authorized(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        DEFAULT_RUNTIME_SPECS,
+        authorizer,
     )
 }
 
@@ -206,19 +266,32 @@ pub fn run_scan_with_specs(
     runtime_search_path: Option<&str>,
     runtime_specs: &[RuntimeSpec],
 ) -> Result<ScanResult, ScanError> {
+    let authorizer = CollectionAuthorizer::from_config(config, false)?;
+    run_scan_with_specs_authorized(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        runtime_specs,
+        &authorizer,
+    )
+}
+
+pub fn run_scan_with_specs_authorized(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    runtime_specs: &[RuntimeSpec],
+    authorizer: &CollectionAuthorizer,
+) -> Result<ScanResult, ScanError> {
     let _op_lock = crate::database_lock::acquire_operation_lock(database_path)?;
-    if !config.is_profile_enabled(crate::profile::Profile::Developer) {
+    if authorizer
+        .authorize(CollectorId::V1CompatibilityScan)
+        .is_err()
+    {
         initialize_database(database_path)?;
-        return Ok(ScanResult {
-            projects: 0,
-            runtimes: 0,
-            changes: 0,
-            dry_run: false,
-            generated_files: 0,
-            project_environments: 0,
-            project_descriptors: 0,
-            coverage: BTreeMap::new(),
-        });
+        return Ok(empty_scan_result(false));
     }
 
     let project_metadata = if config.project_metadata_path.exists() {
@@ -812,7 +885,14 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: crate::config::ProfileSelection::Explicit(
+                crate::profile::ALL_PROFILES.to_vec(),
+            ),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         }
     }
 

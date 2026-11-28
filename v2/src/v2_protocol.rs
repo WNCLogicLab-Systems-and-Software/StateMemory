@@ -122,7 +122,7 @@ fn validate_profiles(value: &Value) -> Result<(), V2ProtocolError> {
     let profiles = value
         .as_array()
         .ok_or_else(|| V2ProtocolError::field("invalid_type", "profiles"))?;
-    if profiles.is_empty() || profiles.len() > 8 {
+    if profiles.len() > 8 {
         return Err(V2ProtocolError::field("invalid_profiles", "profiles"));
     }
 

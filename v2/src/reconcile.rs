@@ -1,8 +1,9 @@
+use crate::authorization::{CollectionAuthorizer, CollectorId};
 use crate::bear_views::render_bear_views_safely;
 use crate::collectors::context::default_context_snapshot_path;
 #[cfg(test)]
 use crate::collectors::core::CorePaths;
-use crate::config::ObserverConfig;
+use crate::config::{load_observer_config, ObserverConfig};
 use crate::context_scan::{run_context_scan_deferred_snapshot, ContextScanResult};
 #[cfg(test)]
 use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
@@ -10,10 +11,11 @@ use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanR
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::local_ai_scan::{run_local_ai_scan_deferred_snapshot, LocalAiScanResult};
 use crate::obsidian_semantics::render_reconciliation_semantic_views_safely_with_profiles;
-use crate::scan::{run_scan, ScanResult};
+use crate::scan::{run_scan_with_authorizer, ScanResult};
+use crate::storage::initialize_database;
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
-use crate::v2_storage::v2_current_revision;
+use crate::v2_storage::{initialize_v2_extension, v2_current_revision};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -137,6 +139,24 @@ pub fn run_reconciliation(
     )
 }
 
+pub fn run_reconciliation_with_authorizer(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    authorizer: &CollectionAuthorizer,
+) -> Result<ReconciliationResult, ReconcileError> {
+    run_reconciliation_with_overrides_authorized(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        None,
+        None,
+        authorizer,
+    )
+}
+
 pub fn run_reconciliation_with_mise(
     database_path: &Path,
     config: &ObserverConfig,
@@ -162,6 +182,30 @@ pub fn run_reconciliation_with_overrides(
     mise_executable: Option<&Path>,
     context_snapshot_path: Option<&Path>,
 ) -> Result<ReconciliationResult, ReconcileError> {
+    let authorizer =
+        CollectionAuthorizer::from_config(config, false).map_err(|_| ReconcileError {
+            code: "privacy_consent_required",
+        })?;
+    run_reconciliation_with_overrides_authorized(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        mise_executable,
+        context_snapshot_path,
+        &authorizer,
+    )
+}
+
+pub fn run_reconciliation_with_overrides_authorized(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    mise_executable: Option<&Path>,
+    context_snapshot_path: Option<&Path>,
+    authorizer: &CollectionAuthorizer,
+) -> Result<ReconciliationResult, ReconcileError> {
     run_reconciliation_with_core(
         database_path,
         config,
@@ -172,6 +216,7 @@ pub fn run_reconciliation_with_overrides(
             context_snapshot_path,
             curl_executable: None,
         },
+        authorizer,
         run_core_scan_deferred_snapshot,
     )
 }
@@ -182,6 +227,7 @@ fn run_reconciliation_with_core<F>(
     observed_at: &str,
     runtime_search_path: Option<&str>,
     overrides: ReconcileSourceOverrides<'_>,
+    authorizer: &CollectionAuthorizer,
     core_runner: F,
 ) -> Result<ReconciliationResult, ReconcileError>
 where
@@ -197,21 +243,53 @@ where
         }
     })?;
 
-    let mut compatibility = if config.is_profile_enabled(crate::profile::Profile::Developer) {
-        match run_scan(database_path, config, observed_at, runtime_search_path) {
-            Ok(result) => {
-                let bear_generated_files =
-                    render_bear_views_safely(&config.generated_root, database_path, observed_at)
-                        .len();
-                AdapterOutcome::healthy(v1_metrics(&result, bear_generated_files))
-            }
+    if authorizer.authorized_profiles().is_empty() {
+        initialize_database(database_path).map_err(|_| ReconcileError {
+            code: "database_init_failed",
+        })?;
+        initialize_v2_extension(database_path).map_err(|_| ReconcileError {
+            code: "database_init_failed",
+        })?;
+    }
+
+    let mut compatibility = if authorizer
+        .authorize(CollectorId::V1CompatibilityScan)
+        .is_ok()
+    {
+        match run_scan_with_authorizer(
+            database_path,
+            config,
+            observed_at,
+            runtime_search_path,
+            authorizer,
+        ) {
+            Ok(result) => AdapterOutcome::healthy(v1_metrics(&result, 0)),
             Err(_) => AdapterOutcome::failed("compatibility_v1_scan_failed"),
         }
     } else {
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let core = if config.is_profile_enabled(crate::profile::Profile::Core) {
+    if authorizer.is_authorized(CollectorId::BearProvenanceIngest) {
+        let bear_generated_files =
+            render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
+        if let Some(metrics) = compatibility
+            .metrics
+            .as_mut()
+            .and_then(Value::as_object_mut)
+        {
+            let generated_files = metrics
+                .get("generated_files")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            metrics.insert(
+                "generated_files".to_owned(),
+                json!(generated_files + bear_generated_files as u64),
+            );
+        }
+    }
+
+    let core = if authorizer.authorize(CollectorId::CoreHardware).is_ok() {
         match core_runner(database_path, observed_at) {
             Ok(result) => AdapterOutcome::healthy(core_metrics(&result)),
             Err(_) => AdapterOutcome::failed("core_v2_scan_failed"),
@@ -220,7 +298,10 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let developer = if config.is_profile_enabled(crate::profile::Profile::Developer) {
+    let developer = if authorizer
+        .authorize(CollectorId::DeveloperDescriptorsV2)
+        .is_ok()
+    {
         match run_developer_scan_deferred_snapshot(database_path, observed_at) {
             Ok(result) => AdapterOutcome::healthy(developer_metrics(&result)),
             Err(_) => AdapterOutcome::failed("developer_v2_scan_failed"),
@@ -229,7 +310,10 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let toolchain = if config.is_profile_enabled(crate::profile::Profile::Developer) {
+    let toolchain = if authorizer
+        .authorize(CollectorId::ToolchainContextV2)
+        .is_ok()
+    {
         match run_toolchain_scan_deferred_snapshot(
             database_path,
             observed_at,
@@ -246,7 +330,10 @@ where
         .context_snapshot_path
         .map(PathBuf::from)
         .unwrap_or_else(default_context_snapshot_path);
-    let context = if config.is_profile_enabled(crate::profile::Profile::PersonalDesktop) {
+    let context = if authorizer
+        .authorize(CollectorId::PersonalDesktopContextV2)
+        .is_ok()
+    {
         match run_context_scan_deferred_snapshot(database_path, &context_snapshot, observed_at) {
             Ok(result) => AdapterOutcome::healthy(context_metrics(&result)),
             Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
@@ -255,7 +342,7 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let local_ai = if config.is_profile_enabled(crate::profile::Profile::Ai) {
+    let local_ai = if authorizer.authorize(CollectorId::LocalAiV2).is_ok() {
         match run_local_ai_scan_deferred_snapshot(
             database_path,
             observed_at,
@@ -268,7 +355,7 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    let gaming = if config.is_profile_enabled(crate::profile::Profile::Gaming) {
+    let gaming = if authorizer.authorize(CollectorId::GamingV2).is_ok() {
         match crate::gaming_scan::run_gaming_scan_deferred_snapshot(database_path, observed_at) {
             Ok(result) => AdapterOutcome::healthy(json!({
                 "evidence": result.evidence,
@@ -280,6 +367,29 @@ where
     } else {
         AdapterOutcome::disabled("profile_disabled")
     };
+
+    if let Some(ref cfg_path) = config.config_path {
+        if cfg_path.exists() {
+            let reloaded = load_observer_config(
+                Some(cfg_path),
+                Some(database_path),
+                Some(&config.projects_root),
+                Some(&config.generated_root),
+                Some(&config.project_metadata_path),
+            )
+            .map_err(|_| ReconcileError {
+                code: "policy_revision_changed",
+            })?;
+            if authorizer
+                .verify_policy_revision(reloaded.policy_revision)
+                .is_err()
+            {
+                return Err(ReconcileError {
+                    code: "policy_revision_changed",
+                });
+            }
+        }
+    }
 
     let semantic = render_reconciliation_semantic_views_safely_with_profiles(
         &config.generated_root,
@@ -323,7 +433,8 @@ where
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
 
-    let v2_snapshot = if core.is_healthy()
+    let v2_snapshot = if authorizer.authorized_profiles().is_empty()
+        || core.is_healthy()
         || developer.is_healthy()
         || toolchain.is_healthy()
         || context.is_healthy()
@@ -405,12 +516,17 @@ fn run_reconciliation_with_core_paths(
     core_paths: &CorePaths,
     overrides: ReconcileSourceOverrides<'_>,
 ) -> Result<ReconciliationResult, ReconcileError> {
+    let authorizer =
+        CollectionAuthorizer::from_config(config, false).map_err(|_| ReconcileError {
+            code: "privacy_consent_required",
+        })?;
     run_reconciliation_with_core(
         database_path,
         config,
         observed_at,
         runtime_search_path,
         overrides,
+        &authorizer,
         |database_path, observed_at| {
             run_core_scan_with_paths_deferred_snapshot(database_path, observed_at, core_paths)
         },
@@ -523,7 +639,14 @@ mod tests {
             project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: crate::config::ProfileSelection::Explicit(
+                crate::profile::ALL_PROFILES.to_vec(),
+            ),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         };
 
         let result = run_reconciliation(&database, &config, "not-a-timestamp", Some(""));
@@ -633,7 +756,14 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: crate::config::ProfileSelection::Explicit(
+                crate::profile::ALL_PROFILES.to_vec(),
+            ),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         };
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);
@@ -731,7 +861,12 @@ mod tests {
             provenance: ProvenanceConfig::default(),
             // Only Core profile is enabled!
             profiles: vec![Profile::Core],
+            profile_selection: crate::config::ProfileSelection::Explicit(vec![Profile::Core]),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(vec![Profile::Core]),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         };
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);

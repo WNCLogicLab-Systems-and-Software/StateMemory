@@ -119,9 +119,24 @@ def run_comparison(
         "--observed-at",
         observed_at,
     ]
-    if config is not None:
-        v1_command.extend(["--config", str(config)])
-        v2_command.extend(["--config", str(config)])
+    effective_config = config
+    if effective_config is None:
+        effective_config = workspace / "shadow-config.json"
+        effective_config.write_text(
+            json.dumps(
+                {
+                    "profiles": ["core", "developer", "ai"],
+                    "first_run_notice_acknowledged": True,
+                    "consented_profiles": ["core", "developer", "ai"],
+                    "project_metadata_path": str(workspace / "missing-projects.json"),
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
+    v1_command.extend(["--config", str(effective_config)])
+    v2_command.extend(["--config", str(effective_config)])
 
     environment = os.environ.copy()
     existing_pythonpath = environment.get("PYTHONPATH", "")

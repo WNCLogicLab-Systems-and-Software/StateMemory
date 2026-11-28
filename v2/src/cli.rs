@@ -1,5 +1,8 @@
 use crate::apt_history::parse_apt_history;
 use crate::apt_logs::{discover_apt_history_logs, read_apt_history_files};
+use crate::authorization::{
+    AuthorizationError, CollectionAuthorizer, CollectorId, SharedPolicyState,
+};
 use crate::bear_views::render_bear_views_safely;
 use crate::checkpoints::{
     compare_project_to_latest_checkpoint, latest_project_checkpoint, record_project_checkpoint,
@@ -9,8 +12,8 @@ use crate::checkpoints::{
 use crate::collectors::context::default_context_snapshot_path;
 use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
 use crate::config::{
-    config_history_start, default_config_path, default_database_path, expand_user_path,
-    load_observer_config, ConfigError,
+    config_history_start, default_database_path, expand_user_path, load_observer_config,
+    ConfigError, ObserverConfig,
 };
 use crate::context_scan::{preview_context_scan, run_context_scan, ContextScanError};
 use crate::core_scan::{run_core_scan, CoreScanError};
@@ -31,9 +34,9 @@ use crate::project_outcome::{
     record_project_outcome, ProjectOutcomeError, ProjectOutcomeKind, ProjectOutcomeRequest,
     ProjectOutcomeStatus,
 };
-use crate::reconcile::run_reconciliation_with_overrides;
+use crate::reconcile::run_reconciliation_with_overrides_authorized;
 use crate::resident_service::ResidentServiceError;
-use crate::scan::{preview_scan, run_scan, ScanError};
+use crate::scan::{preview_scan_with_authorizer, run_scan_with_authorizer, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
 use crate::toolchain_scan::{preview_toolchain_scan, run_toolchain_scan, ToolchainScanError};
@@ -52,6 +55,7 @@ use std::time::SystemTime;
 #[derive(Debug)]
 pub enum CliError {
     Usage(String),
+    Authorization(AuthorizationError),
     Config(ConfigError),
     Storage(StorageError),
     Scan(ScanError),
@@ -73,6 +77,7 @@ impl fmt::Display for CliError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(message) => formatter.write_str(message),
+            Self::Authorization(error) => write!(formatter, "{error}"),
             Self::Config(error) => write!(formatter, "{error}"),
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
@@ -93,6 +98,12 @@ impl fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+impl From<AuthorizationError> for CliError {
+    fn from(value: AuthorizationError) -> Self {
+        Self::Authorization(value)
+    }
+}
 
 impl From<ConfigError> for CliError {
     fn from(value: ConfigError) -> Self {
@@ -236,6 +247,49 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
     }
 }
 
+fn parse_cli_profiles(raw: &str) -> Result<Vec<crate::profile::Profile>, CliError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut list = Vec::new();
+    for part in trimmed.split(',') {
+        let token = part.trim();
+        let parsed = crate::profile::Profile::parse(token)
+            .ok_or_else(|| CliError::Usage(format!("unknown profile: '{token}'")))?;
+        if !list.contains(&parsed) {
+            list.push(parsed);
+        }
+    }
+    Ok(list)
+}
+
+fn apply_cli_profile_override(
+    config: &mut ObserverConfig,
+    raw: Option<&str>,
+) -> Result<(), CliError> {
+    if let Some(prof_str) = raw {
+        config.set_explicit_profiles(parse_cli_profiles(prof_str)?);
+    }
+    Ok(())
+}
+
+fn authorize_direct_collector(
+    options: &ParsedOptions,
+    database_override: Option<&Path>,
+    collector: CollectorId,
+) -> Result<(ObserverConfig, CollectionAuthorizer), CliError> {
+    let config_path = options.one_path("--config");
+    let mut config =
+        load_observer_config(config_path.as_deref(), database_override, None, None, None)?;
+    apply_cli_profile_override(&mut config, options.one("--profile"))?;
+    crate::config::check_first_run_privacy_notice(&config);
+    let authorizer =
+        CollectionAuthorizer::from_config(&config, options.flag("--acknowledge-privacy"))?;
+    authorizer.authorize(collector)?;
+    Ok((config, authorizer))
+}
+
 fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
@@ -255,16 +309,10 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
         }
     } else {
         let profs = if let Some(prof_str) = options.one("--profile") {
-            let mut list = Vec::new();
-            for p in prof_str.split(',') {
-                if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
-                    list.push(parsed);
-                }
-            }
-            Some(list)
+            Some(parse_cli_profiles(prof_str)?)
         } else if let Some(config_path) = options.one_path("--config") {
-            let cfg = load_observer_config(Some(&config_path), None, None, None, None).ok();
-            cfg.map(|c| c.profiles)
+            let cfg = load_observer_config(Some(&config_path), None, None, None, None)?;
+            Some(cfg.profiles)
         } else {
             None
         };
@@ -281,11 +329,19 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database"], &[], &[])?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
-    let result = preview_developer_scan(&database)?;
+    let options = parse_options(
+        args,
+        &["--config", "--database", "--profile"],
+        &[],
+        &["--acknowledge-privacy"],
+    )?;
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) = authorize_direct_collector(
+        &options,
+        db_override.as_deref(),
+        CollectorId::DeveloperDescriptorsV2,
+    )?;
+    let result = preview_developer_scan(&config.database_path)?;
     Ok(CommandOutput {
         value: json!({
             "authority": "observation-only",
@@ -297,13 +353,21 @@ fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError>
 }
 
 fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--observed-at"], &[], &["--dry-run"])?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let options = parse_options(
+        args,
+        &["--config", "--database", "--observed-at", "--profile"],
+        &[],
+        &["--dry-run", "--acknowledge-privacy"],
+    )?;
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) = authorize_direct_collector(
+        &options,
+        db_override.as_deref(),
+        CollectorId::DeveloperDescriptorsV2,
+    )?;
 
     if options.flag("--dry-run") {
-        let result = preview_developer_scan(&database)?;
+        let result = preview_developer_scan(&config.database_path)?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -318,7 +382,7 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_developer_scan(&database, &observed_at)?;
+    let result = run_developer_scan(&config.database_path, &observed_at)?;
 
     Ok(CommandOutput {
         value: json!({
@@ -337,12 +401,20 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_toolchain_preview(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--mise-executable"], &[], &[])?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let options = parse_options(
+        args,
+        &["--config", "--database", "--mise-executable", "--profile"],
+        &[],
+        &["--acknowledge-privacy"],
+    )?;
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) = authorize_direct_collector(
+        &options,
+        db_override.as_deref(),
+        CollectorId::ToolchainContextV2,
+    )?;
     let mise_executable = options.one_path("--mise-executable");
-    let result = preview_toolchain_scan(&database, mise_executable.as_deref())?;
+    let result = preview_toolchain_scan(&config.database_path, mise_executable.as_deref())?;
 
     Ok(CommandOutput {
         value: json!({
@@ -357,17 +429,26 @@ fn execute_toolchain_preview(args: &[String]) -> Result<CommandOutput, CliError>
 fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--database", "--observed-at", "--mise-executable"],
+        &[
+            "--config",
+            "--database",
+            "--observed-at",
+            "--mise-executable",
+            "--profile",
+        ],
         &[],
-        &["--dry-run"],
+        &["--dry-run", "--acknowledge-privacy"],
     )?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) = authorize_direct_collector(
+        &options,
+        db_override.as_deref(),
+        CollectorId::ToolchainContextV2,
+    )?;
     let mise_executable = options.one_path("--mise-executable");
 
     if options.flag("--dry-run") {
-        let result = preview_toolchain_scan(&database, mise_executable.as_deref())?;
+        let result = preview_toolchain_scan(&config.database_path, mise_executable.as_deref())?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -382,7 +463,11 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_toolchain_scan(&database, &observed_at, mise_executable.as_deref())?;
+    let result = run_toolchain_scan(
+        &config.database_path,
+        &observed_at,
+        mise_executable.as_deref(),
+    )?;
 
     Ok(CommandOutput {
         value: json!({
@@ -401,7 +486,14 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_context_preview(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--context-snapshot"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &["--config", "--context-snapshot", "--profile"],
+        &[],
+        &["--acknowledge-privacy"],
+    )?;
+    let (_config, _authorizer) =
+        authorize_direct_collector(&options, None, CollectorId::PersonalDesktopContextV2)?;
     let context_snapshot = options
         .one_path("--context-snapshot")
         .unwrap_or_else(default_context_snapshot_path);
@@ -419,13 +511,22 @@ fn execute_context_preview(args: &[String]) -> Result<CommandOutput, CliError> {
 fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--database", "--context-snapshot", "--observed-at"],
+        &[
+            "--config",
+            "--database",
+            "--context-snapshot",
+            "--observed-at",
+            "--profile",
+        ],
         &[],
-        &["--dry-run"],
+        &["--dry-run", "--acknowledge-privacy"],
     )?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) = authorize_direct_collector(
+        &options,
+        db_override.as_deref(),
+        CollectorId::PersonalDesktopContextV2,
+    )?;
     let context_snapshot = options
         .one_path("--context-snapshot")
         .unwrap_or_else(default_context_snapshot_path);
@@ -445,7 +546,7 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_context_scan(&database, &context_snapshot, &observed_at)?;
+    let result = run_context_scan(&config.database_path, &context_snapshot, &observed_at)?;
 
     Ok(CommandOutput {
         value: json!({
@@ -742,7 +843,16 @@ fn project_checkpoint_to_json(checkpoint: &ProjectCheckpoint) -> Value {
 }
 
 fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--observed-at"], &[], &["--dry-run"])?;
+    let options = parse_options(
+        args,
+        &["--config", "--database", "--observed-at", "--profile"],
+        &[],
+        &["--dry-run", "--acknowledge-privacy"],
+    )?;
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) =
+        authorize_direct_collector(&options, db_override.as_deref(), CollectorId::CoreHardware)?;
+
     if options.flag("--dry-run") {
         let results = collect_core_preview(&CorePaths::default());
         return Ok(CommandOutput {
@@ -755,14 +865,11 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         });
     }
 
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_core_scan(&database, &observed_at)?;
+    let result = run_core_scan(&config.database_path, &observed_at)?;
 
     Ok(CommandOutput {
         value: json!({
@@ -782,11 +889,14 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
-    if !args.is_empty() {
-        return Err(CliError::Usage(
-            "core-preview does not accept options yet".to_owned(),
-        ));
-    }
+    let options = parse_options(
+        args,
+        &["--config", "--profile"],
+        &[],
+        &["--acknowledge-privacy"],
+    )?;
+    let (_config, _authorizer) =
+        authorize_direct_collector(&options, None, CollectorId::CoreHardware)?;
     let results = collect_core_preview(&CorePaths::default());
     Ok(CommandOutput {
         value: json!({
@@ -817,17 +927,11 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
     let profiles = if options.flag("--include-historical-disabled") {
         None
     } else if let Some(prof_str) = options.one("--profile") {
-        let mut list = Vec::new();
-        for p in prof_str.split(',') {
-            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
-                list.push(parsed);
-            }
-        }
-        Some(list)
+        Some(parse_cli_profiles(prof_str)?)
     } else {
         let config_path = options.one_path("--config");
-        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None).ok();
-        cfg.map(|c| c.profiles)
+        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None)?;
+        Some(cfg.profiles)
     };
 
     let summary =
@@ -856,17 +960,11 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
     let profiles = if options.flag("--include-historical-disabled") {
         None
     } else if let Some(prof_str) = options.one("--profile") {
-        let mut list = Vec::new();
-        for p in prof_str.split(',') {
-            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
-                list.push(parsed);
-            }
-        }
-        Some(list)
+        Some(parse_cli_profiles(prof_str)?)
     } else {
         let config_path = options.one_path("--config");
-        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None).ok();
-        cfg.map(|c| c.profiles)
+        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None)?;
+        Some(cfg.profiles)
     };
 
     let summary = crate::history::summarize_history_with_profiles(&database, profiles.as_deref())?;
@@ -909,43 +1007,32 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         project_metadata.as_deref(),
     )?;
 
-    if let Some(prof_str) = options.one("--profile") {
-        let mut profs = Vec::new();
-        for p in prof_str.split(',') {
-            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
-                if !profs.contains(&parsed) {
-                    profs.push(parsed);
-                }
-            }
-        }
-        config.profiles = profs;
-    } else if projects.is_some()
-        && !config
-            .profiles
-            .contains(&crate::profile::Profile::Developer)
-    {
-        config.profiles.push(crate::profile::Profile::Developer);
-    }
+    apply_cli_profile_override(&mut config, options.one("--profile"))?;
     crate::config::check_first_run_privacy_notice(&config);
-    crate::config::enforce_privacy_consent(
-        &config,
-        options.flag("--acknowledge-privacy") || options.flag("--dry-run"),
-    )
-    .map_err(|e| CliError::Usage(e.to_string()))?;
+    let authorizer =
+        CollectionAuthorizer::from_config(&config, options.flag("--acknowledge-privacy"))?;
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
     }
 
     let result = if options.flag("--dry-run") {
-        preview_scan(&config, None)
+        preview_scan_with_authorizer(&config, None, &authorizer)
     } else {
-        run_scan(&config.database_path, &config, &observed_at, None)?
+        run_scan_with_authorizer(
+            &config.database_path,
+            &config,
+            &observed_at,
+            None,
+            &authorizer,
+        )?
     };
-    let bear_generated_files = if result.dry_run {
-        0
-    } else {
+    let bear_generated_files = if !result.dry_run
+        && authorizer.is_authorized(CollectorId::BearProvenanceIngest)
+    {
         render_bear_views_safely(&config.generated_root, &config.database_path, &observed_at).len()
+    } else {
+        0
     };
 
     let coverage = result
@@ -1020,124 +1107,165 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         project_metadata.as_deref(),
     )?;
 
-    if let Some(prof_str) = options.one("--profile") {
-        let mut profs = Vec::new();
-        for p in prof_str.split(',') {
-            if let Some(parsed) = crate::profile::Profile::parse(p.trim()) {
-                if !profs.contains(&parsed) {
-                    profs.push(parsed);
-                }
-            }
-        }
-        config.profiles = profs;
-    } else {
-        if projects.is_some() || mise_executable.is_some() {
-            if !config
-                .profiles
-                .contains(&crate::profile::Profile::Developer)
-            {
-                config.profiles.push(crate::profile::Profile::Developer);
-            }
-            if !config.profiles.contains(&crate::profile::Profile::Ai) {
-                config.profiles.push(crate::profile::Profile::Ai);
-            }
-            if !config.profiles.contains(&crate::profile::Profile::Gaming) {
-                config.profiles.push(crate::profile::Profile::Gaming);
-            }
-        }
-        if options.one_path("--context-snapshot").is_some()
-            && !config
-                .profiles
-                .contains(&crate::profile::Profile::PersonalDesktop)
-        {
-            config
-                .profiles
-                .push(crate::profile::Profile::PersonalDesktop);
-        }
-    }
+    apply_cli_profile_override(&mut config, options.one("--profile"))?;
     crate::config::check_first_run_privacy_notice(&config);
-    crate::config::enforce_privacy_consent(
-        &config,
-        options.flag("--acknowledge-privacy") || options.flag("--dry-run"),
-    )
-    .map_err(|e| CliError::Usage(e.to_string()))?;
+    let authorizer =
+        CollectionAuthorizer::from_config(&config, options.flag("--acknowledge-privacy"))?;
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
     }
 
     if options.flag("--dry-run") {
-        let compatibility = preview_scan(&config, None);
-        let core = collect_core_preview(&CorePaths::default());
-        let developer = if config.database_path.exists() {
-            match preview_developer_scan(&config.database_path) {
-                Ok(result) => json!({
-                    "status": "preview",
-                    "reason_code": null,
-                    "metrics": crate::collectors::developer::developer_preview_to_json(&result),
-                }),
-                Err(_) => json!({
-                    "status": "failed",
-                    "reason_code": "developer_v2_preview_failed",
-                    "metrics": null,
-                }),
-            }
+        let compatibility = preview_scan_with_authorizer(&config, None, &authorizer);
+        let compat_json = if authorizer.is_authorized(CollectorId::V1CompatibilityScan) {
+            let coverage = compatibility
+                .coverage
+                .iter()
+                .map(|(collector, input)| {
+                    (
+                        collector.clone(),
+                        json!({
+                            "complete": input.complete,
+                            "status": input.status,
+                        }),
+                    )
+                })
+                .collect::<Map<_, _>>();
+            json!({
+                "status": "preview",
+                "reason_code": null,
+                "metrics": {
+                    "changes": 0,
+                    "coverage": coverage,
+                    "generated_files": 0,
+                    "project_descriptors": compatibility.project_descriptors,
+                    "project_environments": compatibility.project_environments,
+                    "projects": compatibility.projects,
+                    "runtimes": compatibility.runtimes,
+                },
+            })
         } else {
             json!({
-                "status": "skipped",
-                "reason_code": "database_absent",
+                "status": "disabled",
+                "reason_code": "profile_disabled",
                 "metrics": null,
             })
         };
 
-        let toolchain = if config.database_path.exists() {
-            match preview_toolchain_scan(&config.database_path, mise_executable.as_deref()) {
-                Ok(result) => json!({
-                    "status": "preview",
-                    "reason_code": null,
-                    "metrics": crate::collectors::toolchain::toolchain_preview_to_json(&result),
-                }),
-                Err(_) => json!({
-                    "status": "failed",
-                    "reason_code": "toolchain_v2_preview_failed",
-                    "metrics": null,
-                }),
-            }
+        let core_json = if authorizer.authorize(CollectorId::CoreHardware).is_ok() {
+            let core = collect_core_preview(&CorePaths::default());
+            json!({
+                "status": "preview",
+                "reason_code": null,
+                "metrics": {
+                    "collectors": preview_to_json(&core),
+                },
+            })
         } else {
             json!({
-                "status": "skipped",
-                "reason_code": "database_absent",
+                "status": "disabled",
+                "reason_code": "profile_disabled",
                 "metrics": null,
             })
         };
 
-        let context_result = preview_context_scan(&context_snapshot);
-        let context = json!({
-            "status": "preview",
-            "reason_code": null,
-            "metrics": crate::collectors::context::context_preview_to_json(&context_result),
-        });
-
-        let local_ai_result = preview_local_ai_scan(None);
-        let local_ai = json!({
-            "status": "preview",
-            "reason_code": null,
-            "metrics": crate::collectors::local_ai::local_ai_preview_to_json(&local_ai_result),
-        });
-
-        let coverage = compatibility
-            .coverage
-            .iter()
-            .map(|(collector, input)| {
-                (
-                    collector.clone(),
-                    json!({
-                        "complete": input.complete,
-                        "status": input.status,
+        let developer = if authorizer
+            .authorize(CollectorId::DeveloperDescriptorsV2)
+            .is_ok()
+        {
+            if config.database_path.exists() {
+                match preview_developer_scan(&config.database_path) {
+                    Ok(result) => json!({
+                        "status": "preview",
+                        "reason_code": null,
+                        "metrics": crate::collectors::developer::developer_preview_to_json(&result),
                     }),
-                )
+                    Err(_) => json!({
+                        "status": "failed",
+                        "reason_code": "developer_v2_preview_failed",
+                        "metrics": null,
+                    }),
+                }
+            } else {
+                json!({
+                    "status": "skipped",
+                    "reason_code": "database_absent",
+                    "metrics": null,
+                })
+            }
+        } else {
+            json!({
+                "status": "disabled",
+                "reason_code": "profile_disabled",
+                "metrics": null,
             })
-            .collect::<Map<_, _>>();
+        };
+
+        let toolchain = if authorizer
+            .authorize(CollectorId::ToolchainContextV2)
+            .is_ok()
+        {
+            if config.database_path.exists() {
+                match preview_toolchain_scan(&config.database_path, mise_executable.as_deref()) {
+                    Ok(result) => json!({
+                        "status": "preview",
+                        "reason_code": null,
+                        "metrics": crate::collectors::toolchain::toolchain_preview_to_json(&result),
+                    }),
+                    Err(_) => json!({
+                        "status": "failed",
+                        "reason_code": "toolchain_v2_preview_failed",
+                        "metrics": null,
+                    }),
+                }
+            } else {
+                json!({
+                    "status": "skipped",
+                    "reason_code": "database_absent",
+                    "metrics": null,
+                })
+            }
+        } else {
+            json!({
+                "status": "disabled",
+                "reason_code": "profile_disabled",
+                "metrics": null,
+            })
+        };
+
+        let context = if authorizer
+            .authorize(CollectorId::PersonalDesktopContextV2)
+            .is_ok()
+        {
+            let context_result = preview_context_scan(&context_snapshot);
+            json!({
+                "status": "preview",
+                "reason_code": null,
+                "metrics": crate::collectors::context::context_preview_to_json(&context_result),
+            })
+        } else {
+            json!({
+                "status": "disabled",
+                "reason_code": "profile_disabled",
+                "metrics": null,
+            })
+        };
+
+        let local_ai = if authorizer.authorize(CollectorId::LocalAiV2).is_ok() {
+            let local_ai_result = preview_local_ai_scan(None);
+            json!({
+                "status": "preview",
+                "reason_code": null,
+                "metrics": crate::collectors::local_ai::local_ai_preview_to_json(&local_ai_result),
+            })
+        } else {
+            json!({
+                "status": "disabled",
+                "reason_code": "profile_disabled",
+                "metrics": null,
+            })
+        };
 
         return Ok(CommandOutput {
             value: json!({
@@ -1145,26 +1273,8 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
                 "persisted": false,
                 "overall_status": "preview",
                 "adapters": {
-                    "compatibility-v1": {
-                        "status": "preview",
-                        "reason_code": null,
-                        "metrics": {
-                            "changes": 0,
-                            "coverage": coverage,
-                            "generated_files": 0,
-                            "project_descriptors": compatibility.project_descriptors,
-                            "project_environments": compatibility.project_environments,
-                            "projects": compatibility.projects,
-                            "runtimes": compatibility.runtimes,
-                        },
-                    },
-                    "core-v2": {
-                        "status": "preview",
-                        "reason_code": null,
-                        "metrics": {
-                            "collectors": preview_to_json(&core),
-                        },
-                    },
+                    "compatibility-v1": compat_json,
+                    "core-v2": core_json,
                     "developer-v2": developer,
                     "toolchain-v2": toolchain,
                     "context-v2": context,
@@ -1206,13 +1316,14 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         }
     }
 
-    let result = run_reconciliation_with_overrides(
+    let result = run_reconciliation_with_overrides_authorized(
         &config.database_path,
         &config,
         &observed_at,
         None,
         mise_executable.as_deref(),
         Some(&context_snapshot),
+        &authorizer,
     )
     .map_err(|error| CliError::Usage(error.to_string()))?;
     Ok(CommandOutput {
@@ -1230,17 +1341,20 @@ fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
             "--utc-offset",
             "--history-start",
             "--recorded-at",
+            "--profile",
         ],
         &["--apt-log"],
-        &["--dry-run"],
+        &["--dry-run", "--acknowledge-privacy"],
     )?;
 
-    let config_path = options
-        .one_path("--config")
-        .or_else(|| Some(default_config_path()));
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let db_override = options.one_path("--database");
+    let (config, _authorizer) = authorize_direct_collector(
+        &options,
+        db_override.as_deref(),
+        CollectorId::CoreAptHistory,
+    )?;
+    let config_path = options.one_path("--config").or(config.config_path.clone());
+    let database = config.database_path;
     let history_start = options
         .one("--history-start")
         .map(ToOwned::to_owned)
@@ -1370,6 +1484,7 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
             "--projects-root",
             "--generated-root",
             "--runtime-dir",
+            "--profile",
         ],
         &[],
         &["--acknowledge-privacy"],
@@ -1381,7 +1496,7 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
     let generated = options.one_path("--generated-root");
     let runtime_dir = options.one_path("--runtime-dir");
 
-    let config = load_observer_config(
+    let mut config = load_observer_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
@@ -1389,14 +1504,21 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
         None,
     )?;
 
-    crate::config::enforce_privacy_consent(&config, options.flag("--acknowledge-privacy"))
-        .map_err(|e| CliError::Usage(e.to_string()))?;
+    apply_cli_profile_override(&mut config, options.one("--profile"))?;
+    crate::config::check_first_run_privacy_notice(&config);
+    let policy = std::sync::Arc::new(SharedPolicyState::new(
+        config,
+        options.flag("--acknowledge-privacy"),
+        database,
+        projects,
+        generated,
+    )?);
 
     OBSERVE_STOP.store(false, Ordering::Release);
     OBSERVE_PAUSED.store(false, Ordering::Release);
     install_observe_signal_handlers();
-    crate::resident_service::run_resident_service_with_pause(
-        config,
+    crate::resident_service::run_resident_service_with_policy(
+        policy,
         &OBSERVE_STOP,
         Some(&OBSERVE_PAUSED),
         runtime_dir.as_deref(),
@@ -1561,23 +1683,13 @@ fn count_eligible(events: &[Value], history_start: Option<&str>) -> Result<usize
 
 fn execute_vault_verify(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(args, &["--config", "--generated-root"], &[], &[])?;
-    let config = if let Some(config_path) = options.one_path("--config") {
-        load_observer_config(Some(&config_path), None, None, None, None)?
-    } else {
-        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
-            |_| crate::config::ObserverConfig {
-                database_path: default_database_path(),
-                projects_root: expand_user_path(Path::new("~/Projects")),
-                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
-                project_metadata_path: expand_user_path(Path::new(
-                    "~/.config/logiclab/statememory/projects.json",
-                )),
-                provenance: crate::config::ProvenanceConfig::default(),
-                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
-                first_run_notice_acknowledged: true,
-            },
-        )
-    };
+    let config = load_observer_config(
+        options.one_path("--config").as_deref(),
+        None,
+        None,
+        options.one_path("--generated-root").as_deref(),
+        None,
+    )?;
 
     let generated_root = options
         .one_path("--generated-root")
@@ -1601,27 +1713,18 @@ fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
             "--generated-root",
             "--profile",
         ],
-        &["--profile"],
+        &[],
         &["--vault-only", "--no-obsidian"],
     )?;
 
-    let config = if let Some(config_path) = options.one_path("--config") {
-        load_observer_config(Some(&config_path), None, None, None, None)?
-    } else {
-        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
-            |_| crate::config::ObserverConfig {
-                database_path: default_database_path(),
-                projects_root: expand_user_path(Path::new("~/Projects")),
-                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
-                project_metadata_path: expand_user_path(Path::new(
-                    "~/.config/logiclab/statememory/projects.json",
-                )),
-                provenance: crate::config::ProvenanceConfig::default(),
-                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
-                first_run_notice_acknowledged: true,
-            },
-        )
-    };
+    let mut config = load_observer_config(
+        options.one_path("--config").as_deref(),
+        None,
+        None,
+        options.one_path("--generated-root").as_deref(),
+        None,
+    )?;
+    apply_cli_profile_override(&mut config, options.one("--profile"))?;
 
     let vault_root = if let Some(vault_path) = options
         .one_path("--vault")
@@ -1671,35 +1774,13 @@ fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
     let projects = options.one_path("--projects-root");
     let generated = options.one_path("--generated-root");
 
-    let config = if let Some(ref cp) = config_path {
-        load_observer_config(
-            Some(cp),
-            database.as_deref(),
-            projects.as_deref(),
-            generated.as_deref(),
-            None,
-        )?
-    } else {
-        load_observer_config(
-            None,
-            database.as_deref(),
-            projects.as_deref(),
-            generated.as_deref(),
-            None,
-        )
-        .unwrap_or_else(|_| crate::config::ObserverConfig {
-            database_path: database.unwrap_or_else(default_database_path),
-            projects_root: projects.unwrap_or_else(|| expand_user_path(Path::new("~/Projects"))),
-            generated_root: generated
-                .unwrap_or_else(|| expand_user_path(Path::new("~/Knowledge/LogicLab/Generated"))),
-            project_metadata_path: expand_user_path(Path::new(
-                "~/.config/logiclab/statememory/projects.json",
-            )),
-            provenance: crate::config::ProvenanceConfig::default(),
-            profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
-            first_run_notice_acknowledged: true,
-        })
-    };
+    let config = load_observer_config(
+        config_path.as_deref(),
+        database.as_deref(),
+        projects.as_deref(),
+        generated.as_deref(),
+        None,
+    )?;
 
     let status = crate::doctor::get_status(&config)
         .map_err(|e| CliError::Usage(format!("status failed: {e}")))?;
@@ -1912,23 +1993,13 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
         )));
     }
 
-    let config = if let Some(config_path) = options.one_path("--config") {
-        load_observer_config(Some(&config_path), None, None, None, None)?
-    } else {
-        load_observer_config(Some(&default_config_path()), None, None, None, None).unwrap_or_else(
-            |_| crate::config::ObserverConfig {
-                database_path: default_database_path(),
-                projects_root: expand_user_path(Path::new("~/Projects")),
-                generated_root: expand_user_path(Path::new("~/Knowledge/LogicLab/Generated")),
-                project_metadata_path: expand_user_path(Path::new(
-                    "~/.config/logiclab/statememory/projects.json",
-                )),
-                provenance: crate::config::ProvenanceConfig::default(),
-                profiles: crate::profile::DEFAULT_PROFILES.to_vec(),
-                first_run_notice_acknowledged: true,
-            },
-        )
-    };
+    let config = load_observer_config(
+        options.one_path("--config").as_deref(),
+        options.one_path("--database").as_deref(),
+        None,
+        options.one_path("--generated-root").as_deref(),
+        None,
+    )?;
 
     let database_path = options
         .one_path("--database")
@@ -1998,25 +2069,25 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
 
 fn usage() -> String {
     "StateMemory V2 commands:\n  \
-statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--dry-run]\n  \
-statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--context-snapshot PATH] [--dry-run]\n  \
-statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--dry-run]\n  \
-statememoryd history [--database PATH] --summary\n  \
-statememoryd v2-history [--database PATH] --summary\n  \
-statememoryd computer-map [--database PATH]\n  \
-statememoryd core-preview\n  \
-statememoryd core-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  \
-statememoryd developer-preview [--database PATH]\n  \
-statememoryd developer-scan [--database PATH] [--observed-at RFC3339] [--dry-run]\n  \
-statememoryd toolchain-preview [--database PATH] [--mise-executable PATH]\n  \
-statememoryd toolchain-scan [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--dry-run]\n  \
-statememoryd context-preview [--context-snapshot PATH]\n  \
-statememoryd context-scan [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--dry-run]\n  \
+statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
+statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--context-snapshot PATH] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
+statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
+statememoryd history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
+statememoryd v2-history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
+statememoryd computer-map [--database PATH] [--config PATH] [--profile LIST]\n  \
+statememoryd core-preview [--config PATH] [--profile LIST] [--acknowledge-privacy]\n  \
+statememoryd core-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
+statememoryd developer-preview [--config PATH] [--database PATH] [--profile LIST] [--acknowledge-privacy]\n  \
+statememoryd developer-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
+statememoryd toolchain-preview [--config PATH] [--database PATH] [--mise-executable PATH] [--profile LIST] [--acknowledge-privacy]\n  \
+statememoryd toolchain-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
+statememoryd context-preview [--config PATH] [--context-snapshot PATH] [--profile LIST] [--acknowledge-privacy]\n  \
+statememoryd context-scan [--config PATH] [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  \
 statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  \
 statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  \
 statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  \
-statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH]\n  \
+statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  \
 statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
 statememoryd vault-init [--vault PATH] [--config PATH]\n  \
@@ -2095,10 +2166,17 @@ mod tests {
         )
         .unwrap();
 
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let output = execute(&[
             "developer-preview".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
+            "--acknowledge-privacy".to_owned(),
         ])
         .unwrap();
 
@@ -2136,12 +2214,19 @@ mod tests {
         )
         .unwrap();
 
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let output = execute(&[
             "developer-scan".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--observed-at".to_owned(),
             "2026-09-20T20:05:00Z".to_owned(),
+            "--profile".to_owned(),
+            "core,developer".to_owned(),
+            "--acknowledge-privacy".to_owned(),
         ])
         .unwrap();
 
@@ -2539,11 +2624,15 @@ mod tests {
     #[test]
     fn v2_history_summary_is_empty_without_initializing_extension_tables() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let database = root.path().join("state/statememory.db");
         initialize_database(&database).unwrap();
 
         let output = execute(&[
             "v2-history".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--summary".to_owned(),
@@ -2556,11 +2645,18 @@ mod tests {
     #[test]
     fn core_scan_dry_run_is_non_persistent() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let database = root.path().join("state/statememory.db");
         let output = execute(&[
             "core-scan".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
+            "--profile".to_owned(),
+            "core".to_owned(),
+            "--acknowledge-privacy".to_owned(),
             "--dry-run".to_owned(),
         ])
         .unwrap();
@@ -2571,7 +2667,18 @@ mod tests {
 
     #[test]
     fn core_preview_is_explicitly_non_persistent() {
-        let output = execute(&["core-preview".to_owned()]).unwrap();
+        let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
+        let output = execute(&[
+            "core-preview".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
+            "--profile".to_owned(),
+            "core".to_owned(),
+            "--acknowledge-privacy".to_owned(),
+        ])
+        .unwrap();
         assert_eq!(output.value["authority"], "observation-only");
         assert_eq!(output.value["persisted"], false);
         assert_eq!(output.value["profile"], "core");
@@ -2581,6 +2688,8 @@ mod tests {
     #[test]
     fn reconcile_dry_run_is_non_persistent_and_names_adapter_boundaries() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let projects = root.path().join("Projects");
         fs::create_dir_all(projects.join("demo")).unwrap();
         let database = root.path().join("state/statememory.db");
@@ -2589,6 +2698,8 @@ mod tests {
         let missing_context = root.path().join("missing-context.json");
         let output = execute(&[
             "reconcile".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--projects-root".to_owned(),
@@ -2599,6 +2710,9 @@ mod tests {
             missing_context.to_string_lossy().into_owned(),
             "--observed-at".to_owned(),
             "2026-09-21T20:00:00Z".to_owned(),
+            "--profile".to_owned(),
+            "core,developer,personal-desktop,ai".to_owned(),
+            "--acknowledge-privacy".to_owned(),
             "--dry-run".to_owned(),
         ])
         .unwrap();
@@ -2634,14 +2748,19 @@ mod tests {
     #[test]
     fn reconcile_rejects_invalid_timestamp_before_persistence() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let database = root.path().join("state/statememory.db");
 
         let result = execute(&[
             "reconcile".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--observed-at".to_owned(),
             "not-a-timestamp".to_owned(),
+            "--acknowledge-privacy".to_owned(),
         ]);
 
         assert!(result.is_err());
@@ -2651,6 +2770,8 @@ mod tests {
     #[test]
     fn reconstruct_apt_dry_run_does_not_create_database() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let log = root.path().join("history.log");
         fs::write(
             &log,
@@ -2663,12 +2784,17 @@ End-Date: 2026-08-18  18:33:04\n",
         let database = root.path().join("state/statememory.db");
         let args = vec![
             "reconstruct-apt".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--apt-log".to_owned(),
             log.to_string_lossy().into_owned(),
             "--utc-offset".to_owned(),
             "-04:00".to_owned(),
+            "--profile".to_owned(),
+            "core".to_owned(),
+            "--acknowledge-privacy".to_owned(),
             "--dry-run".to_owned(),
         ];
 
@@ -2681,12 +2807,16 @@ End-Date: 2026-08-18  18:33:04\n",
     #[test]
     fn scan_dry_run_does_not_create_database() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let projects = root.path().join("Projects");
         fs::create_dir_all(projects.join("demo")).unwrap();
         let database = root.path().join("state/statememory.db");
         let generated = root.path().join("Generated");
         let args = vec![
             "scan".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--projects-root".to_owned(),
@@ -2695,6 +2825,7 @@ End-Date: 2026-08-18  18:33:04\n",
             generated.to_string_lossy().into_owned(),
             "--profile".to_owned(),
             "developer".to_owned(),
+            "--acknowledge-privacy".to_owned(),
             "--dry-run".to_owned(),
         ];
 
@@ -2708,12 +2839,16 @@ End-Date: 2026-08-18  18:33:04\n",
     #[test]
     fn scan_command_uses_explicit_paths_and_publishes_snapshot() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let projects = root.path().join("Projects");
         fs::create_dir_all(projects.join("demo")).unwrap();
         let database = root.path().join("state/statememory.db");
         let generated = root.path().join("Generated");
         let args = vec![
             "scan".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--projects-root".to_owned(),
@@ -2721,7 +2856,8 @@ End-Date: 2026-08-18  18:33:04\n",
             "--generated-root".to_owned(),
             generated.to_string_lossy().into_owned(),
             "--profile".to_owned(),
-            "developer".to_owned(),
+            "core,developer,ai".to_owned(),
+            "--acknowledge-privacy".to_owned(),
             "--observed-at".to_owned(),
             "2026-08-19T19:00:00Z".to_owned(),
         ];
@@ -2742,6 +2878,8 @@ End-Date: 2026-08-18  18:33:04\n",
     #[test]
     fn scan_dry_run_rejects_invalid_project_metadata_without_persistence() {
         let root = tempdir().unwrap();
+        let cfg = root.path().join("config.json");
+        fs::write(&cfg, "{}").unwrap();
         let projects = root.path().join("Projects");
         fs::create_dir_all(&projects).unwrap();
         let database = root.path().join("state/statememory.db");
@@ -2755,6 +2893,8 @@ End-Date: 2026-08-18  18:33:04\n",
 
         let args = vec![
             "scan".to_owned(),
+            "--config".to_owned(),
+            cfg.to_string_lossy().into_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--projects-root".to_owned(),
@@ -2763,6 +2903,9 @@ End-Date: 2026-08-18  18:33:04\n",
             generated.to_string_lossy().into_owned(),
             "--project-metadata".to_owned(),
             metadata.to_string_lossy().into_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
+            "--acknowledge-privacy".to_owned(),
             "--dry-run".to_owned(),
         ];
 

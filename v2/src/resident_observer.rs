@@ -1,13 +1,19 @@
+use crate::authorization::{
+    AuthorizationError, CollectionAuthorizer, CollectorId, SharedPolicyState,
+};
 use crate::config::ObserverConfig;
 use crate::linux_inotify::{LinuxInotify, DEFAULT_WATCH_MASK};
 use crate::live_server::{publish_event_ids, LiveEventServer, LiveServerError};
-use crate::targeted_observation::{run_targeted_observation, TargetedObservationError};
+use crate::targeted_observation::{
+    run_targeted_observation_with_authorizer, TargetedObservationError,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 const DESCRIPTOR_PATHS: &[&str] = &[
@@ -57,6 +63,17 @@ impl DebouncedCollectorQueue {
             self.deadlines.remove(key);
         }
         ready
+    }
+
+    pub fn retain_authorized(&mut self, authorizer: Option<&CollectionAuthorizer>) {
+        match authorizer {
+            None => self.deadlines.clear(),
+            Some(auth) => self.deadlines.retain(|key, _| {
+                CollectorId::from_live_key(key)
+                    .map(|id| auth.is_authorized(id))
+                    .unwrap_or(false)
+            }),
+        }
     }
 }
 
@@ -215,6 +232,7 @@ pub enum ResidentObserverError {
     Io(std::io::Error),
     Targeted(TargetedObservationError),
     Live(LiveServerError),
+    Unauthorized(String),
 }
 
 impl fmt::Display for ResidentObserverError {
@@ -223,11 +241,18 @@ impl fmt::Display for ResidentObserverError {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Targeted(error) => write!(formatter, "{error}"),
             Self::Live(error) => write!(formatter, "{error}"),
+            Self::Unauthorized(message) => formatter.write_str(message),
         }
     }
 }
 
 impl std::error::Error for ResidentObserverError {}
+
+impl From<AuthorizationError> for ResidentObserverError {
+    fn from(value: AuthorizationError) -> Self {
+        Self::Unauthorized(value.to_string())
+    }
+}
 
 impl From<std::io::Error> for ResidentObserverError {
     fn from(value: std::io::Error) -> Self {
@@ -249,6 +274,7 @@ impl From<LiveServerError> for ResidentObserverError {
 
 pub struct ResidentObserver {
     config: ObserverConfig,
+    policy: Option<Arc<SharedPolicyState>>,
     queue: DebouncedCollectorQueue,
     watcher: Option<LinuxInotify>,
 }
@@ -257,6 +283,17 @@ impl ResidentObserver {
     pub fn new(config: ObserverConfig, delay_ms: u64) -> Self {
         Self {
             config,
+            policy: None,
+            queue: DebouncedCollectorQueue::new(delay_ms),
+            watcher: None,
+        }
+    }
+
+    pub fn new_with_policy(policy: Arc<SharedPolicyState>, delay_ms: u64) -> Self {
+        let config = policy.current_config();
+        Self {
+            config,
+            policy: Some(policy),
             queue: DebouncedCollectorQueue::new(delay_ms),
             watcher: None,
         }
@@ -276,10 +313,20 @@ impl ResidentObserver {
         paused: Option<&AtomicBool>,
         event_server: Option<&LiveEventServer>,
     ) -> Result<(), ResidentObserverError> {
+        let _ = CollectionAuthorizer::from_config(&self.config, false)?;
         self.rebuild_watches()?;
         let started = Instant::now();
 
         while !stop.load(Ordering::Acquire) {
+            if let Some(policy) = self.policy.clone() {
+                if policy.reload_if_changed() {
+                    self.config = policy.current_config();
+                    self.rebuild_watches()?;
+                    let auth = policy.authorizer().ok();
+                    self.queue.retain_authorized(auth.as_ref());
+                }
+            }
+
             if let Some(p) = paused {
                 if p.load(Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -299,16 +346,48 @@ impl ResidentObserver {
             }
 
             for key in self.queue.ready_at(now) {
-                let observed_at = utc_now();
-                let event_ids = run_targeted_observation(
-                    &self.config.database_path,
-                    &key,
-                    &self.config,
-                    &observed_at,
-                )?;
+                let (cfg, authorizer, pre_rev) = if let Some(ref policy) = self.policy {
+                    let _ = policy.reload_if_changed();
+                    let cfg = policy.current_config();
+                    let rev = policy.policy_revision();
+                    let Ok(auth) = policy.authorizer() else {
+                        continue;
+                    };
+                    (cfg, auth, Some(rev))
+                } else {
+                    (
+                        self.config.clone(),
+                        CollectionAuthorizer::from_config(&self.config, false)?,
+                        None,
+                    )
+                };
+                self.config = cfg.clone();
 
-                if let Some(server) = event_server {
-                    publish_event_ids(&self.config.database_path, &event_ids, server)?;
+                let observed_at = utc_now();
+                let event_ids = match run_targeted_observation_with_authorizer(
+                    &cfg.database_path,
+                    &key,
+                    &cfg,
+                    &observed_at,
+                    &authorizer,
+                ) {
+                    Ok(ids) => ids,
+                    Err(TargetedObservationError::Unauthorized(_)) => continue,
+                    Err(err) => return Err(err.into()),
+                };
+
+                let policy_still_current =
+                    if let (Some(ref policy), Some(rev)) = (&self.policy, pre_rev) {
+                        let _ = policy.reload_if_changed();
+                        policy.policy_revision() == rev && policy.authorizer().is_ok()
+                    } else {
+                        true
+                    };
+
+                if policy_still_current {
+                    if let Some(server) = event_server {
+                        publish_event_ids(&cfg.database_path, &event_ids, server)?;
+                    }
                 }
 
                 if key == "projects" {
@@ -389,7 +468,14 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: crate::config::ProfileSelection::Explicit(
+                crate::profile::ALL_PROFILES.to_vec(),
+            ),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         }
     }
 

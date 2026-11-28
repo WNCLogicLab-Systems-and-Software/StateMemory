@@ -1,6 +1,28 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+/// Explicitness of the `"profiles"` selection in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileSelection {
+    /// `"profiles"` field was absent in `config.json`; effective scope defaults to Core only.
+    DefaultCore,
+    /// `"profiles"` field was explicitly provided (including `[]`).
+    Explicit(Vec<crate::profile::Profile>),
+}
+
+impl ProfileSelection {
+    pub fn effective_profiles(&self) -> Vec<crate::profile::Profile> {
+        match self {
+            Self::DefaultCore => crate::profile::DEFAULT_PROFILES.to_vec(),
+            Self::Explicit(list) => list.clone(),
+        }
+    }
+
+    pub fn is_explicit(&self) -> bool {
+        matches!(self, Self::Explicit(_))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvenanceConfig {
     pub nvm_enabled: bool,
@@ -38,12 +60,103 @@ pub struct ObserverConfig {
     pub project_metadata_path: PathBuf,
     pub provenance: ProvenanceConfig,
     pub profiles: Vec<crate::profile::Profile>,
+    pub profile_selection: ProfileSelection,
     pub first_run_notice_acknowledged: bool,
+    pub consented_profiles: Option<Vec<crate::profile::Profile>>,
+    pub historical_access_enabled: bool,
+    pub config_path: Option<PathBuf>,
+    pub policy_revision: u64,
 }
 
 impl ObserverConfig {
     pub fn is_profile_enabled(&self, profile: crate::profile::Profile) -> bool {
         self.profiles.contains(&profile)
+    }
+
+    pub fn set_explicit_profiles(&mut self, profiles: Vec<crate::profile::Profile>) {
+        let mut deduped = Vec::new();
+        for profile in profiles {
+            if !deduped.contains(&profile) {
+                deduped.push(profile);
+            }
+        }
+        self.profile_selection = ProfileSelection::Explicit(deduped.clone());
+        self.profiles = deduped;
+        self.refresh_policy_revision();
+    }
+
+    pub fn compute_policy_revision(&self, raw_bytes: Option<&[u8]>) -> u64 {
+        const OFFSET: u64 = 0xcbf29ce484222325;
+        const PRIME: u64 = 0x100000001b3;
+        let mut hash = OFFSET;
+        let mut feed = |bytes: &[u8]| {
+            for &b in bytes {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(PRIME);
+            }
+            hash ^= 0xff;
+            hash = hash.wrapping_mul(PRIME);
+        };
+
+        feed(if self.profile_selection.is_explicit() {
+            b"explicit"
+        } else {
+            b"default-core"
+        });
+        for p in &self.profiles {
+            feed(p.as_str().as_bytes());
+        }
+        feed(if self.first_run_notice_acknowledged {
+            b"ack=1"
+        } else {
+            b"ack=0"
+        });
+        if let Some(ref consented) = self.consented_profiles {
+            feed(b"consented");
+            for p in consented {
+                feed(p.as_str().as_bytes());
+            }
+        } else {
+            feed(b"consented=none");
+        }
+        feed(if self.historical_access_enabled {
+            b"hist=1"
+        } else {
+            b"hist=0"
+        });
+        feed(if self.provenance.nvm_enabled {
+            b"nvm=1"
+        } else {
+            b"nvm=0"
+        });
+        feed(if self.provenance.uv_enabled {
+            b"uv=1"
+        } else {
+            b"uv=0"
+        });
+        feed(if self.provenance.rustup_enabled {
+            b"rustup=1"
+        } else {
+            b"rustup=0"
+        });
+        feed(if self.provenance.project_environments_enabled {
+            b"penv=1"
+        } else {
+            b"penv=0"
+        });
+        feed(if self.provenance.project_descriptors {
+            b"pdesc=1"
+        } else {
+            b"pdesc=0"
+        });
+        if let Some(bytes) = raw_bytes {
+            feed(bytes);
+        }
+        hash
+    }
+
+    pub fn refresh_policy_revision(&mut self) {
+        self.policy_revision = self.compute_policy_revision(None);
     }
 
     pub fn export_root(&self) -> PathBuf {
@@ -303,22 +416,78 @@ pub fn assert_dev_isolation(path: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
-pub fn check_first_run_privacy_notice(config: &ObserverConfig) {
-    if !config.first_run_notice_acknowledged {
-        let non_core: Vec<_> = config
+pub fn privacy_disclosure_json(config: &ObserverConfig) -> serde_json::Value {
+    let profiles: Vec<serde_json::Value> = config
+        .profiles
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.as_str(),
+                "title": p.title(),
+                "collects": p.description(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "enabled_profiles": profiles,
+        "retained_evidence": format!(
+            "Local SQLite database at {} retains historical observations across profile changes until explicitly removed.",
+            config.database_path.display()
+        ),
+        "generated_outputs": format!(
+            "JSON exports under {} and managed Markdown/Canvas/Base views under {} are derived strictly from active authorized profiles.",
+            config.export_root().display(),
+            config.generated_root.display()
+        ),
+        "how_to_disable": "Set \"profiles\": [] in config.json (or pass --profile \"\") to halt all collection.",
+        "historical_evidence_visibility": "Retained evidence from disabled profiles is hidden from ordinary outputs and can only be viewed via explicit historical inspection."
+    })
+}
+
+pub fn privacy_disclosure_summary(config: &ObserverConfig) -> String {
+    let scope_desc = if config.profiles.is_empty() {
+        "none (\"profiles\": [] — zero collection)".to_owned()
+    } else {
+        config
             .profiles
             .iter()
-            .filter(|p| **p != crate::profile::Profile::Core)
-            .map(|p| p.as_str())
-            .collect();
-        if !non_core.is_empty() {
-            eprintln!(
-                "StateMemory Privacy Notice: Active observation profiles include {:?}. \
-                 Local developer repositories, AI sessions, or activity evidence will be observed. \
-                 To restrict observation to hardware and OS telemetry only, configure 'profiles': [\"core\"] in config.json.",
-                non_core
-            );
-        }
+            .map(|p| format!("{} ({})", p.as_str(), p.description()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    format!(
+        "StateMemory Privacy Disclosure — Active profiles: [{scope_desc}]. \
+         Retained evidence: SQLite database retains historical observations even after a profile is disabled. \
+         Generated outputs: snapshots under {} and generated vault views under {}. \
+         To disable all collection: set \"profiles\": [] in config.json. \
+         Retained disabled-profile evidence stays hidden from ordinary views unless explicitly inspected via historical access.",
+        config.export_root().display(),
+        config.generated_root.display(),
+    )
+}
+
+pub fn unconsented_profiles(config: &ObserverConfig) -> Vec<crate::profile::Profile> {
+    if config.profiles.is_empty() {
+        return Vec::new();
+    }
+    if !config.first_run_notice_acknowledged {
+        return config.profiles.clone();
+    }
+    let covered: &[crate::profile::Profile] = match config.consented_profiles.as_deref() {
+        Some(list) => list,
+        None => crate::profile::DEFAULT_PROFILES,
+    };
+    config
+        .profiles
+        .iter()
+        .copied()
+        .filter(|p| !covered.contains(p))
+        .collect()
+}
+
+pub fn check_first_run_privacy_notice(config: &ObserverConfig) {
+    if !unconsented_profiles(config).is_empty() {
+        eprintln!("{}", privacy_disclosure_summary(config));
     }
 }
 
@@ -332,8 +501,13 @@ pub fn load_observer_config(
     let path = config_path
         .map(expand_user_path)
         .unwrap_or_else(default_config_path);
-    let value = if path.exists() {
-        serde_json::from_slice::<serde_json::Value>(&std::fs::read(path)?)?
+    let raw_bytes = if path.exists() {
+        Some(std::fs::read(&path)?)
+    } else {
+        None
+    };
+    let value = if let Some(ref bytes) = raw_bytes {
+        serde_json::from_slice::<serde_json::Value>(bytes)?
     } else {
         serde_json::json!({})
     };
@@ -356,21 +530,45 @@ pub fn load_observer_config(
         .unwrap_or_else(default_generated_root);
     assert_dev_isolation(&generated_root)?;
 
-    let is_legacy = root.get("profiles").is_none()
-        && (root.get("provenance").is_some() || root.get("projects_root").is_some());
-
-    let first_run_notice_acknowledged = if is_legacy {
-        true
-    } else {
-        root.get("first_run_notice_acknowledged")
-            .or_else(|| root.get("privacy_acknowledged"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+    let first_run_notice_acknowledged = match root
+        .get("first_run_notice_acknowledged")
+        .or_else(|| root.get("privacy_acknowledged"))
+    {
+        None => false,
+        Some(v) => v.as_bool().ok_or(ConfigError::Invalid(
+            "first_run_notice_acknowledged must be true or false",
+        ))?,
     };
 
-    let profiles = profiles_from_json(root.get("profiles"))?;
+    let consented_profiles = match root.get("consented_profiles") {
+        None => None,
+        Some(v) => Some(parse_profile_array(v, "consented_profiles")?),
+    };
 
-    Ok(ObserverConfig {
+    let historical_access_enabled = match root.get("historical_access_enabled") {
+        None => match root.get("historical_access") {
+            None => true,
+            Some(obj) => {
+                let map = obj.as_object().ok_or(ConfigError::Invalid(
+                    "historical_access must be a JSON object",
+                ))?;
+                match map.get("enabled") {
+                    None => true,
+                    Some(v) => v.as_bool().ok_or(ConfigError::Invalid(
+                        "historical_access.enabled must be true or false",
+                    ))?,
+                }
+            }
+        },
+        Some(v) => v.as_bool().ok_or(ConfigError::Invalid(
+            "historical_access_enabled must be true or false",
+        ))?,
+    };
+
+    let profile_selection = profile_selection_from_json(root.get("profiles"))?;
+    let profiles = profile_selection.effective_profiles();
+
+    let mut cfg = ObserverConfig {
         database_path,
         projects_root: projects_override
             .map(expand_user_path)
@@ -383,55 +581,202 @@ pub fn load_observer_config(
             .unwrap_or_else(|| default_config_path().with_file_name("projects.json")),
         provenance,
         profiles,
+        profile_selection,
         first_run_notice_acknowledged,
-    })
+        consented_profiles,
+        historical_access_enabled,
+        config_path: Some(path),
+        policy_revision: 0,
+    };
+    cfg.policy_revision = cfg.compute_policy_revision(raw_bytes.as_deref());
+    Ok(cfg)
 }
 
 pub fn enforce_privacy_consent(
     config: &ObserverConfig,
     cli_acknowledged: bool,
 ) -> Result<(), ConfigError> {
-    if cli_acknowledged || config.first_run_notice_acknowledged {
+    if config.profiles.is_empty() || cli_acknowledged {
         return Ok(());
     }
-    let non_core = config
-        .profiles
-        .iter()
-        .any(|p| *p != crate::profile::Profile::Core);
-    let new_installation = !config.database_path.is_file();
-    if non_core || new_installation {
-        return Err(ConfigError::InvalidMessage(
-            "First-run privacy disclosure and confirmation required before observation begins. Pass --acknowledge-privacy or set \"first_run_notice_acknowledged\": true in config.json.".to_string(),
-        ));
+    let missing = unconsented_profiles(config);
+    if missing.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let missing_names = missing
+        .iter()
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let disclosure = privacy_disclosure_summary(config);
+    if !config.first_run_notice_acknowledged {
+        return Err(ConfigError::InvalidMessage(format!(
+            "First-run privacy disclosure and confirmation required before observation begins (unconsented profiles: [{missing_names}]). Pass --acknowledge-privacy or set \"first_run_notice_acknowledged\": true and \"consented_profiles\" in config.json. {disclosure}"
+        )));
+    }
+    Err(ConfigError::InvalidMessage(format!(
+        "Profile scope expansion requires confirmation: [{missing_names}] are not covered by consented_profiles. Pass --acknowledge-privacy or update \"consented_profiles\" in config.json. {disclosure}"
+    )))
+}
+
+fn parse_profile_array(
+    value: &serde_json::Value,
+    field_name: &str,
+) -> Result<Vec<crate::profile::Profile>, ConfigError> {
+    let items = value.as_array().ok_or_else(|| {
+        ConfigError::InvalidMessage(format!("{field_name} must be an array of strings"))
+    })?;
+    let mut list = Vec::new();
+    for item in items {
+        let s = item.as_str().ok_or_else(|| {
+            ConfigError::InvalidMessage(format!("{field_name} items must be strings"))
+        })?;
+        let p = crate::profile::Profile::parse(s)
+            .ok_or_else(|| ConfigError::InvalidMessage(format!("unknown profile: '{s}'")))?;
+        if !list.contains(&p) {
+            list.push(p);
+        }
+    }
+    Ok(list)
+}
+
+pub fn profile_selection_from_json(
+    value: Option<&serde_json::Value>,
+) -> Result<ProfileSelection, ConfigError> {
+    match value {
+        None => Ok(ProfileSelection::DefaultCore),
+        Some(v) => Ok(ProfileSelection::Explicit(parse_profile_array(
+            v, "profiles",
+        )?)),
+    }
 }
 
 pub fn profiles_from_json(
     value: Option<&serde_json::Value>,
 ) -> Result<Vec<crate::profile::Profile>, ConfigError> {
-    match value {
-        None => {
-            // Field absent: default to DEFAULT_PROFILES (Core only)
-            Ok(crate::profile::DEFAULT_PROFILES.to_vec())
-        }
-        Some(serde_json::Value::Array(items)) => {
-            let mut list = Vec::new();
-            for item in items {
-                let s = item
-                    .as_str()
-                    .ok_or(ConfigError::Invalid("profile items must be strings"))?;
-                let p = crate::profile::Profile::parse(s).ok_or_else(|| {
-                    ConfigError::InvalidMessage(format!("unknown profile: '{s}'"))
-                })?;
-                if !list.contains(&p) {
-                    list.push(p);
-                }
-            }
-            Ok(list)
-        }
-        Some(_) => Err(ConfigError::Invalid("profiles must be an array of strings")),
+    Ok(profile_selection_from_json(value)?.effective_profiles())
+}
+
+pub fn observer_config_to_json(config: &ObserverConfig) -> serde_json::Value {
+    let mut managers = serde_json::Map::new();
+    let mut nvm = serde_json::Map::new();
+    nvm.insert(
+        "enabled".to_owned(),
+        serde_json::Value::Bool(config.provenance.nvm_enabled),
+    );
+    if let Some(ref root) = config.provenance.nvm_root {
+        nvm.insert(
+            "root".to_owned(),
+            serde_json::Value::String(root.to_string_lossy().into_owned()),
+        );
     }
+    managers.insert("nvm".to_owned(), serde_json::Value::Object(nvm));
+
+    let mut uv = serde_json::Map::new();
+    uv.insert(
+        "enabled".to_owned(),
+        serde_json::Value::Bool(config.provenance.uv_enabled),
+    );
+    if let Some(ref root) = config.provenance.uv_root {
+        uv.insert(
+            "root".to_owned(),
+            serde_json::Value::String(root.to_string_lossy().into_owned()),
+        );
+    }
+    managers.insert("uv".to_owned(), serde_json::Value::Object(uv));
+
+    let mut rustup = serde_json::Map::new();
+    rustup.insert(
+        "enabled".to_owned(),
+        serde_json::Value::Bool(config.provenance.rustup_enabled),
+    );
+    if let Some(ref root) = config.provenance.rustup_root {
+        rustup.insert(
+            "root".to_owned(),
+            serde_json::Value::String(root.to_string_lossy().into_owned()),
+        );
+    }
+    managers.insert("rustup".to_owned(), serde_json::Value::Object(rustup));
+
+    let mut root = serde_json::Map::new();
+    root.insert(
+        "database_path".to_owned(),
+        serde_json::Value::String(config.database_path.to_string_lossy().into_owned()),
+    );
+    root.insert(
+        "projects_root".to_owned(),
+        serde_json::Value::String(config.projects_root.to_string_lossy().into_owned()),
+    );
+    root.insert(
+        "generated_root".to_owned(),
+        serde_json::Value::String(config.generated_root.to_string_lossy().into_owned()),
+    );
+    root.insert(
+        "project_metadata_path".to_owned(),
+        serde_json::Value::String(config.project_metadata_path.to_string_lossy().into_owned()),
+    );
+    root.insert(
+        "provenance".to_owned(),
+        serde_json::json!({
+            "runtime_managers": serde_json::Value::Object(managers),
+            "project_environments": {
+                "enabled": config.provenance.project_environments_enabled,
+                "names": config.provenance.project_environment_names,
+            },
+            "project_descriptors": config.provenance.project_descriptors,
+        }),
+    );
+
+    if let ProfileSelection::Explicit(ref selected) = config.profile_selection {
+        root.insert(
+            "profiles".to_owned(),
+            serde_json::Value::Array(
+                selected
+                    .iter()
+                    .map(|p| serde_json::Value::String(p.as_str().to_owned()))
+                    .collect(),
+            ),
+        );
+    }
+
+    root.insert(
+        "first_run_notice_acknowledged".to_owned(),
+        serde_json::Value::Bool(config.first_run_notice_acknowledged),
+    );
+    if let Some(ref consented) = config.consented_profiles {
+        root.insert(
+            "consented_profiles".to_owned(),
+            serde_json::Value::Array(
+                consented
+                    .iter()
+                    .map(|p| serde_json::Value::String(p.as_str().to_owned()))
+                    .collect(),
+            ),
+        );
+    }
+    root.insert(
+        "historical_access_enabled".to_owned(),
+        serde_json::Value::Bool(config.historical_access_enabled),
+    );
+    serde_json::Value::Object(root)
+}
+
+pub fn save_observer_config(path: &Path, config: &ObserverConfig) -> Result<(), ConfigError> {
+    assert_dev_isolation(path)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&observer_config_to_json(config))?;
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    use std::io::Write;
+    temp.write_all(&bytes)?;
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| ConfigError::Io(e.error))?;
+    Ok(())
 }
 
 pub fn config_history_start(config_path: Option<&Path>) -> Result<Option<String>, ConfigError> {
@@ -602,7 +947,12 @@ mod tests {
             project_metadata_path: root.path().join("projects.json"),
             provenance: ProvenanceConfig::default(),
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: ProfileSelection::Explicit(crate::profile::ALL_PROFILES.to_vec()),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         };
         assert_eq!(config.export_root(), root.path().join("state/export"));
     }

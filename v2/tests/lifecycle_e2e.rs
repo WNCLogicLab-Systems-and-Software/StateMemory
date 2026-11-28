@@ -53,7 +53,15 @@ fn test_seventeen_step_lifecycle_qualification() {
         project_metadata_path: root.join("projects.json"),
         provenance: ProvenanceConfig::default(),
         profiles: vec![Profile::Core, Profile::Developer],
+        profile_selection: statememory::config::ProfileSelection::Explicit(vec![
+            Profile::Core,
+            Profile::Developer,
+        ]),
         first_run_notice_acknowledged: false,
+        consented_profiles: None,
+        historical_access_enabled: true,
+        config_path: None,
+        policy_revision: 0,
     };
 
     // Consent required when non-core profiles are selected and not acknowledged
@@ -69,11 +77,12 @@ fn test_seventeen_step_lifecycle_qualification() {
         "enforce_privacy_consent must succeed when cli_acknowledged is true"
     );
 
-    // Storing acknowledgement in config also satisfies requirement
+    // Storing acknowledgement bound to the configured scope satisfies requirement
     config.first_run_notice_acknowledged = true;
+    config.consented_profiles = Some(statememory::profile::ALL_PROFILES.to_vec());
     assert!(
         enforce_privacy_consent(&config, false).is_ok(),
-        "enforce_privacy_consent must succeed once first_run_notice_acknowledged is true"
+        "enforce_privacy_consent must succeed once consented_profiles covers configured profiles"
     );
 
     // =========================================================================

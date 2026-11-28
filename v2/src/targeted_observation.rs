@@ -1,3 +1,4 @@
+use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
 use crate::collectors::descriptor::collect_project_descriptors;
 use crate::collectors::project::{collect_projects, ProjectScanResult};
 use crate::collectors::runtime::{
@@ -9,7 +10,7 @@ use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::lifecycle::reconcile_removals;
 use crate::observation::record_observation;
 use crate::runtime_identity::runtime_subject;
-use crate::snapshot::publish_current_snapshot;
+use crate::snapshot::publish_current_snapshot_with_profiles;
 use crate::storage::{
     get_observed_state, initialize_database, list_collector_coverage, put_collector_coverage,
     StorageError,
@@ -26,6 +27,7 @@ pub enum TargetedObservationError {
     Storage(StorageError),
     Snapshot(crate::snapshot::SnapshotError),
     UnsupportedCollector(String),
+    Unauthorized(String),
 }
 
 impl fmt::Display for TargetedObservationError {
@@ -36,11 +38,18 @@ impl fmt::Display for TargetedObservationError {
             Self::UnsupportedCollector(key) => {
                 write!(formatter, "unsupported live collector: {key}")
             }
+            Self::Unauthorized(message) => formatter.write_str(message),
         }
     }
 }
 
 impl std::error::Error for TargetedObservationError {}
+
+impl From<AuthorizationError> for TargetedObservationError {
+    fn from(value: AuthorizationError) -> Self {
+        Self::Unauthorized(value.to_string())
+    }
+}
 
 impl From<StorageError> for TargetedObservationError {
     fn from(value: StorageError) -> Self {
@@ -60,6 +69,27 @@ pub fn run_targeted_observation(
     config: &ObserverConfig,
     observed_at: &str,
 ) -> Result<Vec<i64>, TargetedObservationError> {
+    let authorizer = CollectionAuthorizer::from_config(config, false)?;
+    run_targeted_observation_with_authorizer(
+        database_path,
+        collector_key,
+        config,
+        observed_at,
+        &authorizer,
+    )
+}
+
+pub fn run_targeted_observation_with_authorizer(
+    database_path: &Path,
+    collector_key: &str,
+    config: &ObserverConfig,
+    observed_at: &str,
+    authorizer: &CollectionAuthorizer,
+) -> Result<Vec<i64>, TargetedObservationError> {
+    let collector_id = CollectorId::from_live_key(collector_key)
+        .ok_or_else(|| TargetedObservationError::UnsupportedCollector(collector_key.to_owned()))?;
+    authorizer.authorize(collector_id)?;
+
     initialize_database(database_path)?;
 
     let (event_ids, complete, status) = match collector_key {
@@ -95,10 +125,11 @@ pub fn run_targeted_observation(
         status.as_deref(),
         observed_at,
     )?;
-    publish_current_snapshot(
+    publish_current_snapshot_with_profiles(
         database_path,
         &config.export_root().join("current-v1.json"),
         observed_at,
+        Some(&config.profiles),
     )?;
 
     Ok(event_ids)
@@ -399,7 +430,14 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: crate::config::ProfileSelection::Explicit(
+                crate::profile::ALL_PROFILES.to_vec(),
+            ),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         }
     }
 

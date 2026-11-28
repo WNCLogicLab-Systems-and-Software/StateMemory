@@ -1,3 +1,4 @@
+use crate::authorization::{AuthorizationError, CollectorId, SharedPolicyState};
 use crate::bear_ingest::{BearIngestError, BearProvenanceServer};
 use crate::bear_views::{latest_bear_event_id, render_bear_views_safely};
 use crate::config::ObserverConfig;
@@ -5,11 +6,13 @@ use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::ipc::{current_uid, secure_runtime_directory, IpcSecurityError};
 use crate::live_server::{LiveEventServer, LiveServerError};
 use crate::resident_observer::{ResidentObserver, ResidentObserverError};
-use crate::snapshot::{publish_current_snapshot, SnapshotError};
+use crate::snapshot::{publish_current_snapshot_with_profiles, SnapshotError};
 use crate::storage::{
     initialize_database, list_collector_coverage, put_collector_coverage, StorageError,
 };
-use crate::targeted_observation::run_targeted_observation;
+use crate::targeted_observation::{
+    run_targeted_observation_with_authorizer, TargetedObservationError,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,7 @@ pub enum ResidentServiceError {
     Observer(ResidentObserverError),
     Lock(crate::database_lock::DatabaseLockError),
     Control(crate::control_server::ControlServerError),
+    Unauthorized(String),
 }
 
 impl fmt::Display for ResidentServiceError {
@@ -41,11 +45,18 @@ impl fmt::Display for ResidentServiceError {
             Self::Observer(error) => write!(formatter, "{error}"),
             Self::Lock(error) => write!(formatter, "{error}"),
             Self::Control(error) => write!(formatter, "{error}"),
+            Self::Unauthorized(message) => formatter.write_str(message),
         }
     }
 }
 
 impl std::error::Error for ResidentServiceError {}
+
+impl From<AuthorizationError> for ResidentServiceError {
+    fn from(value: AuthorizationError) -> Self {
+        Self::Unauthorized(value.to_string())
+    }
+}
 
 impl From<StorageError> for ResidentServiceError {
     fn from(value: StorageError) -> Self {
@@ -109,6 +120,20 @@ pub fn run_resident_service_with_pause(
     paused: Option<&AtomicBool>,
     runtime_dir: Option<&Path>,
 ) -> Result<(), ResidentServiceError> {
+    let policy = Arc::new(SharedPolicyState::new(config, false, None, None, None)?);
+    run_resident_service_with_policy(policy, stop, paused, runtime_dir)
+}
+
+pub fn run_resident_service_with_policy(
+    policy: Arc<SharedPolicyState>,
+    stop: &AtomicBool,
+    paused: Option<&AtomicBool>,
+    runtime_dir: Option<&Path>,
+) -> Result<(), ResidentServiceError> {
+    policy.reload_if_changed();
+    let config = policy.current_config();
+    let authorizer = policy.authorizer()?;
+
     let _resident_lock = crate::database_lock::acquire_resident_lock(&config.database_path)?;
     initialize_database(&config.database_path)?;
 
@@ -129,23 +154,37 @@ pub fn run_resident_service_with_pause(
 
     let startup_observed_at = utc_now();
     for collector_key in startup_collectors(&config) {
-        if run_targeted_observation(
+        match run_targeted_observation_with_authorizer(
             &config.database_path,
             collector_key,
             &config,
             &startup_observed_at,
-        )
-        .is_err()
-        {
-            mark_startup_reconciliation_failed(&config.database_path, collector_key)?;
+            &authorizer,
+        ) {
+            Ok(_) => {}
+            Err(TargetedObservationError::Unauthorized(_)) => {}
+            Err(_) => {
+                mark_startup_reconciliation_failed(&config.database_path, collector_key)?;
+            }
         }
     }
 
-    publish_current_snapshot(&config.database_path, &export_path, &startup_observed_at)?;
-    render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
+    publish_current_snapshot_with_profiles(
+        &config.database_path,
+        &export_path,
+        &startup_observed_at,
+        Some(&config.profiles),
+    )?;
+    if authorizer.is_authorized(CollectorId::BearProvenanceIngest) {
+        render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
+    }
 
     let mut live_server = LiveEventServer::new(live_socket_path);
-    let mut bear_server = BearProvenanceServer::new(config.database_path.clone(), bear_socket_path);
+    let mut bear_server = BearProvenanceServer::with_policy(
+        config.database_path.clone(),
+        bear_socket_path,
+        Arc::clone(&policy),
+    );
     let paused_state = std::sync::Arc::new(AtomicBool::new(
         paused.map(|p| p.load(Ordering::Acquire)).unwrap_or(false),
     ));
@@ -153,7 +192,7 @@ pub fn run_resident_service_with_pause(
         control_socket_path,
         std::sync::Arc::clone(&paused_state),
     );
-    let mut observer = ResidentObserver::new(config.clone(), 250);
+    let mut observer = ResidentObserver::new_with_policy(Arc::clone(&policy), 250);
 
     live_server.start()?;
     if let Err(error) = bear_server.start() {
@@ -168,9 +207,10 @@ pub fn run_resident_service_with_pause(
 
     let render_stop = AtomicBool::new(false);
     let paused_clone = Arc::clone(&paused_state);
+    let render_policy = Arc::clone(&policy);
     let result = thread::scope(|scope| {
         let render_thread = scope.spawn(|| {
-            render_bear_changes(&config, stop, &render_stop, &paused_clone);
+            render_bear_changes(&render_policy, stop, &render_stop, &paused_clone);
         });
         let observer_result =
             observer.run_with_pause(stop, Some(&paused_state), Some(&live_server));
@@ -187,12 +227,13 @@ pub fn run_resident_service_with_pause(
 }
 
 fn render_bear_changes(
-    config: &ObserverConfig,
+    policy: &SharedPolicyState,
     stop: &AtomicBool,
     render_stop: &AtomicBool,
     paused: &AtomicBool,
 ) {
-    let mut rendered_event_id = latest_bear_event_id(&config.database_path).unwrap_or(0);
+    let initial_cfg = policy.current_config();
+    let mut rendered_event_id = latest_bear_event_id(&initial_cfg.database_path).unwrap_or(0);
 
     while !stop.load(Ordering::Acquire) && !render_stop.load(Ordering::Acquire) {
         thread::sleep(Duration::from_secs(1));
@@ -203,6 +244,15 @@ fn render_bear_changes(
         if paused.load(Ordering::Acquire) {
             continue;
         }
+
+        policy.reload_if_changed();
+        let Ok(auth) = policy.authorizer() else {
+            continue;
+        };
+        if !auth.is_authorized(CollectorId::BearProvenanceIngest) {
+            continue;
+        }
+        let config = policy.current_config();
 
         let Ok(current_event_id) = latest_bear_event_id(&config.database_path) else {
             continue;
@@ -290,7 +340,14 @@ mod tests {
                 ..ProvenanceConfig::default()
             },
             profiles: crate::profile::ALL_PROFILES.to_vec(),
+            profile_selection: crate::config::ProfileSelection::Explicit(
+                crate::profile::ALL_PROFILES.to_vec(),
+            ),
             first_run_notice_acknowledged: true,
+            consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
+            historical_access_enabled: true,
+            config_path: None,
+            policy_revision: 0,
         }
     }
 

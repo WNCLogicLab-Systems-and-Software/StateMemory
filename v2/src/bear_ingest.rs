@@ -1,3 +1,4 @@
+use crate::authorization::{CollectionAuthorizer, CollectorId, SharedPolicyState};
 use crate::ipc::{current_uid, ensure_secure_socket_parent, peer_credentials, remove_stale_socket};
 use crate::protocol::{
     canonical_json_bytes, validate_bear_provenance, ProtocolValidationError, ValidatedBearEvent,
@@ -28,6 +29,7 @@ pub enum BearIngestError {
     IdentityConflict,
     Io(std::io::Error),
     Invalid(&'static str),
+    Unauthorized(String),
 }
 
 impl fmt::Display for BearIngestError {
@@ -38,6 +40,7 @@ impl fmt::Display for BearIngestError {
             Self::IdentityConflict => formatter.write_str("source_event_id_conflict"),
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Invalid(message) => formatter.write_str(message),
+            Self::Unauthorized(message) => formatter.write_str(message),
         }
     }
 }
@@ -145,6 +148,42 @@ pub fn make_ack(
     Ok(ack)
 }
 
+pub fn handle_bear_provenance_line_with_authorizer(
+    database_path: &Path,
+    line: &[u8],
+    recorded_at: Option<&str>,
+    reject_to_ack: bool,
+    authorizer: &CollectionAuthorizer,
+) -> Result<Option<Value>, BearIngestError> {
+    if let Err(err) = authorizer.authorize(CollectorId::BearProvenanceIngest) {
+        if !reject_to_ack {
+            return Err(BearIngestError::Unauthorized(err.to_string()));
+        }
+        if line.len() > MAX_BEAR_PROVENANCE_BYTES + 1 {
+            return reject_from_raw(None, "bear_provenance_too_large", true);
+        }
+        let payload = line.strip_suffix(b"\n").unwrap_or(line);
+        if payload.is_empty() || payload.contains(&b'\n') {
+            return reject_from_raw(None, "invalid_ndjson_frame", true);
+        }
+        let decoded: Value = match serde_json::from_slice(payload) {
+            Ok(value) => value,
+            Err(_) => return reject_from_raw(None, "malformed_json", true),
+        };
+        let event_id = decoded.get("event_id").and_then(Value::as_str);
+        let reason = match err {
+            crate::authorization::AuthorizationError::PolicyInvalid(_) => "policy_invalid",
+            crate::authorization::AuthorizationError::ConsentRequired(_) => {
+                "privacy_consent_required"
+            }
+            _ => "profile_disabled",
+        };
+        return reject_from_raw(event_id, reason, true);
+    }
+
+    handle_bear_provenance_line(database_path, line, recorded_at, reject_to_ack)
+}
+
 pub fn handle_bear_provenance_line(
     database_path: &Path,
     line: &[u8],
@@ -235,6 +274,7 @@ fn utc_now() -> String {
 pub struct BearProvenanceServer {
     database_path: PathBuf,
     socket_path: PathBuf,
+    policy: Option<Arc<SharedPolicyState>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -244,6 +284,21 @@ impl BearProvenanceServer {
         Self {
             database_path: database_path.into(),
             socket_path: socket_path.into(),
+            policy: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
+    }
+
+    pub fn with_policy(
+        database_path: impl Into<PathBuf>,
+        socket_path: impl Into<PathBuf>,
+        policy: Arc<SharedPolicyState>,
+    ) -> Self {
+        Self {
+            database_path: database_path.into(),
+            socket_path: socket_path.into(),
+            policy: Some(policy),
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
         }
@@ -264,6 +319,7 @@ impl BearProvenanceServer {
         listener.set_nonblocking(true)?;
 
         let database_path = self.database_path.clone();
+        let policy = self.policy.clone();
         let stop = Arc::clone(&self.stop);
         stop.store(false, Ordering::Release);
 
@@ -280,9 +336,10 @@ impl BearProvenanceServer {
                         }
 
                         let database_path = database_path.clone();
+                        let policy = policy.clone();
                         let stop = Arc::clone(&stop);
                         thread::spawn(move || {
-                            let _ = handle_client(stream, &database_path, &stop);
+                            let _ = handle_client(stream, &database_path, policy.as_deref(), &stop);
                         });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -314,6 +371,7 @@ impl Drop for BearProvenanceServer {
 fn handle_client(
     mut stream: UnixStream,
     database_path: &Path,
+    policy: Option<&SharedPolicyState>,
     stop: &AtomicBool,
 ) -> Result<(), BearIngestError> {
     stream.set_read_timeout(Some(Duration::from_millis(250)))?;
@@ -341,7 +399,32 @@ fn handle_client(
 
         while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = buffer.drain(..=position).collect();
-            let ack = handle_bear_provenance_line(database_path, &line, None, true)?;
+            let ack = if let Some(policy_state) = policy {
+                policy_state.reload_if_changed();
+                match policy_state.authorizer() {
+                    Ok(auth) => handle_bear_provenance_line_with_authorizer(
+                        database_path,
+                        &line,
+                        None,
+                        true,
+                        &auth,
+                    )?,
+                    Err(_) => {
+                        let event_id_owned = line
+                            .strip_suffix(b"\n")
+                            .or(Some(line.as_slice()))
+                            .and_then(|s| serde_json::from_slice::<Value>(s).ok())
+                            .and_then(|v| {
+                                v.get("event_id")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned)
+                            });
+                        reject_from_raw(event_id_owned.as_deref(), "profile_disabled", true)?
+                    }
+                }
+            } else {
+                handle_bear_provenance_line(database_path, &line, None, true)?
+            };
             let Some(ack) = ack else {
                 continue;
             };

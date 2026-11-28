@@ -36,7 +36,15 @@ fn test_eight_step_privacy_lifecycle() {
         project_metadata_path: root.join("projects.json"),
         provenance: statememory::config::ProvenanceConfig::default(),
         profiles: vec![Profile::Core, Profile::Ai],
+        profile_selection: statememory::config::ProfileSelection::Explicit(vec![
+            Profile::Core,
+            Profile::Ai,
+        ]),
         first_run_notice_acknowledged: true,
+        consented_profiles: Some(vec![Profile::Core, Profile::Ai]),
+        historical_access_enabled: true,
+        config_path: None,
+        policy_revision: 0,
     };
 
     // Step 2: Record unique synthetic canary evidence under AI profile
@@ -233,7 +241,15 @@ fn test_privacy_configuration_edge_cases() {
         project_metadata_path: root.join("projects.json"),
         provenance: statememory::config::ProvenanceConfig::default(),
         profiles: vec![Profile::Core, Profile::Developer],
+        profile_selection: statememory::config::ProfileSelection::Explicit(vec![
+            Profile::Core,
+            Profile::Developer,
+        ]),
         first_run_notice_acknowledged: false,
+        consented_profiles: None,
+        historical_access_enabled: true,
+        config_path: None,
+        policy_revision: 0,
     };
     let gate_err = enforce_privacy_consent(&unacknowledged_non_core, false);
     assert!(

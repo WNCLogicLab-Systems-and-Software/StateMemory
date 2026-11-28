@@ -71,6 +71,9 @@ def main() -> int:
     config.write_text(
         json.dumps(
             {
+                "profiles": ["core", "developer", "ai"],
+                "first_run_notice_acknowledged": True,
+                "consented_profiles": ["core", "developer", "ai"],
                 "provenance": {
                     "runtime_managers": {
                         "nvm": {"enabled": False},

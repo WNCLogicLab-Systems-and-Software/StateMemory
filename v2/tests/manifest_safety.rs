@@ -43,7 +43,12 @@ fn test_config(root: &Path) -> ObserverConfig {
         project_metadata_path: root.join("projects.json"),
         provenance,
         profiles: ALL_PROFILES.to_vec(),
+        profile_selection: statememory::config::ProfileSelection::Explicit(ALL_PROFILES.to_vec()),
         first_run_notice_acknowledged: true,
+        consented_profiles: Some(ALL_PROFILES.to_vec()),
+        historical_access_enabled: true,
+        config_path: None,
+        policy_revision: 0,
     }
 }
 
