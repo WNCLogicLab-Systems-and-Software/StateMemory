@@ -345,10 +345,12 @@ pub fn render_obsidian_semantic_views_with_profiles(
     }
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
+    let base_content =
+        crate::vault_provision::statememory_base_content_with_profiles(Some(profiles));
     let base_outcome = session
         .stage_file(
             Path::new("Views/StateMemory.base"),
-            state_memory_base().as_bytes(),
+            base_content.as_bytes(),
             "views:statememory-base",
             "core",
             observed_at,
@@ -440,32 +442,59 @@ fn render_reconciliation_semantic_views(
     observed_at: &str,
     profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<ReconciliationSemanticResult, SemanticViewError> {
-    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
-    let coverage = list_v2_coverage(database_path)?;
-    let context_coverage = coverage_status(&coverage, CONTEXT_COLLECTOR_ID);
-    let toolchain_coverage = coverage_status(&coverage, TOOLCHAIN_COLLECTOR_ID);
-    let context = get_v2_state(database_path, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)?;
-
-    let mut toolchain_counts = BTreeMap::<String, usize>::new();
-    for state_type in TOOLCHAIN_STATE_TYPES {
-        toolchain_counts.insert(
-            (*state_type).to_owned(),
-            list_v2_states(database_path, state_type)?.len(),
-        );
-    }
-
-    let bear = build_bear_presentation(database_path, 50)?;
-    let mut touched = Vec::<PathBuf>::new();
-    let mut generated_files = 0_usize;
-
     let ai_enabled = profiles
         .map(|p| p.contains(&crate::profile::Profile::Ai))
+        .unwrap_or(true);
+    let dev_enabled = profiles
+        .map(|p| p.contains(&crate::profile::Profile::Developer))
+        .unwrap_or(true);
+    let desktop_enabled = profiles
+        .map(|p| p.contains(&crate::profile::Profile::PersonalDesktop))
         .unwrap_or(true);
     let gaming_enabled = profiles
         .map(|p| p.contains(&crate::profile::Profile::Gaming))
         .unwrap_or(true);
 
+    let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
+    let coverage: Vec<_> = list_v2_coverage(database_path)?
+        .into_iter()
+        .filter(|record| {
+            profiles
+                .map(|p| record.attribution.is_visible_in_ordinary_view(p))
+                .unwrap_or(true)
+        })
+        .collect();
+    let context_coverage = if desktop_enabled {
+        coverage_status(&coverage, CONTEXT_COLLECTOR_ID)
+    } else {
+        "profile_disabled".to_owned()
+    };
+    let toolchain_coverage = if dev_enabled {
+        coverage_status(&coverage, TOOLCHAIN_COLLECTOR_ID)
+    } else {
+        "profile_disabled".to_owned()
+    };
+    let context = if desktop_enabled {
+        get_v2_state(database_path, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)?
+    } else {
+        None
+    };
+
+    let mut toolchain_counts = BTreeMap::<String, usize>::new();
+    if dev_enabled {
+        for state_type in TOOLCHAIN_STATE_TYPES {
+            toolchain_counts.insert(
+                (*state_type).to_owned(),
+                list_v2_states(database_path, state_type)?.len(),
+            );
+        }
+    }
+
+    let mut touched = Vec::<PathBuf>::new();
+    let mut generated_files = 0_usize;
+
     if ai_enabled {
+        let bear = build_bear_presentation(database_path, 50)?;
         let evidence_path = generated_root.join("Systems").join("AI OS Evidence.md");
         let evidence_body = ai_os_evidence_markdown(&AiOsEvidenceInput {
             observed_at,
@@ -496,17 +525,22 @@ fn render_reconciliation_semantic_views(
         }
     }
 
-    let gaming_states = list_v2_states(database_path, "gaming_platform").unwrap_or_default();
-    let has_gaming = !gaming_states.is_empty()
-        || !list_v2_states(database_path, "gaming_compatibility")
-            .unwrap_or_default()
-            .is_empty()
-        || !list_v2_states(database_path, "gaming_proton")
-            .unwrap_or_default()
-            .is_empty()
-        || !list_v2_states(database_path, "gaming_wine")
-            .unwrap_or_default()
-            .is_empty();
+    let gaming_states = if gaming_enabled {
+        list_v2_states(database_path, "gaming_platform").unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let has_gaming = gaming_enabled
+        && (!gaming_states.is_empty()
+            || !list_v2_states(database_path, "gaming_compatibility")
+                .unwrap_or_default()
+                .is_empty()
+            || !list_v2_states(database_path, "gaming_proton")
+                .unwrap_or_default()
+                .is_empty()
+            || !list_v2_states(database_path, "gaming_wine")
+                .unwrap_or_default()
+                .is_empty());
     if gaming_enabled && has_gaming {
         let gaming_path = generated_root.join("Systems").join("Gaming Context.md");
         let gaming_body = format!(
@@ -574,13 +608,14 @@ fn render_reconciliation_semantic_views(
     }
 
     let base_path = generated_root.join("Views").join("StateMemory.base");
+    let base_content = crate::vault_provision::statememory_base_content_with_profiles(profiles);
     let base_existed = session
         .target_exists(Path::new("Views/StateMemory.base"))
         .map_err(std::io::Error::from)?;
     let base_outcome = session
         .stage_file(
             Path::new("Views/StateMemory.base"),
-            state_memory_base().as_bytes(),
+            base_content.as_bytes(),
             "views:statememory-base",
             "core",
             observed_at,
@@ -945,10 +980,6 @@ fn category_filename(category: &str) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-fn state_memory_base() -> &'static str {
-    crate::vault_provision::statememory_base_content()
 }
 
 #[cfg(test)]

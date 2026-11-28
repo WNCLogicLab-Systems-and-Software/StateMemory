@@ -246,8 +246,22 @@ pub fn publish_event_ids(
     event_ids: &[i64],
     server: &LiveEventServer,
 ) -> Result<(), LiveServerError> {
+    publish_event_ids_with_profiles(database_path, event_ids, server, None)
+}
+
+pub fn publish_event_ids_with_profiles(
+    database_path: &Path,
+    event_ids: &[i64],
+    server: &LiveEventServer,
+    enabled_profiles: Option<&[crate::profile::Profile]>,
+) -> Result<(), LiveServerError> {
     for event_id in event_ids {
         let event = get_event_by_id(database_path, *event_id)?;
+        if let Some(profs) = enabled_profiles {
+            if !event.attribution.is_visible_in_ordinary_view(profs) {
+                continue;
+            }
+        }
         let wire = state_event_to_wire(&event)?;
         server.publish(&wire)?;
     }

@@ -22,6 +22,10 @@ use crate::correlation::{
     diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
 use crate::developer_scan::{preview_developer_scan, run_developer_scan, DeveloperScanError};
+use crate::historical_access::{
+    inspect_historical_evidence, HistoricalAccessError, HistoricalAccessRequest, HistoricalScope,
+    HistoricalSurface,
+};
 use crate::history::summary_to_json;
 use crate::importer::{import_event_candidates, ImportError};
 use crate::incidents::{
@@ -68,6 +72,7 @@ pub enum CliError {
     ProjectOutcome(ProjectOutcomeError),
     Incident(IncidentError),
     Import(ImportError),
+    HistoricalAccess(HistoricalAccessError),
     Resident(ResidentServiceError),
     Systemd(SystemdError),
     Io(std::io::Error),
@@ -90,6 +95,7 @@ impl fmt::Display for CliError {
             Self::ProjectOutcome(error) => write!(formatter, "{error}"),
             Self::Incident(error) => write!(formatter, "{error}"),
             Self::Import(error) => write!(formatter, "{error}"),
+            Self::HistoricalAccess(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
             Self::Systemd(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
@@ -177,6 +183,12 @@ impl From<ImportError> for CliError {
     }
 }
 
+impl From<HistoricalAccessError> for CliError {
+    fn from(value: HistoricalAccessError) -> Self {
+        Self::HistoricalAccess(value)
+    }
+}
+
 impl From<ResidentServiceError> for CliError {
     fn from(value: ResidentServiceError) -> Self {
         Self::Resident(value)
@@ -212,6 +224,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "observe" => execute_observe(&args[1..]),
         "history" => execute_history(&args[1..]),
         "v2-history" => execute_v2_history(&args[1..]),
+        "historical-inspect" => execute_historical_inspect(&args[1..]),
         "computer-map" => execute_computer_map(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
@@ -290,6 +303,28 @@ fn authorize_direct_collector(
     Ok((config, authorizer))
 }
 
+fn authorize_project_query(
+    options: &ParsedOptions,
+    database_override: Option<&Path>,
+) -> Result<ObserverConfig, CliError> {
+    let config_path = options.one_path("--config");
+    let mut config =
+        load_observer_config(config_path.as_deref(), database_override, None, None, None)?;
+    apply_cli_profile_override(&mut config, options.one("--profile"))?;
+    if !config
+        .profiles
+        .contains(&crate::profile::Profile::Developer)
+    {
+        return Err(CliError::Authorization(
+            AuthorizationError::ProfileDisabled {
+                collector: "project-query",
+                required_profiles: vec![crate::profile::Profile::Developer],
+            },
+        ));
+    }
+    Ok(config)
+}
+
 fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
@@ -297,35 +332,127 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
         &[],
         &["--include-historical-disabled"],
     )?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let db_override = options.one_path("--database");
+    let config_path = options.one_path("--config");
+    let cfg = load_observer_config(
+        config_path.as_deref(),
+        db_override.as_deref(),
+        None,
+        None,
+        None,
+    )?;
+    let database = cfg.database_path.clone();
 
-    let map_options = if options.flag("--include-historical-disabled") {
-        crate::computer_map::ComputerMapOptions {
-            domains: None,
-            limit_per_collection: None,
-            profiles: None,
+    if options.flag("--include-historical-disabled") {
+        if !cfg.historical_access_enabled {
+            return Err(HistoricalAccessError::PolicyDisabled.into());
         }
+        let mut value = crate::computer_map::build_computer_map_with_options(
+            &database,
+            &crate::computer_map::ComputerMapOptions {
+                domains: None,
+                limit_per_collection: None,
+                profiles: None,
+            },
+        )?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "access_mode".to_owned(),
+                Value::String("explicit_historical".to_owned()),
+            );
+            obj.insert("retained_historical_evidence".to_owned(), Value::Bool(true));
+            obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
+        }
+        return Ok(CommandOutput { value });
+    }
+
+    let profs = if let Some(prof_str) = options.one("--profile") {
+        parse_cli_profiles(prof_str)?
     } else {
-        let profs = if let Some(prof_str) = options.one("--profile") {
-            Some(parse_cli_profiles(prof_str)?)
-        } else if let Some(config_path) = options.one_path("--config") {
-            let cfg = load_observer_config(Some(&config_path), None, None, None, None)?;
-            Some(cfg.profiles)
-        } else {
-            None
-        };
-        crate::computer_map::ComputerMapOptions {
-            domains: None,
-            limit_per_collection: None,
-            profiles: profs,
-        }
+        cfg.profiles
+    };
+    let map_options = crate::computer_map::ComputerMapOptions {
+        domains: None,
+        limit_per_collection: None,
+        profiles: Some(profs),
     };
 
     Ok(CommandOutput {
         value: crate::computer_map::build_computer_map_with_options(&database, &map_options)?,
     })
+}
+
+fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--scope",
+            "--surface",
+            "--limit",
+            "--audit-log",
+        ],
+        &[],
+        &["--unresolved", "--all", "--historical"],
+    )?;
+    let config_path = options.one_path("--config");
+    let db_override = options.one_path("--database");
+    let config = load_observer_config(
+        config_path.as_deref(),
+        db_override.as_deref(),
+        None,
+        None,
+        None,
+    )?;
+    let scope = if options.flag("--all") {
+        if options.one("--scope").is_some() || options.flag("--unresolved") {
+            return Err(CliError::Usage(
+                "--all cannot be combined with --scope or --unresolved".to_owned(),
+            ));
+        }
+        HistoricalScope::All
+    } else if options.flag("--unresolved") {
+        if options.one("--scope").is_some() {
+            return Err(CliError::Usage(
+                "--unresolved cannot be combined with --scope".to_owned(),
+            ));
+        }
+        HistoricalScope::Unresolved
+    } else if let Some(raw_scope) = options.one("--scope") {
+        let parsed = parse_cli_profiles(raw_scope)?;
+        if parsed.is_empty() {
+            return Err(CliError::Usage(
+                "--scope requires at least one profile name".to_owned(),
+            ));
+        }
+        HistoricalScope::Profiles(parsed)
+    } else {
+        return Err(CliError::Usage(
+            "historical-inspect requires one of --scope LIST, --unresolved, or --all".to_owned(),
+        ));
+    };
+
+    let surface = match options.one("--surface") {
+        Some(raw) => HistoricalSurface::parse(raw)
+            .ok_or_else(|| CliError::Usage(format!("unknown --surface: '{raw}'")))?,
+        None => HistoricalSurface::Summary,
+    };
+    let limit = match options.one("--limit") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| CliError::Usage("--limit must be a non-negative integer".to_owned()))?,
+        None => 50,
+    };
+    let audit_log = options.one_path("--audit-log");
+    let value = inspect_historical_evidence(&HistoricalAccessRequest {
+        config: &config,
+        scope,
+        surface,
+        limit,
+        audit_log_path: audit_log.as_deref(),
+    })?;
+    Ok(CommandOutput { value })
 }
 
 fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -569,6 +696,8 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
         &[
+            "--config",
+            "--profile",
             "--database",
             "--project",
             "--kind",
@@ -579,6 +708,8 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
         &[],
         &[],
     )?;
+    let db_override = options.one_path("--database");
+    let cfg = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-outcome requires --project".to_owned()))?;
@@ -593,9 +724,7 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
     let source_label = options
         .one("--source")
         .ok_or_else(|| CliError::Usage("project-outcome requires --source".to_owned()))?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let database = cfg.database_path;
     let observed_at = options
         .one("--observed-at")
         .map(ToOwned::to_owned)
@@ -628,13 +757,24 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--project", "--limit"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--profile",
+            "--database",
+            "--project",
+            "--limit",
+        ],
+        &[],
+        &[],
+    )?;
+    let db_override = options.one_path("--database");
+    let cfg = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-incidents requires --project".to_owned()))?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let database = cfg.database_path;
     let limit = match options.one("--limit") {
         Some(value) => value
             .parse::<usize>()
@@ -657,6 +797,8 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
     let options = parse_options(
         args,
         &[
+            "--config",
+            "--profile",
             "--database",
             "--project",
             "--checkpoint-id",
@@ -666,12 +808,12 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         &[],
         &[],
     )?;
+    let db_override = options.one_path("--database");
+    let cfg = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-diagnose requires --project".to_owned()))?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let database = cfg.database_path;
     let limit = match options.one("--limit") {
         Some(value) => value
             .parse::<usize>()
@@ -728,6 +870,8 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
     let options = parse_options(
         args,
         &[
+            "--config",
+            "--profile",
             "--database",
             "--project",
             "--success-source",
@@ -737,12 +881,12 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
         &["--latest", "--diff-latest"],
     )?;
 
+    let db_override = options.one_path("--database");
+    let cfg = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-checkpoint requires --project".to_owned()))?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let database = cfg.database_path;
 
     if options.flag("--latest") && options.flag("--diff-latest") {
         return Err(CliError::Usage(
@@ -920,25 +1064,43 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
             "v2-history currently requires --summary".to_owned(),
         ));
     }
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let config_path = options.one_path("--config");
+    let db_override = options.one_path("--database");
+    let cfg = load_observer_config(
+        config_path.as_deref(),
+        db_override.as_deref(),
+        None,
+        None,
+        None,
+    )?;
+    let database = cfg.database_path.clone();
 
-    let profiles = if options.flag("--include-historical-disabled") {
+    let historical = options.flag("--include-historical-disabled");
+    let profiles = if historical {
+        if !cfg.historical_access_enabled {
+            return Err(HistoricalAccessError::PolicyDisabled.into());
+        }
         None
     } else if let Some(prof_str) = options.one("--profile") {
         Some(parse_cli_profiles(prof_str)?)
     } else {
-        let config_path = options.one_path("--config");
-        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None)?;
         Some(cfg.profiles)
     };
 
     let summary =
         crate::v2_history::summarize_v2_history_with_profiles(&database, profiles.as_deref())?;
-    Ok(CommandOutput {
-        value: v2_history_summary_to_json(&summary),
-    })
+    let mut value = v2_history_summary_to_json(&summary);
+    if historical {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "access_mode".to_owned(),
+                Value::String("explicit_historical".to_owned()),
+            );
+            obj.insert("retained_historical_evidence".to_owned(), Value::Bool(true));
+            obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
+        }
+    }
+    Ok(CommandOutput { value })
 }
 
 fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -953,24 +1115,42 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
             "history currently requires --summary".to_owned(),
         ));
     }
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let config_path = options.one_path("--config");
+    let db_override = options.one_path("--database");
+    let cfg = load_observer_config(
+        config_path.as_deref(),
+        db_override.as_deref(),
+        None,
+        None,
+        None,
+    )?;
+    let database = cfg.database_path.clone();
 
-    let profiles = if options.flag("--include-historical-disabled") {
+    let historical = options.flag("--include-historical-disabled");
+    let profiles = if historical {
+        if !cfg.historical_access_enabled {
+            return Err(HistoricalAccessError::PolicyDisabled.into());
+        }
         None
     } else if let Some(prof_str) = options.one("--profile") {
         Some(parse_cli_profiles(prof_str)?)
     } else {
-        let config_path = options.one_path("--config");
-        let cfg = load_observer_config(config_path.as_deref(), None, None, None, None)?;
         Some(cfg.profiles)
     };
 
     let summary = crate::history::summarize_history_with_profiles(&database, profiles.as_deref())?;
-    Ok(CommandOutput {
-        value: summary_to_json(&summary),
-    })
+    let mut value = summary_to_json(&summary);
+    if historical {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "access_mode".to_owned(),
+                Value::String("explicit_historical".to_owned()),
+            );
+            obj.insert("retained_historical_evidence".to_owned(), Value::Bool(true));
+            obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
+        }
+    }
+    Ok(CommandOutput { value })
 }
 
 fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1803,12 +1983,24 @@ fn execute_doctor(args: &[String]) -> Result<CommandOutput, CliError> {
 }
 
 fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database"], &[], &[])?;
-    let database = options
-        .one_path("--database")
-        .unwrap_or_else(default_database_path);
+    let options = parse_options(args, &["--database", "--config", "--profile"], &[], &[])?;
+    let config_path = options.one_path("--config");
+    let db_override = options.one_path("--database");
+    let cfg = load_observer_config(
+        config_path.as_deref(),
+        db_override.as_deref(),
+        None,
+        None,
+        None,
+    )?;
+    let database = cfg.database_path.clone();
+    let profiles = if let Some(prof_str) = options.one("--profile") {
+        parse_cli_profiles(prof_str)?
+    } else {
+        cfg.profiles
+    };
 
-    let inventory = crate::doctor::get_inventory(&database)
+    let inventory = crate::doctor::get_inventory_with_profiles(&database, Some(&profiles))
         .map_err(|e| CliError::Usage(format!("inventory failed: {e}")))?;
 
     Ok(CommandOutput { value: inventory })
@@ -2074,6 +2266,7 @@ statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] 
 statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
 statememoryd v2-history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
+statememoryd historical-inspect [--config PATH] [--database PATH] (--scope LIST | --unresolved | --all) [--surface summary|v2-summary|computer-map|events|states] [--limit N] [--audit-log PATH]\n  \
 statememoryd computer-map [--database PATH] [--config PATH] [--profile LIST]\n  \
 statememoryd core-preview [--config PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd core-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
@@ -2083,10 +2276,10 @@ statememoryd toolchain-preview [--config PATH] [--database PATH] [--mise-executa
 statememoryd toolchain-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd context-preview [--config PATH] [--context-snapshot PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd context-scan [--config PATH] [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
-statememoryd project-checkpoint --project NAME [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  \
-statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--database PATH] [--observed-at RFC3339]\n  \
-statememoryd project-incidents --project NAME [--database PATH] [--limit N]\n  \
-statememoryd project-diagnose --project NAME [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  \
+statememoryd project-checkpoint --project NAME [--config PATH] [--profile LIST] [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  \
+statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--config PATH] [--profile LIST] [--database PATH] [--observed-at RFC3339]\n  \
+statememoryd project-incidents --project NAME [--config PATH] [--profile LIST] [--database PATH] [--limit N]\n  \
+statememoryd project-diagnose --project NAME [--config PATH] [--profile LIST] [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  \
 statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  \
 statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
@@ -2094,7 +2287,7 @@ statememoryd vault-init [--vault PATH] [--config PATH]\n  \
 statememoryd version\n  \
 statememoryd status [--config PATH] [--database PATH]\n  \
 statememoryd doctor [--database PATH]\n  \
-statememoryd inventory [--database PATH]\n  \
+statememoryd inventory [--database PATH] [--config PATH] [--profile LIST]\n  \
 statememoryd backup [--database PATH] [--destination PATH]\n  \
 statememoryd restore --backup-path PATH [--database PATH]\n  \
 statememoryd pause [--pid PID]\n  \
@@ -2244,6 +2437,8 @@ mod tests {
 
         let result = execute(&[
             "project-checkpoint".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2260,6 +2455,8 @@ mod tests {
 
         let recorded = execute(&[
             "project-checkpoint".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2275,6 +2472,8 @@ mod tests {
 
         let latest = execute(&[
             "project-checkpoint".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2297,6 +2496,8 @@ mod tests {
 
         execute(&[
             "project-checkpoint".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2331,6 +2532,8 @@ mod tests {
 
         let output = execute(&[
             "project-checkpoint".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2352,6 +2555,8 @@ mod tests {
 
         let output = execute(&[
             "project-outcome".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2381,6 +2586,8 @@ mod tests {
 
         let result = execute(&[
             "project-outcome".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2403,6 +2610,8 @@ mod tests {
 
         let output = execute(&[
             "project-diagnose".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2421,6 +2630,8 @@ mod tests {
 
         execute(&[
             "project-checkpoint".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2455,6 +2666,8 @@ mod tests {
 
         let output = execute(&[
             "project-diagnose".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2518,6 +2731,8 @@ mod tests {
 
         let output = execute(&[
             "project-incidents".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2550,6 +2765,8 @@ mod tests {
         for value in ["0", "129", "not-a-number"] {
             let result = execute(&[
                 "project-incidents".to_owned(),
+                "--profile".to_owned(),
+                "developer".to_owned(),
                 "--database".to_owned(),
                 database.to_string_lossy().into_owned(),
                 "--project".to_owned(),
@@ -2591,6 +2808,8 @@ mod tests {
 
         let result = execute(&[
             "project-diagnose".to_owned(),
+            "--profile".to_owned(),
+            "developer".to_owned(),
             "--database".to_owned(),
             database.to_string_lossy().into_owned(),
             "--project".to_owned(),
@@ -2610,6 +2829,8 @@ mod tests {
         for value in ["0", "10081", "not-a-number"] {
             let result = execute(&[
                 "project-diagnose".to_owned(),
+                "--profile".to_owned(),
+                "developer".to_owned(),
                 "--database".to_owned(),
                 database.to_string_lossy().into_owned(),
                 "--project".to_owned(),
@@ -2921,8 +3142,8 @@ End-Date: 2026-08-18  18:33:04\n",
     fn version_subcommand_outputs_metadata_and_schema_versions() {
         let output = execute(&["version".to_owned()]).unwrap();
         assert_eq!(output.value["product"], "LogicLab StateMemory");
-        assert_eq!(output.value["schema_versions"]["v1_schema_version"], 3);
-        assert_eq!(output.value["schema_versions"]["v2_schema_version"], 3);
+        assert_eq!(output.value["schema_versions"]["v1_schema_version"], 4);
+        assert_eq!(output.value["schema_versions"]["v2_schema_version"], 4);
     }
 
     #[test]

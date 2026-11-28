@@ -1,4 +1,6 @@
-use crate::storage::{open_database_read_only, StorageError};
+use crate::attribution::{classify_v1_event, Attribution};
+use crate::profile::Profile;
+use crate::storage::{open_database_read_only, table_has_column, StorageError};
 use rusqlite::params;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -18,6 +20,7 @@ pub struct HistoryEvent {
     pub before_state: Option<Value>,
     pub after_state: Option<Value>,
     pub details: Option<Value>,
+    pub attribution: Attribution,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,41 +34,104 @@ pub struct HistorySummary {
 }
 
 pub fn list_events(database_path: &Path, limit: usize) -> Result<Vec<HistoryEvent>, StorageError> {
+    list_events_with_profiles(database_path, limit, None)
+}
+
+pub fn list_events_with_profiles(
+    database_path: &Path,
+    limit: usize,
+    profiles: Option<&[Profile]>,
+) -> Result<Vec<HistoryEvent>, StorageError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let connection = open_database_read_only(database_path)?;
-    let mut statement = connection.prepare(
-        "
-        SELECT id, occurred_at, recorded_at, event_type, category, subject,
-               source, observation_type, confidence, before_state, after_state, details
-        FROM events
-        ORDER BY occurred_at DESC, id DESC
-        LIMIT ?
-        ",
-    )?;
-    let rows = statement.query_map(params![limit as i64], decode_event_row)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(StorageError::from)
+    let has_attribution = table_has_column(&connection, "events", "attribution_profile")?;
+    let attr_select = if has_attribution {
+        "attribution_profile, attribution_status"
+    } else {
+        "NULL AS attribution_profile, NULL AS attribution_status"
+    };
+    let sql = if profiles.is_some() {
+        format!(
+            "
+            SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                   source, observation_type, confidence, before_state, after_state, details,
+                   {attr_select}
+            FROM events
+            ORDER BY occurred_at DESC, id DESC
+            "
+        )
+    } else {
+        format!(
+            "
+            SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                   source, observation_type, confidence, before_state, after_state, details,
+                   {attr_select}
+            FROM events
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT ?
+            "
+        )
+    };
+    let mut statement = connection.prepare(&sql)?;
+    let mut events = Vec::new();
+    if let Some(profs) = profiles {
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let event = decode_event_row(row)?;
+            if event.attribution.is_visible_in_ordinary_view(profs) {
+                events.push(event);
+                if events.len() >= limit {
+                    break;
+                }
+            }
+        }
+    } else {
+        let rows = statement.query_map(params![limit as i64], decode_event_row)?;
+        for row in rows {
+            events.push(row?);
+        }
+    }
+    Ok(events)
 }
 
 pub fn list_events_for_date(
     database_path: &Path,
     local_date: &str,
 ) -> Result<Vec<HistoryEvent>, StorageError> {
+    list_events_for_date_with_profiles(database_path, local_date, None)
+}
+
+pub fn list_events_for_date_with_profiles(
+    database_path: &Path,
+    local_date: &str,
+    profiles: Option<&[Profile]>,
+) -> Result<Vec<HistoryEvent>, StorageError> {
     let connection = open_database_read_only(database_path)?;
-    let mut statement = connection.prepare(
+    let has_attribution = table_has_column(&connection, "events", "attribution_profile")?;
+    let attr_select = if has_attribution {
+        "attribution_profile, attribution_status"
+    } else {
+        "NULL AS attribution_profile, NULL AS attribution_status"
+    };
+    let sql = format!(
         "
         SELECT id, occurred_at, recorded_at, event_type, category, subject,
-               source, observation_type, confidence, before_state, after_state, details
+               source, observation_type, confidence, before_state, after_state, details,
+               {attr_select}
         FROM events
         WHERE substr(occurred_at, 1, 10) = ?
         ORDER BY occurred_at ASC, id ASC
-        ",
-    )?;
+        "
+    );
+    let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map(params![local_date], decode_event_row)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(StorageError::from)
+    let mut events = rows.collect::<Result<Vec<_>, _>>()?;
+    if let Some(profs) = profiles {
+        events.retain(|event| event.attribution.is_visible_in_ordinary_view(profs));
+    }
+    Ok(events)
 }
 
 pub fn list_events_by_types(
@@ -73,37 +139,72 @@ pub fn list_events_by_types(
     event_types: &[String],
     limit: usize,
 ) -> Result<Vec<HistoryEvent>, StorageError> {
+    list_events_by_types_with_profiles(database_path, event_types, limit, None)
+}
+
+pub fn list_events_by_types_with_profiles(
+    database_path: &Path,
+    event_types: &[String],
+    limit: usize,
+    profiles: Option<&[Profile]>,
+) -> Result<Vec<HistoryEvent>, StorageError> {
     if event_types.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
 
+    let connection = open_database_read_only(database_path)?;
+    let has_attribution = table_has_column(&connection, "events", "attribution_profile")?;
+    let attr_select = if has_attribution {
+        "attribution_profile, attribution_status"
+    } else {
+        "NULL AS attribution_profile, NULL AS attribution_status"
+    };
     let placeholders = std::iter::repeat("?")
         .take(event_types.len())
         .collect::<Vec<_>>()
         .join(", ");
+    let limit_clause = if profiles.is_some() { "" } else { "LIMIT ?" };
     let sql = format!(
         "
         SELECT id, occurred_at, recorded_at, event_type, category, subject,
-               source, observation_type, confidence, before_state, after_state, details
+               source, observation_type, confidence, before_state, after_state, details,
+               {attr_select}
         FROM events
         WHERE event_type IN ({placeholders})
         ORDER BY occurred_at DESC, id DESC
-        LIMIT ?
+        {limit_clause}
         "
     );
 
-    let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(&sql)?;
     let mut values = event_types
         .iter()
         .map(|value| value as &dyn rusqlite::ToSql)
         .collect::<Vec<_>>();
     let limit_value = limit as i64;
-    values.push(&limit_value);
+    if profiles.is_none() {
+        values.push(&limit_value);
+    }
 
-    let rows = statement.query_map(values.as_slice(), decode_event_row)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(StorageError::from)
+    let mut events = Vec::new();
+    if let Some(profs) = profiles {
+        let mut rows = statement.query(values.as_slice())?;
+        while let Some(row) = rows.next()? {
+            let event = decode_event_row(row)?;
+            if event.attribution.is_visible_in_ordinary_view(profs) {
+                events.push(event);
+                if events.len() >= limit {
+                    break;
+                }
+            }
+        }
+    } else {
+        let rows = statement.query_map(values.as_slice(), decode_event_row)?;
+        for row in rows {
+            events.push(row?);
+        }
+    }
+    Ok(events)
 }
 
 pub fn summarize_history(database_path: &Path) -> Result<HistorySummary, StorageError> {
@@ -115,19 +216,32 @@ pub fn summarize_history_with_profiles(
     profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<HistorySummary, StorageError> {
     let connection = open_database_read_only(database_path)?;
-    let mut statement = connection.prepare(
+    let has_attribution = table_has_column(&connection, "events", "attribution_profile")?;
+    let sql = if has_attribution {
         "
-        SELECT occurred_at, event_type, category, observation_type
+        SELECT occurred_at, event_type, category, observation_type, source,
+               attribution_profile, attribution_status
         FROM events
         ORDER BY occurred_at ASC, id ASC
-        ",
-    )?;
+        "
+    } else {
+        "
+        SELECT occurred_at, event_type, category, observation_type, source,
+               NULL AS attribution_profile, NULL AS attribution_status
+        FROM events
+        ORDER BY occurred_at ASC, id ASC
+        "
+    };
+    let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
         ))
     })?;
 
@@ -139,11 +253,22 @@ pub fn summarize_history_with_profiles(
     let mut event_types = BTreeMap::new();
 
     for row in rows {
-        let (occurred_at, event_type, category, observation_type) = row?;
+        let (
+            occurred_at,
+            event_type,
+            category,
+            observation_type,
+            source,
+            attr_profile,
+            attr_status,
+        ) = row?;
+        let attribution = if has_attribution && attr_status.is_some() {
+            Attribution::from_db_fields(attr_profile.as_deref(), attr_status.as_deref())
+        } else {
+            classify_v1_event(&event_type, &category, &source)
+        };
         if let Some(profs) = profiles {
-            if !crate::profile::is_state_authorized(profs, &observation_type)
-                && !crate::profile::is_state_authorized(profs, &category)
-            {
+            if !attribution.is_visible_in_ordinary_view(profs) {
                 continue;
             }
         }
@@ -220,22 +345,33 @@ pub fn event_to_json(event: &HistoryEvent) -> Value {
 }
 
 fn decode_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEvent> {
+    let event_type: String = row.get(3)?;
+    let category: String = row.get(4)?;
+    let source: String = row.get(6)?;
     let before_state: Option<String> = row.get(9)?;
     let after_state: Option<String> = row.get(10)?;
     let details: Option<String> = row.get(11)?;
+    let attr_profile: Option<String> = row.get(12)?;
+    let attr_status: Option<String> = row.get(13)?;
+    let attribution = if attr_status.is_some() {
+        Attribution::from_db_fields(attr_profile.as_deref(), attr_status.as_deref())
+    } else {
+        classify_v1_event(&event_type, &category, &source)
+    };
     Ok(HistoryEvent {
         id: row.get(0)?,
         occurred_at: row.get(1)?,
         recorded_at: row.get(2)?,
-        event_type: row.get(3)?,
-        category: row.get(4)?,
+        event_type,
+        category,
         subject: row.get(5)?,
-        source: row.get(6)?,
+        source,
         observation_type: row.get(7)?,
         confidence: row.get(8)?,
         before_state: decode_optional_json(before_state)?,
         after_state: decode_optional_json(after_state)?,
         details: decode_optional_json(details)?,
+        attribution,
     })
 }
 

@@ -7,7 +7,10 @@ use crate::collectors::runtime::{
 };
 use crate::config::ObserverConfig;
 use crate::daily_views::render_daily_views;
-use crate::history::{list_events_by_types, list_events_for_date, summarize_history};
+use crate::history::{
+    list_events_by_types_with_profiles, list_events_for_date_with_profiles,
+    summarize_history_with_profiles,
+};
 use crate::lifecycle::{reconcile_removals, record_removal};
 use crate::observation::record_observation;
 use crate::obsidian_semantics::render_obsidian_semantic_views_with_profiles;
@@ -508,8 +511,9 @@ pub fn run_scan_with_specs_authorized(
     .len();
 
     let local_date = observed_at.get(..10).unwrap_or(observed_at);
-    let daily_events = list_events_for_date(database_path, local_date)?;
-    let history_summary = summarize_history(database_path)?;
+    let daily_events =
+        list_events_for_date_with_profiles(database_path, local_date, Some(&config.profiles))?;
+    let history_summary = summarize_history_with_profiles(database_path, Some(&config.profiles))?;
     let setup_event_types = SETUP_EVENT_TYPES
         .iter()
         .map(|value| (*value).to_owned())
@@ -518,9 +522,18 @@ pub fn run_scan_with_specs_authorized(
         .iter()
         .map(|value| (*value).to_owned())
         .collect::<Vec<_>>();
-    let recent_setup_events = list_events_by_types(database_path, &setup_event_types, 20)?;
-    let recent_provenance_events =
-        list_events_by_types(database_path, &provenance_event_types, 30)?;
+    let recent_setup_events = list_events_by_types_with_profiles(
+        database_path,
+        &setup_event_types,
+        20,
+        Some(&config.profiles),
+    )?;
+    let recent_provenance_events = list_events_by_types_with_profiles(
+        database_path,
+        &provenance_event_types,
+        30,
+        Some(&config.profiles),
+    )?;
 
     let mut generated_paths = render_runtime_views_with_cleanup(
         &config.generated_root,

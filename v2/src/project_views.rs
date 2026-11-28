@@ -1028,6 +1028,7 @@ mod tests {
             before_state: None,
             after_state: Some(project(subject, "main")),
             details: None,
+            attribution: crate::attribution::Attribution::default(),
         }
     }
 

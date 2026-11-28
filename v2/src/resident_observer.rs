@@ -3,7 +3,7 @@ use crate::authorization::{
 };
 use crate::config::ObserverConfig;
 use crate::linux_inotify::{LinuxInotify, DEFAULT_WATCH_MASK};
-use crate::live_server::{publish_event_ids, LiveEventServer, LiveServerError};
+use crate::live_server::{publish_event_ids_with_profiles, LiveEventServer, LiveServerError};
 use crate::targeted_observation::{
     run_targeted_observation_with_authorizer, TargetedObservationError,
 };
@@ -386,7 +386,12 @@ impl ResidentObserver {
 
                 if policy_still_current {
                     if let Some(server) = event_server {
-                        publish_event_ids(&cfg.database_path, &event_ids, server)?;
+                        publish_event_ids_with_profiles(
+                            &cfg.database_path,
+                            &event_ids,
+                            server,
+                            Some(&cfg.profiles),
+                        )?;
                     }
                 }
 

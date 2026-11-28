@@ -1,4 +1,5 @@
-use crate::storage::{open_database_read_only, StorageError};
+use crate::attribution::{classify_v2_event, Attribution};
+use crate::storage::{open_database_read_only, table_has_column, StorageError};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -38,19 +39,29 @@ pub fn summarize_v2_history_with_profiles(
         });
     }
 
-    let mut statement = connection.prepare(
+    let has_attribution = table_has_column(&connection, "v2_events", "attribution_profile")?;
+    let sql = if has_attribution {
         "
-        SELECT occurred_at, event_type, category, source
+        SELECT occurred_at, event_type, category, source, attribution_profile, attribution_status
         FROM v2_events
         ORDER BY occurred_at ASC, id ASC
-        ",
-    )?;
+        "
+    } else {
+        "
+        SELECT occurred_at, event_type, category, source, NULL AS attribution_profile, NULL AS attribution_status
+        FROM v2_events
+        ORDER BY occurred_at ASC, id ASC
+        "
+    };
+    let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
         ))
     })?;
 
@@ -62,11 +73,14 @@ pub fn summarize_v2_history_with_profiles(
     let mut sources = BTreeMap::new();
 
     for row in rows {
-        let (occurred_at, event_type, category, source) = row?;
+        let (occurred_at, event_type, category, source, attr_profile, attr_status) = row?;
+        let attribution = if has_attribution && attr_status.is_some() {
+            Attribution::from_db_fields(attr_profile.as_deref(), attr_status.as_deref())
+        } else {
+            classify_v2_event(&event_type, &category, &source)
+        };
         if let Some(profs) = profiles {
-            if !crate::profile::is_state_authorized(profs, &category)
-                && !crate::profile::is_state_authorized(profs, &event_type)
-            {
+            if !attribution.is_visible_in_ordinary_view(profs) {
                 continue;
             }
         }

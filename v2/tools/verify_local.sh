@@ -463,7 +463,7 @@ assert empty_result["adapters"]["context-v2"]["metrics"]["baselines"] == 0, empt
 assert empty_result["adapters"]["context-v2"]["metrics"]["transitions"] == 0, empty_result
 
 empty_v2 = json.loads(v2.read_text(encoding="utf-8"))
-assert empty_v2["profiles"] == ["ai", "core", "developer", "gaming"], empty_v2["profiles"]
+assert empty_v2["profiles"] == ["ai", "core", "developer", "gaming", "personal-desktop"], empty_v2["profiles"]
 assert "developer-descriptors" not in empty_v2["states"], empty_v2["states"].keys()
 assert empty_v2["coverage"]["developer-descriptors"]["coverage_status"] == "healthy", empty_v2["coverage"]
 
@@ -1372,7 +1372,7 @@ connection.close()
 snapshot = json.loads((database.parent / "export" / "current-v2.json").read_text(encoding="utf-8"))
 assert before_hash == after_hash
 assert before_revision == after_revision
-assert v2_schema == 3
+assert v2_schema == 4
 assert developer_states > 0
 assert snapshot["profiles"] == ["core", "developer"]
 serialized = json.dumps(snapshot)
@@ -2682,8 +2682,8 @@ v1_schema = connection.execute("select version from schema_version").fetchone()[
 v2_schema = connection.execute("select version from v2_schema_version").fetchone()[0]
 v1_revision = connection.execute("select coalesce(max(id), 0) from events").fetchone()[0]
 v2_revision = connection.execute("select coalesce(max(id), 0) from v2_events").fetchone()[0]
-assert v1_schema == 3, v1_schema
-assert v2_schema == 3, v2_schema
+assert v1_schema == 4, v1_schema
+assert v2_schema == 4, v2_schema
 assert v1_revision == 0, v1_revision
 assert v2_revision > 0, v2_revision
 assert not database.parent.joinpath("export/current-v1.json").exists()

@@ -10,12 +10,15 @@ use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
 use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
 use crate::local_ai_scan::{run_local_ai_scan_deferred_snapshot, LocalAiScanResult};
-use crate::obsidian_semantics::render_reconciliation_semantic_views_safely_with_profiles;
+use crate::obsidian_semantics::{
+    render_reconciliation_semantic_views_safely_with_profiles, ReconciliationSemanticResult,
+};
+use crate::profile::Profile;
 use crate::scan::{run_scan_with_authorizer, ScanResult};
 use crate::storage::initialize_database;
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
-use crate::v2_storage::{initialize_v2_extension, v2_current_revision};
+use crate::v2_storage::{initialize_v2_extension, visible_v2_revision};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -80,6 +83,7 @@ pub struct ReconciliationResult {
     pub gaming: AdapterOutcome,
     pub v2_snapshot: AdapterOutcome,
     pub snapshot_path: PathBuf,
+    pub privacy_conflicts: Vec<crate::generated_manifest::OwnershipConflict>,
 }
 
 impl ReconciliationResult {
@@ -99,6 +103,19 @@ impl ReconciliationResult {
                 "snapshot-v2": self.v2_snapshot.to_json(),
             },
             "snapshot_path": self.snapshot_path.to_string_lossy(),
+            "privacy_conflicts": self.privacy_conflicts.iter().map(|c| {
+                json!({
+                    "relative_path": c.relative_path,
+                    "full_path": c.full_path.to_string_lossy(),
+                    "kind": match c.kind {
+                        crate::generated_manifest::ConflictKind::DisabledProfilePreservedInHumanFile => "disabled_profile_preserved_in_human_file",
+                        crate::generated_manifest::ConflictKind::HumanModifiedGeneratedFile => "human_modified_generated_file",
+                        crate::generated_manifest::ConflictKind::UnmanifestedExistingFile => "unmanifested_existing_file",
+                        crate::generated_manifest::ConflictKind::AmbiguousStagedTempFile => "ambiguous_staged_temp_file",
+                    },
+                    "reason": c.reason,
+                })
+            }).collect::<Vec<_>>(),
         })
     }
 }
@@ -391,20 +408,91 @@ where
         }
     }
 
-    let semantic = render_reconciliation_semantic_views_safely_with_profiles(
-        &config.generated_root,
-        database_path,
-        observed_at,
-        Some(&config.profiles),
-    );
-    let _ = crate::generated_cleanup::prune_disabled_profile_views(
+    if !authorizer.is_authorized(CollectorId::V1CompatibilityScan) {
+        let v1_export = config.export_root().join("current-v1.json");
+        if v1_export.exists() {
+            let _ = crate::snapshot::publish_current_snapshot_with_profiles(
+                database_path,
+                &v1_export,
+                observed_at,
+                Some(&config.profiles),
+            );
+        }
+        if config.profiles.contains(&Profile::Core)
+            && crate::generated_manifest::validate_generated_root(&config.generated_root, false)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            let local_date = observed_at.get(..10).unwrap_or(observed_at);
+            if let (Ok(daily_events), Ok(history_summary)) = (
+                crate::history::list_events_for_date_with_profiles(
+                    database_path,
+                    local_date,
+                    Some(&config.profiles),
+                ),
+                crate::history::summarize_history_with_profiles(
+                    database_path,
+                    Some(&config.profiles),
+                ),
+            ) {
+                let _ = crate::daily_views::render_daily_views(
+                    &config.generated_root,
+                    observed_at,
+                    &[],
+                    &[],
+                    &daily_events,
+                    &history_summary,
+                );
+                let setup_event_types = [
+                    "software_installed".to_owned(),
+                    "software_upgraded".to_owned(),
+                    "software_removed".to_owned(),
+                    "software_purged".to_owned(),
+                    "apt_history_summary".to_owned(),
+                ];
+                if let Ok(setup_events) = crate::history::list_events_by_types_with_profiles(
+                    database_path,
+                    &setup_event_types,
+                    20,
+                    Some(&config.profiles),
+                ) {
+                    let _ = crate::setup_history_views::render_setup_history_view(
+                        &config.generated_root,
+                        observed_at,
+                        &history_summary,
+                        &setup_events,
+                    );
+                }
+            }
+        }
+    }
+
+    let semantic = if config.profiles.is_empty() {
+        ReconciliationSemanticResult {
+            status: "disabled",
+            generated_files: 0,
+            touched_files: 0,
+        }
+    } else {
+        render_reconciliation_semantic_views_safely_with_profiles(
+            &config.generated_root,
+            database_path,
+            observed_at,
+            Some(&config.profiles),
+        )
+    };
+    let cleanup_report = crate::generated_cleanup::prune_disabled_profile_views_with_report(
         &config.generated_root,
         &config.profiles,
-    );
-    let _ = crate::computer_map::render_computer_map_canvas_with_profiles(
-        &config.generated_root,
-        &config.profiles,
-    );
+    )
+    .unwrap_or_default();
+    if !config.profiles.is_empty() {
+        let _ = crate::computer_map::render_computer_map_canvas_with_profiles(
+            &config.generated_root,
+            &config.profiles,
+        );
+    }
     if let Some(metrics) = compatibility
         .metrics
         .as_mut()
@@ -449,7 +537,7 @@ where
         ) {
             Ok(path) => AdapterOutcome::healthy(json!({
                 "path": path.to_string_lossy(),
-                "v2_revision": v2_current_revision(database_path).ok(),
+                "v2_revision": visible_v2_revision(database_path, &config.profiles).ok(),
             })),
             Err(_) => AdapterOutcome::failed("v2_snapshot_publish_failed"),
         }
@@ -504,6 +592,7 @@ where
         gaming,
         v2_snapshot,
         snapshot_path,
+        privacy_conflicts: cleanup_report.privacy_conflicts,
     })
 }
 
@@ -806,7 +895,10 @@ mod tests {
         assert_eq!(v2["protocol"], "logiclab-statememory-v2");
         assert!(v2["states"]["core-os"].is_array());
         assert!(v2["states"]["developer-descriptors"].is_array());
-        assert_eq!(v2["profiles"], json!(["ai", "core", "developer", "gaming"]));
+        assert_eq!(
+            v2["profiles"],
+            json!(["ai", "core", "developer", "gaming", "personal-desktop"])
+        );
         assert_eq!(
             v2["coverage"]["ai-ollama-installed"]["coverage_status"],
             "healthy"
@@ -830,6 +922,7 @@ mod tests {
             gaming: AdapterOutcome::healthy(json!({"evidence": 1})),
             v2_snapshot: AdapterOutcome::healthy(json!({"v2_revision": 4})),
             snapshot_path: PathBuf::from("/tmp/current-v2.json"),
+            privacy_conflicts: Vec::new(),
         };
 
         let value = result.to_json();

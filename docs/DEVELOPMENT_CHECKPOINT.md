@@ -5,12 +5,13 @@
 - Branch: `develop/developer-preview`
 - Assignment 01B reviewed baseline commit: `7a17f78e3966a4b007df75221251e7e5633207c0` (Assignment 01 baseline `e6e3e30e9b8666b21642153a5ad3299c979cf54b`)
 - Assignment 01C local candidate (`SM-A02`): `af2abddab507fff62d06ba88f1d8530c6682b19f`
-- Assignment 02A local candidate (`DP-02`, preserving `DP-01`): this local checkpoint commit on `develop/developer-preview` (proceeding to Assignment 02B–02C before pushing / independent review)
+- Assignment 02A local candidate (`DP-02`, preserving `DP-01`): `c3da87b59dc8c8fdb9c12cd072b336a02f161c27`
+- Assignment 02B local candidate (`DP-03`): this local checkpoint commit on `develop/developer-preview` (proceeding to Assignment 02C before pushing / independent review)
 - Previously independently reviewed candidate: `7a17f78e3966a4b007df75221251e7e5633207c0`
 
 ## Active assignment
 
-Assignment 02A (Authoritative Collection Authorization — `DP-02`, preserving `DP-01`) complete through its engineering exit gate; proceeding to Assignment 02B (Historical Evidence Attribution & Visibility — `DP-03`) and 02C (Adversarial Privacy Qualification & Scanner). Assignment 03 remains unauthorized.
+Assignment 02B (Historical Evidence Attribution & Visibility — `DP-03`) complete through its engineering exit gate; proceeding to Assignment 02C (Adversarial Privacy Qualification & Scanner). Assignment 03 remains unauthorized.
 
 ### 02A.1 Collection entry-point & collector-to-profile inventory
 
@@ -34,25 +35,33 @@ Assignment 02A (Authoritative Collection Authorization — `DP-02`, preserving `
 - **Centralized `CollectionAuthorizer` & live `SharedPolicyState` (`v2/src/authorization.rs`)**: Added `CollectorId`, `CollectionAuthorizer` (with `authorize`, `authorize_shared` intersection bounds, `verify_policy_revision`, and invocation counters), and `SharedPolicyState` (`reload_if_changed` failing closed on invalid config).
 - **Universal entry-point enforcement (`cli.rs`, `scan.rs`, `reconcile.rs`, `targeted_observation.rs`, `bear_ingest.rs`, `resident_observer.rs`, `resident_service.rs`, `v2_protocol.rs`)**: Removed silent CLI profile escalation (`--projects-root`, `--mise-executable`, `--context-snapshot`), removed `--dry-run` consent bypass, gated all direct commands (`core-*`, `developer-*`, `toolchain-*`, `context-*`, `reconstruct-apt`), removed config-error swallowing in query/admin commands, moved BEAR rendering from `Developer` to `Ai`, wired live `SharedPolicyState` into `BearProvenanceServer` + `ResidentObserver` + `render_bear_changes`, and allowed empty `"profiles": []` in `validate_v2_snapshot`.
 
-## Last verified checkpoint (Assignment 02A exit gate)
+### Resolved scope in Assignment 02B (`DP-03`)
+
+- **Attribution model & Schema v4 (`v2/src/attribution.rs`, `storage.rs`, `v2_storage.rs`, `checkpoints.rs`, `history.rs`, `v2_history.rs`)**: Bumped V1 `SCHEMA_VERSION` and V2 `V2_EXTENSION_SCHEMA_VERSION` to `4`, adding `attribution_profile` and `attribution_status` (`resolved` / `unresolved` with `unknown` profile) across `events`, `observed_states`, `collector_coverage`, `v2_events`, `v2_states`, `v2_collector_coverage`, and `v2_checkpoints`. Deterministic idempotent v3->v4 migration backfills known records to their owning profile and marks ambiguous/unclassified historical records `unknown`/`unresolved`. Read-only consumers support legacy schema v3 DBs without mutating them.
+- **Ordinary visibility filtering (`snapshot.rs`, `v2_snapshot.rs`, `computer_map.rs`, `doctor.rs`, `scan.rs`, `obsidian_semantics.rs`, `vault_provision.rs`, `live_server.rs`, `resident_observer.rs`, `cli.rs`)**: Ambiguous (`unresolved`/`unknown`) and disabled-profile records never surface in ordinary views (`current-v1.json` + visible revisions, `current-v2.json` + `profiles` + visible revisions, `computer-map` including `personal-desktop` domain separation and `"artifacts"` gating, `history --summary`, `v2-history --summary`, `status` coverage counts, `inventory`, `project-*` CLI refusal without `Profile::Developer`, `AI OS Evidence.md`, `Views/StateMemory.base`, `Daily/Today.md`, and `live.sock` `publish_event_ids_with_profiles`). Fixed `--config` DB resolution in `cli.rs` query handlers so `cfg.database_path` is honored when `--database` is omitted.
+- **Explicit scoped historical access (`v2/src/historical_access.rs`, `cli.rs`)**: Added read-only `inspect_historical_evidence` and `statememoryd historical-inspect` (`--scope`, `--unresolved`, `--all`, `--surface summary|v2-summary|computer-map|events|states`, optional metadata-only `--audit-log`) plus `--include-historical-disabled` policy gating on `history`, `v2-history`, and `computer-map`. All explicit historical inspection requires `historical_access_enabled = true`, triggers no collectors or vault/export mutations, and returns explicit `access_mode: "explicit_historical"`, `retained_historical_evidence: true`, and `requested_scope` labels.
+- **Stale output invalidation & privacy conflicts (`generated_manifest.rs`, `generated_cleanup.rs`, `reconcile.rs`)**: Profile disablement/reconciliation prunes unmodified disabled-profile generated views (`Developer`, `Ai`, `Gaming`, and `Core` when `profiles: []`), refreshes `current-v1.json`/`current-v2.json` and shared `Daily`/`Setup History`/`Views/StateMemory.base` surfaces, and preserves human-modified or unmanifested disabled-profile files with explicit `ConflictKind::DisabledProfilePreservedInHumanFile` privacy conflict reports instead of overwriting user content.
+- **Operational metadata & deferral**: Necessary operational metadata remains non-profile-identifying daemon/health/schema/checkpoint envelope state (`doctor`, `version`, policy lock/revision checks). Destructive deletion or selective erasure of retained SQLite history remains explicitly deferred to Assignment 04.
+
+## Last verified checkpoint (Assignment 02B exit gate)
 
 | Command | Result |
 | --- | --- |
 | `cargo fmt --manifest-path v2/Cargo.toml -- --check` | clean |
 | `cargo clippy --manifest-path v2/Cargo.toml --locked --all-targets -- -D warnings` | clean |
-| `cargo test --manifest-path v2/Cargo.toml --locked` | lib 348; `authorization_02a` 5; `lifecycle_e2e` 1; `manifest_safety` 23; `privacy_e2e` 2; 0 failed |
-| `bash v2/tools/verify_local.sh` | `PASS=61 FAIL=0 SKIP=0` (Artifacts: `v2/verification/20261128T004300Z`) |
+| `cargo test --manifest-path v2/Cargo.toml --locked` | lib 348; `attribution_visibility_02b` 5; `authorization_02a` 5; `lifecycle_e2e` 1; `manifest_safety` 23; `privacy_e2e` 2; 0 failed |
+| `bash v2/tools/verify_local.sh` | `PASS=61 FAIL=0 SKIP=0` (Artifacts: `v2/verification/20261128T010547Z`) |
 | `env PYTHONPATH=src python3 -m pytest -q tests` | passed inside `verify_local.sh` (`PASS`) |
 
-Note: Assignment 01C (`SM-A02`) remains locally committed at `af2abddab507fff62d06ba88f1d8530c6682b19f` and will be pushed alongside Assignment 02A–02C after final qualification. Only `docs/DEVELOPMENT_CHECKPOINT.md` was updated after `verify_local.sh` passed.
+Note: Assignment 01C (`SM-A02`) remains locally committed at `af2abddab507fff62d06ba88f1d8530c6682b19f` and Assignment 02A at `c3da87b59dc8c8fdb9c12cd072b336a02f161c27`; all Assignment 02 commits will be pushed together after Assignment 02C final qualification. Only `docs/DEVELOPMENT_CHECKPOINT.md` was updated after `verify_local.sh` passed (`PASS=61 FAIL=0 SKIP=0`).
 
 ## Open findings (canonical identifiers preserved)
 
 | ID | Disposition |
 | --- | --- |
-| DP-01 | Preserved & hardened in Assignment 02A (absent `"profiles"` defaults to Core without silent consent; explicit `[]` disables all collection; invalid config fails closed); **pending independent review**. |
-| DP-02 | Remediated in Assignment 02A via centralized `CollectionAuthorizer`, scope-aware consent, entry-point gating, and resident `SharedPolicyState`; **pending independent review**. |
-| DP-03 | Targeted next for Assignment 02B remediation (historical attribution, ordinary visibility filtering, stale invalidation, explicit historical access). |
+| DP-01 | Preserved & hardened in Assignment 02A (`Config` / `ProfileSelection` / fail-closed); **pending independent review**. |
+| DP-02 | Remediated in Assignment 02A (`CollectionAuthorizer`, scope-aware consent, entry-point gating, `SharedPolicyState`); **pending independent review**. |
+| DP-03 | Remediated in Assignment 02B (schema v4 attribution, `unresolved`/`unknown` hiding, ordinary visibility across all surfaces + `live.sock`, explicit `historical-inspect`, stale invalidation + human privacy conflict reporting); **pending independent review**. |
 | DP-04 | Remediated across Assignment 01 + 01B + 01C (`SM-A01`–`SM-A04`); **pending independent review**. |
 | DP-05 | Remediated across Assignment 01 + 01B + 01C (`SM-A01`–`SM-A04`); **pending independent review**. |
 | DP-06 – DP-16 | Unchanged by this assignment; prior status stands, subject to independent review. |
@@ -62,11 +71,11 @@ No claim of independent acceptance; not all findings are declared closed.
 
 ## Remaining safety limitations
 
-- Assignment 02A safety limitations: pre-existing Assignment 01C filesystem containment limitations stand. Ordinary visibility filtering, schema v4 attribution, explicit historical access, and stale export/view invalidation for previously collected data remain for Assignment 02B (`DP-03`). Destructive deletion of retained SQLite history remains deferred to Assignment 04.
+- Pre-existing Assignment 01C filesystem containment limitations stand. Human-modified disabled-profile Obsidian files are preserved rather than deleted, leaving manual review responsibility with the human owner (surfaced via `privacy_conflicts`). Adversarial privacy/boundary suite and privacy leak scanner verification remain for Assignment 02C. Destructive deletion/erasure of retained SQLite history remains deferred to Assignment 04.
 
 ## Next authorized action
 
-Proceed to **Assignment 02B** (Historical Evidence Attribution & Visibility — `DP-03`), followed by **Assignment 02C**, then full qualification and push to `origin/develop/developer-preview` for independent GPT-6.2 / Grok review. Do not start Assignment 03.
+Proceed to **Assignment 02C** (Adversarial Privacy Qualification & Scanner), then run full Assignment 02A–02C qualification and push to `origin/develop/developer-preview` for independent GPT-6.2 / Grok review. Do not start Assignment 03.
 
 ## Production restrictions
 

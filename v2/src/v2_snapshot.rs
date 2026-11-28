@@ -1,6 +1,8 @@
-use crate::storage::{current_revision, StorageError};
+use crate::storage::{current_revision, visible_v1_revision, StorageError};
 use crate::v2_protocol::{validate_v2_snapshot, V2ProtocolError, MAX_V2_SNAPSHOT_BYTES};
-use crate::v2_storage::{list_all_v2_states, list_v2_coverage, v2_current_revision, V2StateRecord};
+use crate::v2_storage::{
+    list_all_v2_states, list_v2_coverage, v2_current_revision, visible_v2_revision, V2StateRecord,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -74,7 +76,9 @@ pub fn build_v2_snapshot_with_profiles(
     let mut coverage = Map::new();
     for record in list_v2_coverage(database_path)? {
         if let Some(profs) = active_profiles {
-            if !crate::profile::is_collector_authorized(profs, &record.collector_id) {
+            if !record.attribution.is_visible_in_ordinary_view(profs)
+                || !crate::profile::is_collector_authorized(profs, &record.collector_id)
+            {
                 continue;
             }
         }
@@ -91,7 +95,9 @@ pub fn build_v2_snapshot_with_profiles(
     let mut grouped = BTreeMap::<String, Vec<Value>>::new();
     for record in list_all_v2_states(database_path)? {
         if let Some(profs) = active_profiles {
-            if !crate::profile::is_state_authorized(profs, &record.state_type) {
+            if !record.attribution.is_visible_in_ordinary_view(profs)
+                || !crate::profile::is_state_authorized(profs, &record.state_type)
+            {
                 continue;
             }
         }
@@ -117,8 +123,17 @@ pub fn build_v2_snapshot_with_profiles(
         profiles.retain(|p| allowed.iter().any(|a| a == p));
     }
 
-    let v1_revision = current_revision(database_path)?;
-    let v2_revision = v2_current_revision(database_path)?;
+    let (v1_revision, v2_revision) = if let Some(profs) = active_profiles {
+        (
+            visible_v1_revision(database_path, profs)?,
+            visible_v2_revision(database_path, profs)?,
+        )
+    } else {
+        (
+            current_revision(database_path)?,
+            v2_current_revision(database_path)?,
+        )
+    };
     let snapshot = json!({
         "protocol": "logiclab-statememory-v2",
         "schema_version": 1,
@@ -216,8 +231,11 @@ fn snapshot_profiles(
     if has_domain("gaming-") {
         profiles.insert("gaming");
     }
-    if has_domain("personal-desktop-") {
+    if has_domain("context-") || has_domain("personal-desktop-") {
         profiles.insert("personal-desktop");
+    }
+    if has_domain("work-") {
+        profiles.insert("work");
     }
     if has_domain("ai-") {
         profiles.insert("ai");

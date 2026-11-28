@@ -5,6 +5,7 @@
 
 pub mod apt_history;
 pub mod apt_logs;
+pub mod attribution;
 pub mod authorization;
 pub mod bear_ingest;
 pub mod bear_views;
@@ -26,6 +27,7 @@ pub mod doctor;
 pub mod gaming_scan;
 pub mod generated_cleanup;
 pub mod generated_manifest;
+pub mod historical_access;
 pub mod history;
 pub mod importer;
 pub mod incidents;

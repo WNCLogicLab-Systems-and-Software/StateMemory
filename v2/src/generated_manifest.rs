@@ -192,6 +192,7 @@ pub enum ConflictKind {
     HumanModifiedGeneratedFile,
     UnmanifestedExistingFile,
     AmbiguousStagedTempFile,
+    DisabledProfilePreservedInHumanFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1930,6 +1931,28 @@ impl GeneratedSession {
         rel_path: &Path,
         required_identity_prefix: Option<&str>,
     ) -> Result<Option<PathBuf>, GeneratedError> {
+        self.remove_owned_relative_file_impl(rel_path, required_identity_prefix, None)
+    }
+
+    pub fn remove_owned_relative_file_for_disabled_profile(
+        &mut self,
+        rel_path: &Path,
+        required_identity_prefix: Option<&str>,
+        disabled_profile: &str,
+    ) -> Result<Option<PathBuf>, GeneratedError> {
+        self.remove_owned_relative_file_impl(
+            rel_path,
+            required_identity_prefix,
+            Some(disabled_profile),
+        )
+    }
+
+    fn remove_owned_relative_file_impl(
+        &mut self,
+        rel_path: &Path,
+        required_identity_prefix: Option<&str>,
+        disabled_profile: Option<&str>,
+    ) -> Result<Option<PathBuf>, GeneratedError> {
         let (clean_rel, key) = validate_relative_target(&self.abs_root, &self.raw_root, rel_path)?;
         let Some(full_path) =
             ensure_confined_parent_dirs(&self.abs_root, &self.canonical_root, &clean_rel, false)?
@@ -1944,7 +1967,12 @@ impl GeneratedSession {
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Ok(None);
         }
-        if self.try_remove_owned_file(&key, &full_path, required_identity_prefix)? {
+        if self.try_remove_owned_file_with_profile(
+            &key,
+            &full_path,
+            required_identity_prefix,
+            disabled_profile,
+        )? {
             Ok(Some(self.raw_root.join(clean_rel)))
         } else {
             Ok(None)
@@ -1955,6 +1983,28 @@ impl GeneratedSession {
         &mut self,
         rel_dir: &Path,
         required_identity_prefix: Option<&str>,
+    ) -> Result<Vec<PathBuf>, GeneratedError> {
+        self.remove_owned_dir_markdown_impl(rel_dir, required_identity_prefix, None)
+    }
+
+    pub fn remove_owned_dir_markdown_for_disabled_profile(
+        &mut self,
+        rel_dir: &Path,
+        required_identity_prefix: Option<&str>,
+        disabled_profile: &str,
+    ) -> Result<Vec<PathBuf>, GeneratedError> {
+        self.remove_owned_dir_markdown_impl(
+            rel_dir,
+            required_identity_prefix,
+            Some(disabled_profile),
+        )
+    }
+
+    fn remove_owned_dir_markdown_impl(
+        &mut self,
+        rel_dir: &Path,
+        required_identity_prefix: Option<&str>,
+        disabled_profile: Option<&str>,
     ) -> Result<Vec<PathBuf>, GeneratedError> {
         let Some(dir_path) = self.resolve_existing_confined_dir(rel_dir)? else {
             return Ok(Vec::new());
@@ -1974,7 +2024,12 @@ impl GeneratedSession {
             else {
                 continue;
             };
-            if self.try_remove_owned_file(&key, &path, required_identity_prefix)? {
+            if self.try_remove_owned_file_with_profile(
+                &key,
+                &path,
+                required_identity_prefix,
+                disabled_profile,
+            )? {
                 removed.push(self.raw_root.join(key));
             }
         }
@@ -2027,8 +2082,29 @@ impl GeneratedSession {
         full_path: &Path,
         required_identity_prefix: Option<&str>,
     ) -> Result<bool, GeneratedError> {
+        self.try_remove_owned_file_with_profile(key, full_path, required_identity_prefix, None)
+    }
+
+    fn try_remove_owned_file_with_profile(
+        &mut self,
+        key: &str,
+        full_path: &Path,
+        required_identity_prefix: Option<&str>,
+        disabled_profile: Option<&str>,
+    ) -> Result<bool, GeneratedError> {
         let Some(entry) = self.manifest.files.get(key) else {
-            self.record_conflict(key, full_path, ConflictKind::UnmanifestedExistingFile, None);
+            if let Some(prof) = disabled_profile {
+                self.record_conflict(
+                    key,
+                    full_path,
+                    ConflictKind::DisabledProfilePreservedInHumanFile,
+                    Some(format!(
+                        "disabled profile '{prof}' view preserved because file is unmanifested"
+                    )),
+                );
+            } else {
+                self.record_conflict(key, full_path, ConflictKind::UnmanifestedExistingFile, None);
+            }
             return Ok(false);
         };
         if let Some(prefix) = required_identity_prefix {
@@ -2038,12 +2114,23 @@ impl GeneratedSession {
         }
         let disk_sha = compute_file_sha256(full_path)?;
         if disk_sha != entry.sha256 {
-            self.record_conflict(
-                key,
-                full_path,
-                ConflictKind::HumanModifiedGeneratedFile,
-                None,
-            );
+            if let Some(prof) = disabled_profile {
+                self.record_conflict(
+                    key,
+                    full_path,
+                    ConflictKind::DisabledProfilePreservedInHumanFile,
+                    Some(format!(
+                        "disabled profile '{prof}' view preserved because file was human-modified"
+                    )),
+                );
+            } else {
+                self.record_conflict(
+                    key,
+                    full_path,
+                    ConflictKind::HumanModifiedGeneratedFile,
+                    None,
+                );
+            }
             return Ok(false);
         }
         fs::remove_file(full_path)?;
@@ -2623,6 +2710,15 @@ fn record_conflict_into(
                 reason.as_deref().unwrap_or("ownership could not be verified")
             );
         }
+        ConflictKind::DisabledProfilePreservedInHumanFile => {
+            eprintln!(
+                "StateMemory privacy/safety: Preserving human-modified or unmanifested disabled-profile file at {}: {} (stale generated evidence may remain until manually reviewed)",
+                full_path.display(),
+                reason
+                    .as_deref()
+                    .unwrap_or("file was modified or not owned cleanly by manifest")
+            );
+        }
     }
     conflicts.push(OwnershipConflict {
         relative_path: key.to_owned(),
@@ -2976,6 +3072,9 @@ pub fn publish_manifest_file(
         return Ok(match conflict.kind {
             ConflictKind::HumanModifiedGeneratedFile => WriteOutcome::PreservedUserModification,
             ConflictKind::UnmanifestedExistingFile => WriteOutcome::PreservedUnmanifested,
+            ConflictKind::DisabledProfilePreservedInHumanFile => {
+                WriteOutcome::PreservedUserModification
+            }
             ConflictKind::AmbiguousStagedTempFile => unreachable!(),
         });
     }

@@ -267,6 +267,145 @@ views:
 "#
 }
 
+pub fn statememory_base_content_with_profiles(profiles: Option<&[Profile]>) -> String {
+    let dev_enabled = profiles
+        .map(|p| p.contains(&Profile::Developer))
+        .unwrap_or(true);
+    let core_enabled = profiles.map(|p| p.contains(&Profile::Core)).unwrap_or(true);
+    let ai_enabled = profiles.map(|p| p.contains(&Profile::Ai)).unwrap_or(true);
+
+    let mut out = String::from(
+        r#"filters:
+  and:
+    - 'sm_schema == "statememory.obsidian.v1"'
+    - 'sm_generated == true'
+properties:
+  sm_id:
+    displayName: "ID"
+  sm_version:
+    displayName: "Version"
+  sm_last_verified:
+    displayName: "Last verified"
+  sm_type:
+    displayName: "Type"
+  sm_project:
+    displayName: "Project"
+  sm_category:
+    displayName: "Category"
+  sm_status:
+    displayName: "Status"
+  sm_project_types:
+    displayName: "Project types"
+  sm_runtime:
+    displayName: "Runtime"
+  sm_runtime_kind:
+    displayName: "Runtime kind"
+  sm_manager:
+    displayName: "Manager"
+  sm_scope:
+    displayName: "Scope"
+  sm_active_on_path:
+    displayName: "On PATH"
+  sm_date:
+    displayName: "Date"
+  sm_domain:
+    displayName: "Domain"
+  sm_context_coverage:
+    displayName: "Context coverage"
+  sm_toolchain_coverage:
+    displayName: "Toolchain coverage"
+  sm_observed_at:
+    displayName: "Observed"
+views:
+"#,
+    );
+
+    if dev_enabled {
+        out.push_str(
+            r#"  - type: table
+    name: "Projects"
+    filters:
+      or:
+        - 'sm_type == "project"'
+        - 'sm_type == "project-dashboard"'
+        - 'sm_type == "project-category"'
+    order:
+      - file.name
+      - sm_project
+      - sm_category
+      - sm_status
+      - sm_project_types
+      - sm_observed_at
+  - type: table
+    name: "Runtimes"
+    filters:
+      and:
+        - 'sm_type == "runtime"'
+    order:
+      - file.name
+      - sm_runtime
+      - sm_runtime_kind
+      - sm_manager
+      - sm_scope
+      - sm_active_on_path
+      - sm_project
+      - sm_observed_at
+"#,
+        );
+    }
+
+    if core_enabled {
+        out.push_str(
+            r#"  - type: table
+    name: "Systems"
+    filters:
+      or:
+        - 'sm_type == "workstation"'
+        - 'sm_type == "provenance"'
+        - 'sm_type == "setup-history"'
+    order:
+      - file.name
+      - sm_type
+      - sm_observed_at
+  - type: table
+    name: "Daily"
+    filters:
+      and:
+        - 'sm_type == "daily"'
+    order:
+      - file.name
+      - sm_date
+      - sm_observed_at
+"#,
+        );
+    }
+
+    if ai_enabled {
+        out.push_str(
+            r#"  - type: table
+    name: "AI OS"
+    filters:
+      or:
+        - 'sm_type == "ai-os-evidence"'
+        - 'sm_domain == "bear"'
+    order:
+      - file.name
+      - sm_type
+      - sm_domain
+      - sm_context_coverage
+      - sm_toolchain_coverage
+      - sm_observed_at
+"#,
+        );
+    }
+
+    if !dev_enabled && !core_enabled && !ai_enabled {
+        out.push_str("  []\n");
+    }
+
+    out
+}
+
 pub fn provision_vault(
     vault_root: &Path,
     profiles: Option<&[Profile]>,
@@ -349,7 +488,7 @@ pub fn provision_vault(
 
     stage_initial(
         "Views/StateMemory.base",
-        statememory_base_content().as_bytes(),
+        statememory_base_content_with_profiles(Some(active_profiles)).as_bytes(),
         "base:statememory",
         "core",
     )?;

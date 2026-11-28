@@ -103,65 +103,143 @@ pub fn prune_generated_detail_views(
     Ok(removed)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileCleanupReport {
+    pub removed: Vec<PathBuf>,
+    pub privacy_conflicts: Vec<crate::generated_manifest::OwnershipConflict>,
+}
+
 pub fn prune_disabled_profile_views(
     generated_root: &Path,
     enabled_profiles: &[crate::profile::Profile],
 ) -> std::io::Result<Vec<PathBuf>> {
+    prune_disabled_profile_views_with_report(generated_root, enabled_profiles)
+        .map(|report| report.removed)
+}
+
+pub fn prune_disabled_profile_views_with_report(
+    generated_root: &Path,
+    enabled_profiles: &[crate::profile::Profile],
+) -> std::io::Result<ProfileCleanupReport> {
     if validate_generated_root(generated_root, false)
         .map_err(std::io::Error::from)?
         .is_none()
     {
-        return Ok(Vec::new());
+        return Ok(ProfileCleanupReport::default());
     }
 
     let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
     let mut removed = Vec::new();
 
     if !enabled_profiles.contains(&crate::profile::Profile::Developer) {
-        if let Some(p) = session
-            .remove_owned_relative_file(Path::new("Projects/Dashboard.md"), None)
-            .map_err(std::io::Error::from)?
-        {
-            removed.push(p);
+        for rel in [
+            "Projects/Dashboard.md",
+            "Views/Projects.base",
+            "Views/Runtimes.base",
+        ] {
+            if let Some(p) = session
+                .remove_owned_relative_file_for_disabled_profile(
+                    Path::new(rel),
+                    None,
+                    crate::profile::Profile::Developer.as_str(),
+                )
+                .map_err(std::io::Error::from)?
+            {
+                removed.push(p);
+            }
         }
-        removed.extend(
-            session
-                .remove_owned_dir_markdown(Path::new("Projects/Categories"), None)
-                .map_err(std::io::Error::from)?,
-        );
-        removed.extend(
-            session
-                .remove_owned_dir_markdown(Path::new("Projects/Details"), None)
-                .map_err(std::io::Error::from)?,
-        );
-        removed.extend(
-            session
-                .remove_owned_dir_markdown(Path::new("Systems/Runtimes"), None)
-                .map_err(std::io::Error::from)?,
-        );
+        for dir in [
+            "Projects/Categories",
+            "Projects/Details",
+            "Systems/Runtimes",
+        ] {
+            removed.extend(
+                session
+                    .remove_owned_dir_markdown_for_disabled_profile(
+                        Path::new(dir),
+                        None,
+                        crate::profile::Profile::Developer.as_str(),
+                    )
+                    .map_err(std::io::Error::from)?,
+            );
+        }
     }
 
     if !enabled_profiles.contains(&crate::profile::Profile::Ai) {
-        if let Some(p) = session
-            .remove_owned_relative_file(Path::new("Systems/AI OS Evidence.md"), None)
-            .map_err(std::io::Error::from)?
-        {
-            removed.push(p);
+        for rel in [
+            "Systems/AI OS Evidence.md",
+            "Dashboard.md",
+            "Systems/BEAR Runtime.md",
+            "Systems/Resource Authority.md",
+            "Systems/Performance Baselines.md",
+            "Provenance/Timeline.md",
+            "Provenance/Recent Changes.md",
+            "Provenance/BEAR Events.md",
+            "Provenance/Configuration Changes.md",
+        ] {
+            if let Some(p) = session
+                .remove_owned_relative_file_for_disabled_profile(
+                    Path::new(rel),
+                    None,
+                    crate::profile::Profile::Ai.as_str(),
+                )
+                .map_err(std::io::Error::from)?
+            {
+                removed.push(p);
+            }
         }
     }
 
     if !enabled_profiles.contains(&crate::profile::Profile::Gaming) {
         if let Some(p) = session
-            .remove_owned_relative_file(Path::new("Systems/Gaming Context.md"), None)
+            .remove_owned_relative_file_for_disabled_profile(
+                Path::new("Systems/Gaming Context.md"),
+                None,
+                crate::profile::Profile::Gaming.as_str(),
+            )
             .map_err(std::io::Error::from)?
         {
             removed.push(p);
         }
     }
 
-    session.commit().map_err(std::io::Error::from)?;
+    if !enabled_profiles.contains(&crate::profile::Profile::Core) {
+        for rel in [
+            "Systems/Kubuntu Workstation.md",
+            "Systems/System Provenance.md",
+            "Systems/Setup History.md",
+            "Start Here.md",
+            "Views/StateMemory.base",
+            "Computer Map.canvas",
+        ] {
+            if let Some(p) = session
+                .remove_owned_relative_file_for_disabled_profile(
+                    Path::new(rel),
+                    None,
+                    crate::profile::Profile::Core.as_str(),
+                )
+                .map_err(std::io::Error::from)?
+            {
+                removed.push(p);
+            }
+        }
+        removed.extend(
+            session
+                .remove_owned_dir_markdown_for_disabled_profile(
+                    Path::new("Daily"),
+                    None,
+                    crate::profile::Profile::Core.as_str(),
+                )
+                .map_err(std::io::Error::from)?,
+        );
+    }
+
+    let privacy_conflicts = session.commit().map_err(std::io::Error::from)?;
     removed.sort();
-    Ok(removed)
+    Ok(ProfileCleanupReport {
+        removed,
+        privacy_conflicts,
+    })
 }
 
 #[cfg(test)]

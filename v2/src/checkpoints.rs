@@ -175,13 +175,15 @@ pub fn record_project_checkpoint(
         &evidence_hash,
     );
 
+    let attr = crate::attribution::classify_v2_checkpoint("project");
     let connection = Connection::open(database_path)?;
     let inserted = connection.execute(
         "
         INSERT INTO v2_checkpoints (
             checkpoint_id, checkpoint_type, subject, observed_at, status,
-            success_source, v1_revision, v2_revision, evidence_json, evidence_hash
-        ) VALUES (?, 'project', ?, ?, 'known_good', ?, ?, ?, ?, ?)
+            success_source, v1_revision, v2_revision, evidence_json, evidence_hash,
+            attribution_profile, attribution_status
+        ) VALUES (?, 'project', ?, ?, 'known_good', ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(checkpoint_id) DO NOTHING
         ",
         params![
@@ -193,6 +195,8 @@ pub fn record_project_checkpoint(
             v2_revision,
             serde_json::to_string(&evidence)?,
             evidence_hash,
+            attr.profile_str(),
+            attr.status_str(),
         ],
     )? > 0;
 

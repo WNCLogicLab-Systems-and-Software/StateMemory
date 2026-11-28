@@ -483,6 +483,7 @@ mod tests {
             before_state: None,
             after_state,
             details: None,
+            attribution: crate::attribution::Attribution::default(),
         }
     }
 
@@ -771,6 +772,7 @@ mod tests {
             before_state: Some(runtime.clone()),
             after_state: None,
             details: None,
+            attribution: crate::attribution::Attribution::default(),
         }];
 
         assert!(matching_runtime_events(&runtime, &events).is_empty());

@@ -1,5 +1,10 @@
+use crate::attribution::{
+    classify_v2_checkpoint, classify_v2_coverage, classify_v2_event, classify_v2_state, Attribution,
+};
+use crate::profile::Profile;
 use crate::storage::{
-    make_event_key, open_database_read_only, open_database_read_write, StorageError,
+    make_event_key, open_database_read_only, open_database_read_write, table_has_column,
+    StorageError,
 };
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
@@ -10,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 3;
+pub const V2_EXTENSION_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2StateRecord {
@@ -21,6 +26,7 @@ pub struct V2StateRecord {
     pub first_observed_at: Option<String>,
     pub last_changed_at: Option<String>,
     pub last_verified_at: Option<String>,
+    pub attribution: Attribution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +37,7 @@ pub struct V2CoverageRecord {
     pub reason_code: Option<String>,
     pub last_success_at: Option<String>,
     pub last_attempt_at: Option<String>,
+    pub attribution: Attribution,
 }
 
 pub struct NewV2Event<'a> {
@@ -66,7 +73,9 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             before_state TEXT,
             after_state TEXT,
             details TEXT,
-            event_key TEXT NOT NULL UNIQUE
+            event_key TEXT NOT NULL UNIQUE,
+            attribution_profile TEXT NOT NULL DEFAULT 'unknown',
+            attribution_status TEXT NOT NULL DEFAULT 'unresolved'
         );
 
         CREATE TABLE IF NOT EXISTS v2_states (
@@ -78,6 +87,8 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             first_observed_at TEXT,
             last_changed_at TEXT,
             last_verified_at TEXT,
+            attribution_profile TEXT NOT NULL DEFAULT 'unknown',
+            attribution_status TEXT NOT NULL DEFAULT 'unresolved',
             PRIMARY KEY (state_type, subject)
         );
 
@@ -87,7 +98,9 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             observed_at TEXT NOT NULL,
             reason_code TEXT,
             last_success_at TEXT,
-            last_attempt_at TEXT
+            last_attempt_at TEXT,
+            attribution_profile TEXT NOT NULL DEFAULT 'unknown',
+            attribution_status TEXT NOT NULL DEFAULT 'unresolved'
         );
 
         CREATE TABLE IF NOT EXISTS v2_checkpoints (
@@ -101,7 +114,9 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
             v1_revision INTEGER NOT NULL,
             v2_revision INTEGER NOT NULL,
             evidence_json TEXT NOT NULL,
-            evidence_hash TEXT NOT NULL
+            evidence_hash TEXT NOT NULL,
+            attribution_profile TEXT NOT NULL DEFAULT 'unknown',
+            attribution_status TEXT NOT NULL DEFAULT 'unresolved'
         );
 
         CREATE INDEX IF NOT EXISTS idx_v2_checkpoints_subject_time
@@ -129,37 +144,50 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
         }
         Some(current) if current < V2_EXTENSION_SCHEMA_VERSION => {
             if current < 3 {
-                let _ = connection.execute(
-                    "ALTER TABLE v2_collector_coverage ADD COLUMN last_success_at TEXT",
-                    [],
-                );
-                let _ = connection.execute(
-                    "ALTER TABLE v2_collector_coverage ADD COLUMN last_attempt_at TEXT",
-                    [],
-                );
-                let _ = connection.execute(
+                if !table_has_column(&connection, "v2_collector_coverage", "last_success_at")? {
+                    connection.execute(
+                        "ALTER TABLE v2_collector_coverage ADD COLUMN last_success_at TEXT",
+                        [],
+                    )?;
+                }
+                if !table_has_column(&connection, "v2_collector_coverage", "last_attempt_at")? {
+                    connection.execute(
+                        "ALTER TABLE v2_collector_coverage ADD COLUMN last_attempt_at TEXT",
+                        [],
+                    )?;
+                }
+                connection.execute(
                     "UPDATE v2_collector_coverage SET
                         last_attempt_at = observed_at,
                         last_success_at = CASE WHEN coverage_status = 'healthy' THEN observed_at ELSE NULL END
                      WHERE last_attempt_at IS NULL",
                     [],
-                );
-                let _ = connection.execute(
-                    "ALTER TABLE v2_states ADD COLUMN first_observed_at TEXT",
-                    [],
-                );
-                let _ =
-                    connection.execute("ALTER TABLE v2_states ADD COLUMN last_changed_at TEXT", []);
-                let _ = connection
-                    .execute("ALTER TABLE v2_states ADD COLUMN last_verified_at TEXT", []);
-                let _ = connection.execute(
+                )?;
+                if !table_has_column(&connection, "v2_states", "first_observed_at")? {
+                    connection.execute(
+                        "ALTER TABLE v2_states ADD COLUMN first_observed_at TEXT",
+                        [],
+                    )?;
+                }
+                if !table_has_column(&connection, "v2_states", "last_changed_at")? {
+                    connection
+                        .execute("ALTER TABLE v2_states ADD COLUMN last_changed_at TEXT", [])?;
+                }
+                if !table_has_column(&connection, "v2_states", "last_verified_at")? {
+                    connection
+                        .execute("ALTER TABLE v2_states ADD COLUMN last_verified_at TEXT", [])?;
+                }
+                connection.execute(
                     "UPDATE v2_states SET
                         first_observed_at = observed_at,
                         last_changed_at = observed_at,
                         last_verified_at = observed_at
                      WHERE first_observed_at IS NULL",
                     [],
-                );
+                )?;
+            }
+            if current < 4 {
+                migrate_v2_to_schema4(&connection)?;
             }
             connection.execute(
                 "UPDATE v2_schema_version SET version = ?",
@@ -172,6 +200,89 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
     Ok(())
 }
 
+fn ensure_v2_attribution_columns(connection: &Connection, table: &str) -> Result<(), StorageError> {
+    if !table_has_column(connection, table, "attribution_profile")? {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN attribution_profile TEXT NOT NULL DEFAULT 'unknown'"),
+            [],
+        )?;
+    }
+    if !table_has_column(connection, table, "attribution_status")? {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN attribution_status TEXT NOT NULL DEFAULT 'unresolved'"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn migrate_v2_to_schema4(connection: &Connection) -> Result<(), StorageError> {
+    ensure_v2_attribution_columns(connection, "v2_events")?;
+    ensure_v2_attribution_columns(connection, "v2_states")?;
+    ensure_v2_attribution_columns(connection, "v2_collector_coverage")?;
+    ensure_v2_attribution_columns(connection, "v2_checkpoints")?;
+
+    let mut stmt = connection.prepare("SELECT id, event_type, category, source FROM v2_events")?;
+    let event_rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, event_type, category, source) in event_rows {
+        let attr = classify_v2_event(&event_type, &category, &source);
+        connection.execute(
+            "UPDATE v2_events SET attribution_profile = ?, attribution_status = ? WHERE id = ?",
+            params![attr.profile_str(), attr.status_str(), id],
+        )?;
+    }
+
+    let mut stmt = connection.prepare("SELECT state_type, subject FROM v2_states")?;
+    let state_rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (state_type, subject) in state_rows {
+        let attr = classify_v2_state(&state_type);
+        connection.execute(
+            "UPDATE v2_states SET attribution_profile = ?, attribution_status = ? WHERE state_type = ? AND subject = ?",
+            params![attr.profile_str(), attr.status_str(), state_type, subject],
+        )?;
+    }
+
+    let mut stmt = connection.prepare("SELECT collector_id FROM v2_collector_coverage")?;
+    let cov_rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for collector_id in cov_rows {
+        let attr = classify_v2_coverage(&collector_id);
+        connection.execute(
+            "UPDATE v2_collector_coverage SET attribution_profile = ?, attribution_status = ? WHERE collector_id = ?",
+            params![attr.profile_str(), attr.status_str(), collector_id],
+        )?;
+    }
+
+    let mut stmt = connection.prepare("SELECT id, checkpoint_type FROM v2_checkpoints")?;
+    let cp_rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, cp_type) in cp_rows {
+        let attr = classify_v2_checkpoint(&cp_type);
+        connection.execute(
+            "UPDATE v2_checkpoints SET attribution_profile = ?, attribution_status = ? WHERE id = ?",
+            params![attr.profile_str(), attr.status_str(), id],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn v2_current_revision(database_path: &Path) -> Result<i64, StorageError> {
     let connection = open_database_read_only(database_path)?;
     connection
@@ -179,6 +290,63 @@ pub fn v2_current_revision(database_path: &Path) -> Result<i64, StorageError> {
             row.get(0)
         })
         .map_err(StorageError::from)
+}
+
+pub fn visible_v2_revision(
+    database_path: &Path,
+    enabled_profiles: &[Profile],
+) -> Result<i64, StorageError> {
+    if enabled_profiles.is_empty() {
+        return Ok(0);
+    }
+    let connection = open_database_read_only(database_path)?;
+    let has_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(0);
+    }
+    let has_attr = table_has_column(&connection, "v2_events", "attribution_status")?;
+    let mut statement = if has_attr {
+        connection.prepare(
+            "
+            SELECT id, event_type, category, source, attribution_profile, attribution_status
+            FROM v2_events
+            ORDER BY id DESC
+            ",
+        )?
+    } else {
+        connection.prepare(
+            "
+            SELECT id, event_type, category, source
+            FROM v2_events
+            ORDER BY id DESC
+            ",
+        )?
+    };
+    let rows = statement.query_map([], |row| {
+        let id: i64 = row.get(0)?;
+        let attr = if has_attr {
+            let p: Option<String> = row.get(4)?;
+            let s: Option<String> = row.get(5)?;
+            Attribution::from_db_fields(p.as_deref(), s.as_deref())
+        } else {
+            let et: String = row.get(1)?;
+            let cat: String = row.get(2)?;
+            let src: String = row.get(3)?;
+            classify_v2_event(&et, &cat, &src)
+        };
+        Ok((id, attr))
+    })?;
+    for row in rows {
+        let (id, attr) = row?;
+        if attr.is_visible_in_ordinary_view(enabled_profiles) {
+            return Ok(id);
+        }
+    }
+    Ok(0)
 }
 
 pub fn get_v2_state(
@@ -241,18 +409,22 @@ pub fn put_v2_state_conn(
 
     let state_json = serde_json::to_string(state)?;
     let state_hash = sha256_hex(state_json.as_bytes());
+    let attr = classify_v2_state(state_type);
     connection.execute(
         "
         INSERT INTO v2_states (
             state_type, subject, observed_at, state_json, state_hash,
-            first_observed_at, last_changed_at, last_verified_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            first_observed_at, last_changed_at, last_verified_at,
+            attribution_profile, attribution_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(state_type, subject) DO UPDATE SET
             observed_at = excluded.observed_at,
             state_json = excluded.state_json,
             state_hash = excluded.state_hash,
             last_changed_at = excluded.last_changed_at,
-            last_verified_at = excluded.last_verified_at
+            last_verified_at = excluded.last_verified_at,
+            attribution_profile = excluded.attribution_profile,
+            attribution_status = excluded.attribution_status
         ",
         params![
             state_type,
@@ -263,6 +435,8 @@ pub fn put_v2_state_conn(
             observed_at,
             observed_at,
             observed_at,
+            attr.profile_str(),
+            attr.status_str(),
         ],
     )?;
     Ok(())
@@ -307,33 +481,28 @@ pub fn list_v2_states(
     state_type: &str,
 ) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
-    let mut statement = connection.prepare(
+    let has_attr = table_has_column(&connection, "v2_states", "attribution_status")?;
+    let sql = if has_attr {
+        "
+        SELECT state_type, subject, observed_at, state_json,
+               first_observed_at, last_changed_at, last_verified_at,
+               attribution_profile, attribution_status
+        FROM v2_states
+        WHERE state_type = ?
+        ORDER BY subject ASC
+        "
+    } else {
         "
         SELECT state_type, subject, observed_at, state_json,
                first_observed_at, last_changed_at, last_verified_at
         FROM v2_states
         WHERE state_type = ?
         ORDER BY subject ASC
-        ",
-    )?;
+        "
+    };
+    let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map(params![state_type], |row| {
-        let observed_at: String = row.get(2)?;
-        let first_observed_at: Option<String> = row.get(4).unwrap_or(None);
-        let last_changed_at: Option<String> = row.get(5).unwrap_or(None);
-        let last_verified_at: Option<String> = row.get(6).unwrap_or(None);
-        let state_json: String = row.get(3)?;
-        let state: Value = serde_json::from_str(&state_json).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
-        })?;
-        Ok(V2StateRecord {
-            state_type: row.get(0)?,
-            subject: row.get(1)?,
-            observed_at: observed_at.clone(),
-            state,
-            first_observed_at: first_observed_at.or_else(|| Some(observed_at.clone())),
-            last_changed_at: last_changed_at.or_else(|| Some(observed_at.clone())),
-            last_verified_at: last_verified_at.or(Some(observed_at)),
-        })
+        decode_v2_state_row(row, has_attr)
     })?;
 
     let mut result = Vec::new();
@@ -345,33 +514,25 @@ pub fn list_v2_states(
 
 pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
-    let mut statement = connection.prepare(
+    let has_attr = table_has_column(&connection, "v2_states", "attribution_status")?;
+    let sql = if has_attr {
+        "
+        SELECT state_type, subject, observed_at, state_json,
+               first_observed_at, last_changed_at, last_verified_at,
+               attribution_profile, attribution_status
+        FROM v2_states
+        ORDER BY state_type ASC, subject ASC
+        "
+    } else {
         "
         SELECT state_type, subject, observed_at, state_json,
                first_observed_at, last_changed_at, last_verified_at
         FROM v2_states
         ORDER BY state_type ASC, subject ASC
-        ",
-    )?;
-    let rows = statement.query_map([], |row| {
-        let observed_at: String = row.get(2)?;
-        let first_observed_at: Option<String> = row.get(4).unwrap_or(None);
-        let last_changed_at: Option<String> = row.get(5).unwrap_or(None);
-        let last_verified_at: Option<String> = row.get(6).unwrap_or(None);
-        let state_json: String = row.get(3)?;
-        let state: Value = serde_json::from_str(&state_json).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
-        })?;
-        Ok(V2StateRecord {
-            state_type: row.get(0)?,
-            subject: row.get(1)?,
-            observed_at: observed_at.clone(),
-            state,
-            first_observed_at: first_observed_at.or_else(|| Some(observed_at.clone())),
-            last_changed_at: last_changed_at.or_else(|| Some(observed_at.clone())),
-            last_verified_at: last_verified_at.or(Some(observed_at)),
-        })
-    })?;
+        "
+    };
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map([], |row| decode_v2_state_row(row, has_attr))?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -380,26 +541,74 @@ pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, St
     Ok(result)
 }
 
+fn decode_v2_state_row(row: &rusqlite::Row<'_>, has_attr: bool) -> rusqlite::Result<V2StateRecord> {
+    let state_type: String = row.get(0)?;
+    let observed_at: String = row.get(2)?;
+    let first_observed_at: Option<String> = row.get(4).unwrap_or(None);
+    let last_changed_at: Option<String> = row.get(5).unwrap_or(None);
+    let last_verified_at: Option<String> = row.get(6).unwrap_or(None);
+    let state_json: String = row.get(3)?;
+    let state: Value = serde_json::from_str(&state_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let attribution = if has_attr {
+        let p: Option<String> = row.get(7)?;
+        let s: Option<String> = row.get(8)?;
+        Attribution::from_db_fields(p.as_deref(), s.as_deref())
+    } else {
+        classify_v2_state(&state_type)
+    };
+    Ok(V2StateRecord {
+        state_type,
+        subject: row.get(1)?,
+        observed_at: observed_at.clone(),
+        state,
+        first_observed_at: first_observed_at.or_else(|| Some(observed_at.clone())),
+        last_changed_at: last_changed_at.or_else(|| Some(observed_at.clone())),
+        last_verified_at: last_verified_at.or(Some(observed_at)),
+        attribution,
+    })
+}
+
 pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
-    let mut statement = connection.prepare(
+    let has_attr = table_has_column(&connection, "v2_collector_coverage", "attribution_status")?;
+    let sql = if has_attr {
+        "
+        SELECT collector_id, coverage_status, observed_at, reason_code,
+               last_success_at, last_attempt_at,
+               attribution_profile, attribution_status
+        FROM v2_collector_coverage
+        ORDER BY collector_id ASC
+        "
+    } else {
         "
         SELECT collector_id, coverage_status, observed_at, reason_code,
                last_success_at, last_attempt_at
         FROM v2_collector_coverage
         ORDER BY collector_id ASC
-        ",
-    )?;
+        "
+    };
+    let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map([], |row| {
+        let collector_id: String = row.get(0)?;
         let observed_at: String = row.get(2)?;
         let last_attempt_at: Option<String> = row.get(5).unwrap_or(None);
+        let attribution = if has_attr {
+            let p: Option<String> = row.get(6)?;
+            let s: Option<String> = row.get(7)?;
+            Attribution::from_db_fields(p.as_deref(), s.as_deref())
+        } else {
+            classify_v2_coverage(&collector_id)
+        };
         Ok(V2CoverageRecord {
-            collector_id: row.get(0)?,
+            collector_id,
             coverage_status: row.get(1)?,
             observed_at: observed_at.clone(),
             reason_code: row.get(3)?,
             last_success_at: row.get(4)?,
             last_attempt_at: last_attempt_at.or(Some(observed_at)),
+            attribution,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>()
@@ -450,13 +659,15 @@ pub fn record_v2_event_conn(
         event.before_state,
         event.after_state,
     )?;
+    let attr = classify_v2_event(event.event_type, event.category, event.source);
     let row: Option<i64> = connection
         .query_row(
             "
             INSERT INTO v2_events (
                 occurred_at, recorded_at, event_type, category, subject,
-                source, confidence, before_state, after_state, details, event_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source, confidence, before_state, after_state, details, event_key,
+                attribution_profile, attribution_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_key) DO NOTHING
             RETURNING id
             ",
@@ -472,6 +683,8 @@ pub fn record_v2_event_conn(
                 encode_optional(event.after_state)?,
                 encode_optional(event.details)?,
                 event_key,
+                attr.profile_str(),
+                attr.status_str(),
             ],
             |row| row.get(0),
         )
@@ -540,11 +753,13 @@ pub fn put_v2_coverage_conn(
         return Err(StorageError::Invalid("invalid V2 coverage status"));
     }
 
+    let attr = classify_v2_coverage(collector_id);
     connection.execute(
         "
         INSERT INTO v2_collector_coverage (
-            collector_id, coverage_status, observed_at, reason_code, last_success_at, last_attempt_at
-        ) VALUES (?, ?, ?, ?, CASE WHEN ? = 'healthy' THEN ? ELSE NULL END, ?)
+            collector_id, coverage_status, observed_at, reason_code, last_success_at, last_attempt_at,
+            attribution_profile, attribution_status
+        ) VALUES (?, ?, ?, ?, CASE WHEN ? = 'healthy' THEN ? ELSE NULL END, ?, ?, ?)
         ON CONFLICT(collector_id) DO UPDATE SET
             coverage_status = excluded.coverage_status,
             observed_at = excluded.observed_at,
@@ -553,7 +768,9 @@ pub fn put_v2_coverage_conn(
             last_success_at = CASE
                 WHEN excluded.coverage_status = 'healthy' THEN excluded.observed_at
                 ELSE v2_collector_coverage.last_success_at
-            END
+            END,
+            attribution_profile = excluded.attribution_profile,
+            attribution_status = excluded.attribution_status
         ",
         params![
             collector_id,
@@ -563,6 +780,8 @@ pub fn put_v2_coverage_conn(
             coverage_status,
             observed_at,
             observed_at,
+            attr.profile_str(),
+            attr.status_str(),
         ],
     )?;
     Ok(())

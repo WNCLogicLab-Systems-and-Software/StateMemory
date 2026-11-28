@@ -166,18 +166,19 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
                         row.get(0)
                     });
                 match v1_version {
-                    Ok(3) => {
+                    Ok(3) | Ok(4) => {
+                        let v = v1_version.unwrap_or(4);
                         checks.push(DoctorCheck {
                             name: "v1_schema_version".to_string(),
                             status: "ok".to_string(),
-                            details: "V1 schema_version is 3".to_string(),
+                            details: format!("V1 schema_version is {v}"),
                         });
                     }
                     Ok(v) => {
                         checks.push(DoctorCheck {
                             name: "v1_schema_version".to_string(),
                             status: "error".to_string(),
-                            details: format!("unexpected V1 schema version {v}, expected 3"),
+                            details: format!("unexpected V1 schema version {v}, expected 3 or 4"),
                         });
                         has_error = true;
                     }
@@ -198,7 +199,7 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
                     |row| row.get(0),
                 );
                 match v2_version {
-                    Ok(v) if v == 3 || v == 2 || v == 1 => {
+                    Ok(v) if (1..=4).contains(&v) => {
                         checks.push(DoctorCheck {
                             name: "v2_schema_version".to_string(),
                             status: "ok".to_string(),
@@ -332,19 +333,28 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
         .map(|d| d.join("bear-provenance.sock").exists())
         .unwrap_or(false);
 
-    let mut v1_coverage_count = 0;
-    let mut v2_coverage_count = 0;
+    let mut v1_coverage_count = 0usize;
+    let mut v2_coverage_count = 0usize;
 
     if database_path.is_file() {
-        if let Ok(conn) = open_database_read_only(database_path) {
-            let _ = conn.query_row("SELECT count(*) FROM collector_coverage;", [], |r| {
-                v1_coverage_count = r.get(0)?;
-                Ok(())
-            });
-            let _ = conn.query_row("SELECT count(*) FROM v2_collector_coverage;", [], |r| {
-                v2_coverage_count = r.get(0)?;
-                Ok(())
-            });
+        if let Ok(records) = crate::storage::list_collector_coverage_with_attribution(database_path)
+        {
+            v1_coverage_count = records
+                .into_iter()
+                .filter(|(_, attribution)| {
+                    attribution.is_visible_in_ordinary_view(&config.profiles)
+                })
+                .count();
+        }
+        if let Ok(records) = crate::v2_storage::list_v2_coverage(database_path) {
+            v2_coverage_count = records
+                .into_iter()
+                .filter(|record| {
+                    record
+                        .attribution
+                        .is_visible_in_ordinary_view(&config.profiles)
+                })
+                .count();
         }
     }
 
@@ -380,15 +390,29 @@ pub fn get_version() -> Value {
         "daemon": BUILD_INFO.daemon,
         "authority": BUILD_INFO.authority,
         "schema_versions": {
-            "v1_schema_version": 3,
-            "v2_schema_version": 3,
+            "v1_schema_version": crate::storage::SCHEMA_VERSION,
+            "v2_schema_version": crate::v2_storage::V2_EXTENSION_SCHEMA_VERSION,
         },
         "profiles": crate::profile::ALL_PROFILES.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
     })
 }
 
 pub fn get_inventory(database_path: &Path) -> Result<Value, DoctorError> {
-    let map = crate::computer_map::build_computer_map(database_path)?;
+    get_inventory_with_profiles(database_path, None)
+}
+
+pub fn get_inventory_with_profiles(
+    database_path: &Path,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> Result<Value, DoctorError> {
+    let map = crate::computer_map::build_computer_map_with_options(
+        database_path,
+        &crate::computer_map::ComputerMapOptions {
+            domains: None,
+            limit_per_collection: None,
+            profiles: profiles.map(|p| p.to_vec()),
+        },
+    )?;
     let now: DateTime<Utc> = SystemTime::now().into();
     Ok(json!({
         "authority": "observation-only",
@@ -560,9 +584,9 @@ pub fn restore_database(
         src.query_row("SELECT version FROM schema_version LIMIT 1;", [], |r| {
             r.get(0)
         })?;
-    if v1_version != 3 {
+    if !matches!(v1_version, 3 | 4) {
         return Err(DoctorError::InvalidBackup(format!(
-            "unexpected v1 schema version {v1_version}; expected 3"
+            "unexpected v1 schema version {v1_version}; expected 3 or 4"
         )));
     }
 

@@ -3,8 +3,9 @@ use crate::protocol::{
     canonical_json_bytes, validate_snapshot, ProtocolValidationError, MAX_SNAPSHOT_BYTES,
 };
 use crate::storage::{
-    current_revision, list_collector_coverage, list_observed_state_records, put_collector_coverage,
-    ObservedStateRecord, StorageError,
+    current_revision, list_collector_coverage, list_collector_coverage_with_attribution,
+    list_observed_state_records, put_collector_coverage, visible_v1_revision, ObservedStateRecord,
+    StorageError,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -80,7 +81,16 @@ pub fn build_current_snapshot_with_profiles(
     generated_at: &str,
     profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<Value, SnapshotError> {
-    let coverage_records = list_collector_coverage(database_path)?;
+    let coverage_with_attr = list_collector_coverage_with_attribution(database_path)?;
+    let coverage_records: Vec<CoverageRecord> = coverage_with_attr
+        .into_iter()
+        .filter(|(_, attribution)| {
+            profiles
+                .map(|profs| attribution.is_visible_in_ordinary_view(profs))
+                .unwrap_or(true)
+        })
+        .map(|(record, _)| record)
+        .collect();
     let coverage_by_id: HashMap<String, CoverageRecord> = coverage_records
         .iter()
         .cloned()
@@ -126,6 +136,11 @@ pub fn build_current_snapshot_with_profiles(
         .unwrap_or(true);
 
     for record in list_observed_state_records(database_path)? {
+        if let Some(profs) = profiles {
+            if !record.attribution.is_visible_in_ordinary_view(profs) {
+                continue;
+            }
+        }
         match record.state_type.as_str() {
             "project" if dev_enabled => append_project(&mut states, &record, &coverage_by_id),
             "runtime" if dev_enabled => append_runtime(&mut states, &record, &coverage_by_id),
@@ -152,7 +167,10 @@ pub fn build_current_snapshot_with_profiles(
         });
     }
 
-    let revision = current_revision(database_path)?;
+    let revision = match profiles {
+        Some(profs) => visible_v1_revision(database_path, profs)?,
+        None => current_revision(database_path)?,
+    };
     let snapshot = json!({
         "protocol": "logiclab-statememory",
         "schema_version": 1,
@@ -425,6 +443,7 @@ fn append_environment(
             subject: format!("{project}:{descriptor_path}"),
             observed_at: record.observed_at.clone(),
             state: record.state.clone(),
+            attribution: record.attribution,
         };
         let projected = json!({
             "project": project,

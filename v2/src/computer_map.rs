@@ -1,7 +1,8 @@
 use crate::bear_views::build_bear_presentation;
 use crate::profile::{Profile, ALL_PROFILES};
 use crate::storage::{
-    list_collector_coverage, list_observed_state_records, open_database_read_only, StorageError,
+    list_collector_coverage_with_attribution, list_observed_state_records, open_database_read_only,
+    StorageError,
 };
 use crate::v2_storage::{list_all_v2_states, list_v2_coverage};
 use rusqlite::OptionalExtension;
@@ -43,8 +44,28 @@ pub fn build_computer_map_with_options(
     database_path: &Path,
     options: &ComputerMapOptions,
 ) -> Result<Value, StorageError> {
+    let active_profiles = options.profiles.as_deref();
+    let ai_enabled = active_profiles
+        .map(|p| p.contains(&Profile::Ai))
+        .unwrap_or(true);
+    let dev_enabled = active_profiles
+        .map(|p| p.contains(&Profile::Developer))
+        .unwrap_or(true);
+    let desktop_enabled = active_profiles
+        .map(|p| p.contains(&Profile::PersonalDesktop))
+        .unwrap_or(true);
+
     let v1_states = list_observed_state_records(database_path)?;
-    let v1_coverage = list_collector_coverage(database_path)?;
+    let v1_coverage_all = list_collector_coverage_with_attribution(database_path)?;
+    let v1_coverage: Vec<_> = v1_coverage_all
+        .into_iter()
+        .filter(|(_, attr)| {
+            active_profiles
+                .map(|p| attr.is_visible_in_ordinary_view(p))
+                .unwrap_or(true)
+        })
+        .map(|(record, _)| record)
+        .collect();
 
     let has_v2_states = table_exists(database_path, "v2_states")?;
     let has_v2_coverage = table_exists(database_path, "v2_collector_coverage")?;
@@ -54,30 +75,54 @@ pub fn build_computer_map_with_options(
     } else {
         Vec::new()
     };
-    let v2_coverage = if has_v2_coverage {
+    let v2_coverage: Vec<_> = if has_v2_coverage {
         list_v2_coverage(database_path)?
+            .into_iter()
+            .filter(|record| {
+                active_profiles
+                    .map(|p| record.attribution.is_visible_in_ordinary_view(p))
+                    .unwrap_or(true)
+            })
+            .collect()
     } else {
         Vec::new()
     };
 
     let mut core_collections = BTreeMap::<String, Vec<Value>>::new();
+    let mut desktop_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut development_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut ai_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut gaming_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut toolchain_counts = BTreeMap::<String, usize>::new();
 
     for record in v2_states {
+        if let Some(profs) = active_profiles {
+            if !record.attribution.is_visible_in_ordinary_view(profs) {
+                continue;
+            }
+        }
         let item = json!({
             "subject": record.subject,
             "observed_at": record.observed_at,
             "state": record.state,
         });
 
-        if record.state_type == "context-bjarki" {
-            ai_collections
-                .entry("context".to_owned())
+        if record.state_type == "context-bjarki"
+            || record.state_type.starts_with("context-")
+            || record.state_type.starts_with("personal-desktop-")
+            || record.state_type.starts_with("desktop-")
+        {
+            if record.state_type == "context-bjarki" && ai_enabled && desktop_enabled {
+                ai_collections
+                    .entry("context".to_owned())
+                    .or_default()
+                    .push(context_map_summary(&item));
+            }
+            desktop_collections
+                .entry(record.state_type)
                 .or_default()
-                .push(context_map_summary(&item));
+                .push(item);
+            continue;
         }
 
         if record.state_type.starts_with("developer-toolchain-") {
@@ -123,7 +168,7 @@ pub fn build_computer_map_with_options(
         }
     }
 
-    if !toolchain_counts.is_empty() {
+    if ai_enabled && dev_enabled && !toolchain_counts.is_empty() {
         ai_collections.insert(
             "toolchain-summary".to_owned(),
             vec![json!({
@@ -132,23 +177,30 @@ pub fn build_computer_map_with_options(
         );
     }
 
-    let bear = build_bear_presentation(database_path, 50)?;
-    if bear.active_profile.is_some()
-        || !bear.service_health.is_empty()
-        || !bear.recent_events.is_empty()
-    {
-        ai_collections.insert(
-            "bear-provenance-summary".to_owned(),
-            vec![json!({
-                "active_profile": bear.active_profile,
-                "profile_activation": bear.profile_activation,
-                "service_health": bear.service_health,
-                "recent_event_count": bear.recent_events.len(),
-            })],
-        );
+    if ai_enabled {
+        let bear = build_bear_presentation(database_path, 50)?;
+        if bear.active_profile.is_some()
+            || !bear.service_health.is_empty()
+            || !bear.recent_events.is_empty()
+        {
+            ai_collections.insert(
+                "bear-provenance-summary".to_owned(),
+                vec![json!({
+                    "active_profile": bear.active_profile,
+                    "profile_activation": bear.profile_activation,
+                    "service_health": bear.service_health,
+                    "recent_event_count": bear.recent_events.len(),
+                })],
+            );
+        }
     }
 
     for record in v1_states {
+        if let Some(profs) = active_profiles {
+            if !record.attribution.is_visible_in_ordinary_view(profs) {
+                continue;
+            }
+        }
         if matches!(
             record.state_type.as_str(),
             "project" | "runtime" | "project_environment"
@@ -165,6 +217,7 @@ pub fn build_computer_map_with_options(
     }
 
     sort_collections(&mut core_collections, options.limit_per_collection);
+    sort_collections(&mut desktop_collections, options.limit_per_collection);
     sort_collections(&mut development_collections, options.limit_per_collection);
     sort_collections(&mut ai_collections, options.limit_per_collection);
     sort_collections(&mut gaming_collections, options.limit_per_collection);
@@ -277,12 +330,48 @@ pub fn build_computer_map_with_options(
             .map(|record| record.coverage_status.as_str()),
     );
 
+    let desktop_coverage = v2_coverage
+        .iter()
+        .filter(|record| {
+            record.collector_id.starts_with("context-")
+                || record.collector_id.starts_with("personal-desktop-")
+                || record.collector_id.starts_with("desktop-")
+        })
+        .map(|record| {
+            json!({
+                "collector_id": record.collector_id,
+                "source_namespace": "v2",
+                "coverage_status": record.coverage_status,
+                "observed_at": record.observed_at,
+                "reason_code": record.reason_code,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let desktop_status = aggregate_status(
+        v2_coverage
+            .iter()
+            .filter(|record| {
+                record.collector_id.starts_with("context-")
+                    || record.collector_id.starts_with("personal-desktop-")
+                    || record.collector_id.starts_with("desktop-")
+            })
+            .map(|record| record.coverage_status.as_str()),
+    );
+
     let all_domains = [
         (
             "core",
             implemented_domain(core_status, core_coverage, core_collections),
         ),
-        ("desktop", unavailable_domain("adapter-not-implemented")),
+        (
+            "desktop",
+            if desktop_coverage.is_empty() && desktop_collections.is_empty() {
+                unavailable_domain("adapter-not-implemented")
+            } else {
+                implemented_domain(desktop_status, desktop_coverage, desktop_collections)
+            },
+        ),
         ("artifacts", unavailable_domain("adapter-not-implemented")),
         (
             "development",
@@ -315,7 +404,11 @@ pub fn build_computer_map_with_options(
                 "gaming" => requested_profiles.contains(&Profile::Gaming),
                 "ai" => requested_profiles.contains(&Profile::Ai),
                 "desktop" => requested_profiles.contains(&Profile::PersonalDesktop),
-                _ => true,
+                "artifacts" => {
+                    requested_profiles.contains(&Profile::Developer)
+                        || requested_profiles.contains(&Profile::Work)
+                }
+                _ => false,
             };
             if !allowed {
                 continue;
