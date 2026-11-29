@@ -5,7 +5,9 @@
 **Target Repository**: `https://github.com/KurtusCobain/logiclab-statememory`  
 **Branch**: `develop/developer-preview`  
 **Reference Candidate**: `1c66550bd280913a5cecd5e71a00d62e05dc0320`  
-**Status**: 16 Findings Remediated & Qualified; 1 Finding Awaiting Visual Sign-Off (DP-17: `OWNER_ACCEPTANCE_REQUIRED`)
+**Status**: DP-01–DP-05 accepted within Assignment 02D scope, with documented limitations. DP-06–DP-16 retain prior dispositions; DP-17 remains `OWNER_ACCEPTANCE_REQUIRED`.
+
+**Accepted 02D source**: `d1dc7e45d6dc1ecabdd42260f624c2e9f1deb440` — see [02D acceptance record](PRIVACY_02D_ACCEPTANCE.md). The original reference candidate and earlier remediation descriptions are retained as historical records; later reviewed corrections supersede conflicting earlier behavior.
 
 ---
 
@@ -24,8 +26,8 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
 - **Remediation**:
   - `v2/src/profile.rs`: `DEFAULT_PROFILES = &[Profile::Core]`.
   - `v2/src/config.rs`: `profiles_from_json` returns `vec![Profile::Core]` ONLY when `profiles` key is absent (`None`). When `"profiles": []` is explicitly provided, it preserves an empty list (`Vec::new()`), disabling all non-core and core collections. Invalid profiles fail closed with a configuration error.
-  - Legacy configurations without `profiles` preserve legacy developer settings if legacy keys exist, otherwise defaulting strictly to Core.
-- **Status**: **VERIFIED**
+  - Superseded by 02A: omitted `profiles` defaults strictly to Core; legacy keys do not silently broaden collection scope.
+- **Status**: **Accepted — default Core, explicit empty and fail-closed configuration contract.** See 02D acceptance record.
 - **Verification Evidence**: `v2/tests/privacy_e2e.rs` (`test_privacy_configuration_edge_cases`), `v2/tests/lifecycle_e2e.rs`.
 
 ### DP-02 — Compatibility collectors and other collection paths bypass privacy selection
@@ -34,7 +36,7 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
   - `v2/src/config.rs`: `enforce_privacy_consent` requires first-run disclosure & confirmation (`first_run_notice_acknowledged: true` or `--acknowledge-privacy`) for all new installations.
   - `v2/src/cli.rs`: Wired `enforce_privacy_consent` into every collection entry point: `scan`, `reconcile`, `observe`, `core-scan`, `developer-scan`, `local-ai-scan`.
   - `v2/src/reconcile.rs` & `v2/src/scan.rs`: Pre-collection gating ensures disabled adapters return `AdapterOutcome::disabled` without executing subprocesses or reading unauthorized evidence.
-- **Status**: **VERIFIED**
+- **Status**: **Accepted scoped remediation — authoritative collection and revocation controls.** See 02D acceptance record.
 - **Verification Evidence**: `v2/tests/privacy_e2e.rs` (`test_eight_step_privacy_lifecycle`), `v2/tests/lifecycle_e2e.rs`.
 
 ### DP-03 — Historical evidence exposure through exports and other ordinary interfaces
@@ -46,7 +48,7 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
   - `v2/src/snapshot.rs`: V1 compatibility export (`current-v1.json`) excludes developer projects and runtimes when Developer profile is disabled.
   - `v2/src/obsidian_semantics.rs`: Semantic view rendering takes `enabled_profiles`. Disabled profile views (e.g. AI OS Evidence, Gaming Context, Project dashboards) are omitted or pruned.
   - `v2/src/ipc.rs`: Socket responses enforce active profile filtering.
-- **Status**: **VERIFIED**
+- **Status**: **Accepted scoped remediation with documented limitations — carry residual provenance, visibility and consumer compatibility work into 03A/03C.** See 02D acceptance record.
 - **Verification Evidence**: Expanded canary test in `v2/tests/privacy_e2e.rs` inspecting SQLite persistence, V1/V2 snapshots, IPC responses, and generated markdown content.
 
 ### DP-04 — Recursive purge lacks ownership verification
@@ -56,7 +58,7 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
   - `v2/src/generated_cleanup.rs`: `safe_purge_generated_directory` delegates to `safe_purge_generated_root_locked`, verifying disk SHA-256 against manifest before removing any file. Zero filename, directory, text, or YAML frontmatter fallback heuristics remain.
   - Bases (`.base`), Canvases (`.canvas`), and all unmanifested or human-modified files are never deleted or overwritten.
   - Symlinks (including symlinked roots, parents, subdirectories, and dangling target symlinks) are never traversed, followed, or deleted.
-- **Status**: **REMEDIATED (Assignment 01 — Pending Independent Review)**
+- **Status**: **Accepted — conservative manifest ownership and purge safety, including 02D interrupted recovery.** See 02D acceptance record.
 - **Verification Evidence**: `v2/tests/manifest_safety.rs` (`verified_generated_files_are_correctly_purged`, `symlinks_parents_roots_and_path_traversal_are_rejected`, `missing_and_corrupt_manifests_behave_safely`).
 
 ### DP-05 — Generated cleanup can delete human-authored notes
@@ -65,7 +67,7 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
   - `v2/src/generated_manifest.rs` (`GeneratedSession`) is the single authoritative ownership-aware writer and cleanup coordinator used by every production renderer (`project_views.rs`, `runtime_views.rs`, `bear_views.rs`, `daily_views.rs`, `setup_history_views.rs`, `system_provenance_views.rs`, `computer_map.rs`, `obsidian_semantics.rs`, `vault_provision.rs`).
   - Removed all independent `atomic_write`/`write_generated`/raw `fs::write` paths and all heuristic cleaners (`is_statememory_owned_markdown`, `is_statememory_owned_semantic_markdown`, `is_sm_target` filename/directory checks, and unmanifested frontmatter fallback).
   - Unmanifested files (including forged `sm_generated: true` frontmatter) and human-modified generated files are strictly preserved with `OwnershipConflict` reporting; unchanged outputs skip redundant disk rewrites (`WriteOutcome::Unchanged`).
-- **Status**: **REMEDIATED (Assignment 01 — Pending Independent Review)**
+- **Status**: **Accepted — preserve human-authored and human-modified files, including ambiguous ownership recovery.** See 02D acceptance record.
 - **Verification Evidence**: `v2/tests/manifest_safety.rs` (`human_notes_with_statememory_phrases_and_forged_frontmatter_are_never_purged`, `human_modified_generated_markdown_is_protected_across_renderers_cleanup_and_purge`, `human_authored_core_and_domain_documents_are_preserved_across_all_renderers`, `concurrent_generation_maintains_manifest_and_file_consistency`, `interrupted_publication_recovers_and_cleans_orphaned_temps`, `unchanged_output_skips_unnecessary_disk_rewrites`).
 
 ### DP-06 — Insufficient production path isolation

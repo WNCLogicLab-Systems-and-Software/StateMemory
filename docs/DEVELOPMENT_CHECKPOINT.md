@@ -2,6 +2,9 @@
 
 ## Current candidate
 
+- Owner-accepted Assignment 02D source: `d1dc7e45d6dc1ecabdd42260f624c2e9f1deb440` (2026-11-29, accepted with documented limitations). See [acceptance record](v2/PRIVACY_02D_ACCEPTANCE.md).
+- Assignment 03A is authorized; any subsequent source changes are new, unqualified candidates.
+
 - Branch: `develop/developer-preview`
 - Assignment 01B reviewed baseline commit: `7a17f78e3966a4b007df75221251e7e5633207c0` (Assignment 01 baseline `e6e3e30e9b8666b21642153a5ad3299c979cf54b`)
 - Assignment 01C local candidate (`SM-A02`): `af2abddab507fff62d06ba88f1d8530c6682b19f`
@@ -12,7 +15,7 @@
 
 ## Active assignment
 
-Assignment 02C engineering qualification is complete. Stop for independent GPT/Grok review. Assignment 03 remains unauthorized. The owner demo and historical engineering documentation remain blocked from distribution pending separate sanitization.
+Assignment 03A — Evidence provenance, freshness and schema compatibility. The owner accepted 02D with documented limitations. Preserve the accepted SHA and separate documentation closure from new implementation. 03B and later work remains gated. Historical documentation and the owner demo remain distribution-blocked. The earlier 02A–02C records below are historical.
 
 ### 02A.1 Collection entry-point & collector-to-profile inventory
 
@@ -73,15 +76,15 @@ Note: Assignment 01C (`SM-A02`) remains locally committed at `af2abddab507fff62d
 
 | ID | Disposition |
 | --- | --- |
-| DP-01 | Preserved & hardened in Assignment 02A (`Config` / `ProfileSelection` / fail-closed); **pending independent review**. |
-| DP-02 | Remediated in Assignment 02A (`CollectionAuthorizer`, scope-aware consent, entry-point gating, `SharedPolicyState`); **pending independent review**. |
-| DP-03 | Remediated in Assignment 02B (schema v4 attribution, `unresolved`/`unknown` hiding, ordinary visibility across all surfaces + `live.sock`, explicit `historical-inspect`, stale invalidation + human privacy conflict reporting); **pending independent review**. |
-| DP-04 | Remediated across Assignment 01 + 01B + 01C (`SM-A01`–`SM-A04`); **pending independent review**. |
-| DP-05 | Remediated across Assignment 01 + 01B + 01C (`SM-A01`–`SM-A04`); **pending independent review**. |
+| DP-01 | Accepted — default Core, explicit empty and fail-closed configuration contract. |
+| DP-02 | Accepted scoped remediation — authoritative collection and revocation controls. |
+| DP-03 | Accepted scoped remediation with documented limitations — carry residual provenance, visibility and consumer compatibility work into 03A/03C. |
+| DP-04 | Accepted — conservative manifest ownership and purge safety, including 02D interrupted recovery. |
+| DP-05 | Accepted — preserve human-authored and human-modified files, including ambiguous ownership recovery. |
 | DP-06 – DP-16 | Unchanged by this assignment; prior status stands, subject to independent review. |
 | DP-17 | `OWNER_ACCEPTANCE_REQUIRED` (visual Obsidian inspection by owner). |
 
-No claim of independent acceptance; not all findings are declared closed.
+The 02D acceptance above is scoped to DP-01–DP-05 and the reviewed corrections. DP-06–DP-16 are not re-adjudicated here; DP-17 still requires owner visual acceptance.
 
 ## Remaining safety limitations
 
@@ -89,7 +92,7 @@ No claim of independent acceptance; not all findings are declared closed.
 
 ## Next authorized action
 
-Submit the frozen qualified Assignments 01C/02A/02B/02C commits on `origin/develop/developer-preview` for independent GPT-6.2 / Grok review. Await review; do not start Assignment 03. Do not distribute the preserved owner demo or historical documentation without separate sanitization.
+Record the documentation-only 02D closure separately. Begin Assignment 03A using the authorized evidence provenance, freshness and schema compatibility plan. Require isolated native qualification and independent review before further assignments. No deployment, public distribution, main merge, release or license decision.
 
 ## Production restrictions
 

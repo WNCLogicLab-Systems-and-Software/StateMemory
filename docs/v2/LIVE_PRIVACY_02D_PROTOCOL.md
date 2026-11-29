@@ -1,6 +1,6 @@
 # Assignment 02D — Live delivery privacy and compatibility
 
-Status: implementation candidate; native compilation, regression qualification, independent source review and owner acceptance pending.
+Status: managed resident implementation accepted with documented limitations at the 02D source checkpoint. Owner-run native qualification and independent source review are complete for the accepted scope. Consumer-side schema-2 compatibility remains gated before deployment. See [02D acceptance record](PRIVACY_02D_ACCEPTANCE.md).
 
 ## Delivery boundary
 
@@ -26,6 +26,8 @@ Ordinary V1/V2 snapshot and CLI revision counts are likewise view-local; they do
 - Synthetic Core-only reconciliation with retained Developer events: ordinary adapter summaries must exclude their revisions.
 - Complete isolated verifier, formatting, strict Clippy, existing compatibility fixtures and consumer requalification. Measure the cost of repeated source checks and visible-prefix counting on representative history volumes; no performance result is asserted.
 
-## Separate review item (not closed by this patch)
+## Historical follow-up noted during the original IPC patch
+
+The accepted 02D candidate subsequently added profile-filtered diagnostic queries, scoped references, and ordinary CLI subset enforcement. The paragraph below records the original review item, not an uncorrected claim about the accepted candidate. Residual provenance and visibility obligations remain tracked in the acceptance record and 03A/03C.
 
 The existing project diagnostic/checkpoint/outcome/incident command paths require a focused ordinary-visibility review. In particular, `correlation.rs` selects software/core and subject-matching history without profile attribution predicates in several query paths; `cli.rs`, `checkpoints.rs` and `incidents.rs` expose internal revision or event identifiers. Do not infer broad DP-03 closure from the live fix. Preserve internal history and evidence identity, but gate ordinary diagnostic results on the current authorized profiles and avoid hidden-record metadata disclosure. Scope and qualify this separately; do not commence Assignment 03 or release until the owner and independent reviewer resolve the remaining privacy gate.
