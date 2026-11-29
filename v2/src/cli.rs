@@ -233,6 +233,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "v2-history" => execute_v2_history(&args[1..]),
         "historical-inspect" => execute_historical_inspect(&args[1..]),
         "computer-map" => execute_computer_map(&args[1..]),
+        "evidence-preview" => execute_evidence_preview(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
         "developer-preview" => execute_developer_preview(&args[1..]),
@@ -363,6 +364,100 @@ fn authorize_project_query(
     }
     let authorizer = CollectionAuthorizer::from_config(&config, false)?;
     Ok((config, authorizer))
+}
+
+fn execute_evidence_preview(args: &[String]) -> Result<CommandOutput, CliError> {
+    // The query is deliberately bound to the database selected by its policy.
+    // No database override, consent acknowledgement, historical mode or writes.
+    let options = parse_options(args, &["--config", "--profile"], &[], &[])?;
+    let config_path = options
+        .one_path("--config")
+        .unwrap_or_else(crate::config::default_config_path);
+    crate::config::assert_dev_isolation(&config_path)?;
+    let mut config =
+        load_observer_config(Some(&config_path), None, None, None, None).map_err(|_| {
+            CliError::Usage("evidence-preview configuration unavailable or invalid".to_owned())
+        })?;
+    if config.admitted_source_bytes.is_none() {
+        return Err(CliError::Usage(
+            "evidence-preview requires an existing configuration".to_owned(),
+        ));
+    }
+    let profiles = ordinary_query_profiles(&config, options.one("--profile"))?;
+    config.set_explicit_profiles(profiles);
+    let authorizer = CollectionAuthorizer::from_config(&config, false)
+        .map_err(|_| CliError::Usage("evidence-preview policy admission denied".to_owned()))?;
+    authorizer.verify_current()?;
+    let records = crate::v2_storage::read_scoped_v2_evidence(
+        &config.database_path,
+        authorizer.authorized_profiles(),
+    )
+    .map_err(|_| CliError::Usage("evidence-preview database read rejected".to_owned()))?;
+    let now: DateTime<Utc> = SystemTime::now().into();
+    let generated_at = now.to_rfc3339_opts(SecondsFormat::AutoSi, true);
+    let value = crate::evidence_protocol::build_evidence_preview(
+        records,
+        authorizer.authorized_profiles(),
+        &generated_at,
+    )
+    .map_err(|_| CliError::Usage("evidence-preview evidence validation rejected".to_owned()))?;
+    finalize_evidence_preview(value, &authorizer)
+}
+
+fn finalize_evidence_preview(
+    value: Value,
+    authorizer: &CollectionAuthorizer,
+) -> Result<CommandOutput, CliError> {
+    // The existing binary prints compact JSON followed by a newline. The
+    // protocol builder already bounds compact JSON; reserve framing as well.
+    let bytes = serde_json::to_vec(&value)
+        .map_err(|_| CliError::Usage("evidence-preview encoding rejected".to_owned()))?;
+    if bytes.len() >= crate::evidence_protocol::MAX_EVIDENCE_BYTES {
+        return Err(CliError::Usage(
+            "evidence-preview output limit exceeded".to_owned(),
+        ));
+    }
+    // Final recognized-policy boundary before returning output to main.
+    // An uncooperative external editor can still race the final stdout write.
+    authorizer.verify_current()?;
+    Ok(CommandOutput { value })
+}
+
+#[cfg(test)]
+mod evidence_preview_policy_tests {
+    use super::*;
+
+    #[test]
+    fn evidence_preview_final_boundary_rejects_changed_policy() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.json");
+        let mut policy = json!({
+            "database_path": root.path().join("state.db"),
+            "generated_root": root.path().join("Generated"),
+            "profiles": ["core"],
+            "first_run_notice_acknowledged": true,
+            "consented_profiles": ["core"],
+        });
+        fs::write(&config_path, policy.to_string()).unwrap();
+        let config = load_observer_config(Some(&config_path), None, None, None, None).unwrap();
+        let authorizer = CollectionAuthorizer::from_config(&config, false).unwrap();
+        let value = crate::evidence_protocol::build_evidence_preview(
+            crate::v2_storage::V2EvidenceRecords {
+                states: vec![],
+                coverage: vec![],
+            },
+            authorizer.authorized_profiles(),
+            "2026-09-20T20:00:00Z",
+        )
+        .unwrap();
+        assert!(finalize_evidence_preview(value.clone(), &authorizer).is_ok());
+        policy["profiles"] = json!([]);
+        fs::write(&config_path, policy.to_string()).unwrap();
+        assert!(matches!(
+            finalize_evidence_preview(value, &authorizer),
+            Err(CliError::Authorization(_))
+        ));
+    }
 }
 
 fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2582,6 +2677,7 @@ statememoryd history [--database PATH] [--config PATH] [--profile LIST] --summar
 statememoryd v2-history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
 statememoryd historical-inspect [--config PATH] [--database PATH] (--scope LIST | --unresolved | --all) [--surface summary|v2-summary|computer-map|events|states] [--limit N] [--audit-log PATH]\n  \
 statememoryd computer-map [--database PATH] [--config PATH] [--profile LIST]\n  \
+statememoryd evidence-preview [--config PATH] [--profile LIST]\n  \
 statememoryd core-preview [--config PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd core-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd developer-preview [--config PATH] [--database PATH] [--profile LIST] [--acknowledge-privacy]\n  \
