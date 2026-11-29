@@ -651,6 +651,143 @@ pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, S
         .map_err(StorageError::from)
 }
 
+/// Raw, scoped V2 records for the future evidence interface. Nullable clocks
+/// are the stored values, not compatibility fallbacks or proof of provenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V2EvidenceRecords {
+    pub states: Vec<V2StateRecord>,
+    pub coverage: Vec<V2CoverageRecord>,
+}
+
+/// Read an already-authorized ordinary scope in one read-only transaction.
+/// The caller must establish and revalidate current policy before exposure.
+/// This is not a CLI, historical-access mode, or a migration entry point.
+/// Older schemas remain available through existing compatibility readers.
+pub fn read_scoped_v2_evidence(
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<V2EvidenceRecords, StorageError> {
+    let mut connection = open_database_read_only(database_path)?;
+    let transaction = connection.transaction()?;
+    let schema: (i64, Option<i64>) = transaction.query_row(
+        "SELECT COUNT(*), MAX(version) FROM v2_schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if schema != (1, Some(V2_EXTENSION_SCHEMA_VERSION)) {
+        return Err(StorageError::Invalid("unsupported raw V2 evidence schema"));
+    }
+    let scope = serde_json::to_string(&profiles.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+    let mut bytes = 0;
+    let states = {
+        let mut statement = transaction.prepare(
+            "SELECT state_type, subject, observed_at, state_json,
+                    first_observed_at, last_changed_at, last_verified_at,
+                    attribution_profile, attribution_status
+             FROM v2_states
+             WHERE attribution_status = 'resolved'
+               AND attribution_profile IN (SELECT value FROM json_each(?))
+             ORDER BY state_type, subject",
+        )?;
+        let mut rows = statement.query(params![&scope])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let state_type: String = row.get(0)?;
+            let profile: String = row.get(7)?;
+            let attribution = Attribution::from_db_fields(Some(&profile), Some("resolved"));
+            // Do not parse a payload whose stored attribution disagrees with
+            // its registered domain, even when the stored profile is enabled.
+            if !attribution.is_visible_in_ordinary_view(profiles)
+                || classify_v2_state(&state_type) != attribution
+                || !crate::profile::is_state_authorized(profiles, &state_type)
+            {
+                continue;
+            }
+            if result.len() >= crate::v2_protocol::MAX_V2_RECORDS_PER_COLLECTOR {
+                return Err(StorageError::Invalid(
+                    "raw V2 evidence state limit exceeded",
+                ));
+            }
+            count_raw_evidence_bytes(row, 9, &mut bytes)?;
+            let state_json: String = row.get(3)?;
+            result.push(V2StateRecord {
+                state_type,
+                subject: row.get(1)?,
+                observed_at: row.get(2)?,
+                state: serde_json::from_str(&state_json)?,
+                first_observed_at: row.get(4)?,
+                last_changed_at: row.get(5)?,
+                last_verified_at: row.get(6)?,
+                attribution,
+            });
+        }
+        result
+    };
+    let coverage = {
+        let mut statement = transaction.prepare(
+            "SELECT collector_id, coverage_status, observed_at, reason_code,
+                    last_success_at, last_attempt_at, attribution_profile, attribution_status
+             FROM v2_collector_coverage
+             WHERE attribution_status = 'resolved'
+               AND attribution_profile IN (SELECT value FROM json_each(?))
+             ORDER BY collector_id",
+        )?;
+        let mut rows = statement.query(params![&scope])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let collector_id: String = row.get(0)?;
+            let profile: String = row.get(6)?;
+            let attribution = Attribution::from_db_fields(Some(&profile), Some("resolved"));
+            if !attribution.is_visible_in_ordinary_view(profiles)
+                || classify_v2_coverage(&collector_id) != attribution
+                || !crate::profile::is_collector_authorized(profiles, &collector_id)
+            {
+                continue;
+            }
+            if result.len() >= crate::v2_protocol::MAX_V2_COLLECTORS {
+                return Err(StorageError::Invalid(
+                    "raw V2 evidence coverage limit exceeded",
+                ));
+            }
+            count_raw_evidence_bytes(row, 8, &mut bytes)?;
+            result.push(V2CoverageRecord {
+                collector_id,
+                coverage_status: row.get(1)?,
+                observed_at: row.get(2)?,
+                reason_code: row.get(3)?,
+                last_success_at: row.get(4)?,
+                last_attempt_at: row.get(5)?,
+                attribution,
+            });
+        }
+        result
+    };
+    transaction.commit()?;
+    Ok(V2EvidenceRecords { states, coverage })
+}
+
+// Bound visible input text before allocating or decoding its payload. The
+// eventual wire serializer must separately bound its complete output size.
+fn count_raw_evidence_bytes(
+    row: &rusqlite::Row<'_>,
+    columns: usize,
+    total: &mut usize,
+) -> Result<(), StorageError> {
+    for column in 0..columns {
+        match row.get_ref(column)? {
+            rusqlite::types::ValueRef::Null => {}
+            rusqlite::types::ValueRef::Text(text) => {
+                *total = total.saturating_add(text.len());
+                if *total > crate::v2_protocol::MAX_V2_SNAPSHOT_BYTES {
+                    return Err(StorageError::Invalid("raw V2 evidence byte limit exceeded"));
+                }
+            }
+            _ => return Err(StorageError::Invalid("invalid raw V2 evidence field type")),
+        }
+    }
+    Ok(())
+}
+
 pub fn record_v2_event(database_path: &Path, event: NewV2Event<'_>) -> Result<i64, StorageError> {
     let connection = open_database_read_write(database_path)?;
     record_v2_event_conn(&connection, event)
@@ -846,6 +983,99 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn raw_evidence_preserves_null_clocks_and_excludes_hidden_payloads() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        let stamp = "2026-09-20T20:00:00Z";
+        put_v2_state(
+            &database,
+            "core-os",
+            "system:os",
+            stamp,
+            &json!({"kernel_release": "synthetic"}),
+        )
+        .unwrap();
+        put_v2_coverage(&database, "core-os", "healthy", stamp, None).unwrap();
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "UPDATE v2_states SET first_observed_at = NULL, last_changed_at = NULL;
+                 UPDATE v2_collector_coverage SET last_attempt_at = NULL;",
+            )
+            .unwrap();
+        let before = read_scoped_v2_evidence(&database, &[Profile::Core]).unwrap();
+        assert_eq!(before.states.len(), 1);
+        assert_eq!(before.states[0].first_observed_at, None);
+        assert_eq!(before.states[0].last_changed_at, None);
+        assert_eq!(before.states[0].last_verified_at.as_deref(), Some(stamp));
+        assert_eq!(before.coverage.len(), 1);
+        assert_eq!(before.coverage[0].last_attempt_at, None);
+        assert_eq!(before.coverage[0].last_success_at.as_deref(), Some(stamp));
+        // Compatibility readers retain their existing fallback semantics.
+        assert_eq!(
+            list_all_v2_states(&database).unwrap()[0]
+                .last_changed_at
+                .as_deref(),
+            Some(stamp)
+        );
+        assert_eq!(
+            list_v2_coverage(&database).unwrap()[0]
+                .last_attempt_at
+                .as_deref(),
+            Some(stamp)
+        );
+        // Invalid payloads outside scope must not be decoded or affect results.
+        for (subject, profile, status) in [
+            ("hidden", "developer", "resolved"),
+            ("unresolved", "unknown", "unresolved"),
+            ("mismatch", "core", "resolved"),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO v2_states (state_type, subject, observed_at, state_json,
+                         state_hash, attribution_profile, attribution_status)
+                     VALUES ('developer-descriptors', ?, ?, 'not-json', 'fixture', ?, ?)",
+                    params![subject, stamp, profile, status],
+                )
+                .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO v2_collector_coverage (collector_id, coverage_status,
+                     observed_at, attribution_profile, attribution_status)
+                 VALUES ('developer-descriptors', 'healthy', ?, 'developer', 'resolved')",
+                params![stamp],
+            )
+            .unwrap();
+        assert_eq!(
+            read_scoped_v2_evidence(&database, &[Profile::Core]).unwrap(),
+            before
+        );
+        let empty = read_scoped_v2_evidence(&database, &[]).unwrap();
+        assert!(empty.states.is_empty() && empty.coverage.is_empty());
+        assert!(read_scoped_v2_evidence(&database, &[Profile::Developer]).is_err());
+    }
+
+    #[test]
+    fn raw_evidence_rejects_missing_and_legacy_database_without_migration() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        assert!(read_scoped_v2_evidence(&database, &[Profile::Core]).is_err());
+        assert!(!database.exists());
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute("UPDATE v2_schema_version SET version = 3", [])
+            .unwrap();
+        let before = std::fs::read(&database).unwrap();
+        assert!(read_scoped_v2_evidence(&database, &[Profile::Core]).is_err());
+        assert_eq!(std::fs::read(&database).unwrap(), before);
+    }
 
     #[test]
     fn extension_schema1_upgrades_to_schema2_without_losing_core_state() {
