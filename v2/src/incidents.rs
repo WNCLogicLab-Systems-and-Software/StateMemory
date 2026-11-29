@@ -123,14 +123,36 @@ pub fn list_project_incidents(
     })
 }
 
-pub fn incident_index_to_json(index: &ProjectIncidentIndex) -> Value {
-    json!({
+pub fn incident_index_to_json(
+    index: &ProjectIncidentIndex,
+    database_path: &Path,
+    profiles: &[crate::profile::Profile],
+) -> Result<Value, IncidentError> {
+    let ids = index
+        .incidents
+        .iter()
+        .map(|incident| incident.failure.event_id)
+        .collect::<Vec<_>>();
+    let ordinals = crate::storage::scoped_event_ordinals(database_path, "v2", profiles, &ids)?;
+    let incidents =
+        index
+            .incidents
+            .iter()
+            .map(|incident| {
+                let ordinal = ordinals.get(&incident.failure.event_id).copied().ok_or(
+                    IncidentError::Invalid("diagnostic reference is no longer visible"),
+                )?;
+                Ok(incident_to_json(incident, ordinal))
+            })
+            .collect::<Result<Vec<_>, IncidentError>>()?;
+    Ok(json!({
         "project_id": index.project_id,
-        "incidents": index.incidents.iter().map(incident_to_json).collect::<Vec<_>>(),
+        "incidents": incidents,
+        "reference_scope": "visible-profile-prefix",
         "truncated": index.truncated,
         "interpretation": "derived-project-incident-index",
         "causation": "not-inferred",
-    })
+    }))
 }
 
 fn derive_incidents(
@@ -210,6 +232,7 @@ fn load_checkpoints(
         SELECT checkpoint_id, observed_at, success_source
         FROM v2_checkpoints
         WHERE checkpoint_type = 'project'
+          AND attribution_status = 'resolved' AND attribution_profile = 'developer'
           AND subject = ?
           AND status = 'known_good'
         ORDER BY datetime(observed_at) ASC, id ASC
@@ -239,6 +262,7 @@ fn load_outcomes(
         SELECT id, occurred_at, after_state
         FROM v2_events
         WHERE event_type = 'project_outcome_observed'
+          AND attribution_status = 'resolved' AND attribution_profile = 'developer'
           AND category = 'project'
           AND subject = ?
           AND source = 'statememory-v2-project-outcome'
@@ -308,9 +332,9 @@ fn safe_source_label(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn incident_to_json(incident: &ProjectIncident) -> Value {
+fn incident_to_json(incident: &ProjectIncident, visible_id: i64) -> Value {
     json!({
-        "incident_id": incident.incident_id,
+        "incident_id": format!("incident:{}:{}", incident.anchor.checkpoint_id, visible_id),
         "project_id": incident.project_id,
         "state": incident.state,
         "anchor": {
@@ -319,7 +343,7 @@ fn incident_to_json(incident: &ProjectIncident) -> Value {
             "success_source": incident.anchor.success_source,
         },
         "failure": {
-            "event_id": incident.failure.event_id,
+            "event_id": visible_id,
             "observed_at": incident.failure.observed_at,
             "kind": incident.failure.kind,
             "status": incident.failure.status,

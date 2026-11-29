@@ -512,6 +512,15 @@ pub fn visible_v1_revision(
     database_path: &Path,
     enabled_profiles: &[Profile],
 ) -> StorageResult<i64> {
+    visible_v1_revision_through(database_path, enabled_profiles, i64::MAX)
+}
+
+/// Count visible history through an internal event ID without exposing that ID.
+pub(crate) fn visible_v1_revision_through(
+    database_path: &Path,
+    enabled_profiles: &[Profile],
+    through: i64,
+) -> StorageResult<i64> {
     if enabled_profiles.is_empty() {
         return Ok(0);
     }
@@ -522,7 +531,7 @@ pub fn visible_v1_revision(
             "
             SELECT id, event_type, category, source, attribution_profile, attribution_status
             FROM events
-            ORDER BY id DESC
+            WHERE id <= ?1
             ",
         )?
     } else {
@@ -530,11 +539,11 @@ pub fn visible_v1_revision(
             "
             SELECT id, event_type, category, source
             FROM events
-            ORDER BY id DESC
+            WHERE id <= ?1
             ",
         )?
     };
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([through], |row| {
         let id: i64 = row.get(0)?;
         let attr = if has_attr {
             let p: Option<String> = row.get(4)?;
@@ -548,13 +557,55 @@ pub fn visible_v1_revision(
         };
         Ok((id, attr))
     })?;
+    let mut visible_count = 0;
     for row in rows {
-        let (id, attr) = row?;
+        let (_, attr) = row?;
         if attr.is_visible_in_ordinary_view(enabled_profiles) {
-            return Ok(id);
+            visible_count += 1;
         }
     }
-    Ok(0)
+    Ok(visible_count)
+}
+
+/// Resolve internal row IDs into dense, scope-local references. Window numbering must
+/// happen after the profile filter and before selecting requested IDs. A single
+/// query per stream avoids N full history scans for one diagnostic report.
+pub(crate) fn scoped_event_ordinals(
+    database_path: &Path,
+    stream: &str,
+    profiles: &[Profile],
+    ids: &[i64],
+) -> StorageResult<BTreeMap<i64, i64>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let table = match stream {
+        "v1" => "events",
+        "v2" => "v2_events",
+        _ => return Err(StorageError::Invalid("unsupported diagnostic event stream")),
+    };
+    let scope = serde_json::to_string(&profiles.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+    let requested = serde_json::to_string(ids)?;
+    let connection = open_database_read_only(database_path)?;
+    let mut statement = connection.prepare(&format!(
+        "WITH visible AS (
+           SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS ordinal FROM {table}
+           WHERE attribution_status = 'resolved'
+             AND attribution_profile IN (SELECT value FROM json_each(?1))
+             AND id <= ?3
+         ) SELECT id, ordinal FROM visible WHERE id IN (SELECT value FROM json_each(?2))"
+    ))?;
+    let through = ids.iter().copied().max().unwrap_or(0);
+    let rows = statement.query_map(params![scope, requested, through], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let result = rows.collect::<Result<BTreeMap<_, _>, _>>()?;
+    if ids.iter().any(|id| !result.contains_key(id)) {
+        return Err(StorageError::Invalid(
+            "diagnostic reference is no longer visible",
+        ));
+    }
+    Ok(result)
 }
 
 pub fn get_event_by_id(database_path: &Path, event_id: i64) -> StorageResult<EventRecord> {
@@ -666,6 +717,49 @@ pub fn list_observed_states(
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
 
+    let mut result = Vec::new();
+    for row in rows {
+        let (subject, state_json) = row?;
+        result.push((subject, serde_json::from_str(&state_json)?));
+    }
+    Ok(result)
+}
+
+/// Developer-only state for checkpoint and outcome consumers. Filter before decoding.
+/// Older databases without attribution columns return an error rather than disclose unclassified data.
+pub(crate) fn get_developer_observed_state(
+    database_path: &Path,
+    state_type: &str,
+    subject: &str,
+) -> StorageResult<Option<Value>> {
+    let connection = open_database_read_only(database_path)?;
+    let state_json: Option<String> = connection
+        .query_row(
+            "SELECT state_json FROM observed_states WHERE state_type = ? AND subject = ?
+         AND attribution_status = 'resolved' AND attribution_profile = 'developer'",
+            params![state_type, subject],
+            |row| row.get(0),
+        )
+        .optional()?;
+    state_json
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(StorageError::from)
+}
+
+pub(crate) fn list_developer_observed_states(
+    database_path: &Path,
+    state_type: &str,
+) -> StorageResult<Vec<(String, Value)>> {
+    let connection = open_database_read_only(database_path)?;
+    let mut statement = connection.prepare(
+        "SELECT subject, state_json FROM observed_states WHERE state_type = ?
+         AND attribution_status = 'resolved' AND attribution_profile = 'developer'
+         ORDER BY subject ASC",
+    )?;
+    let rows = statement.query_map(params![state_type], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut result = Vec::new();
     for row in rows {
         let (subject, state_json) = row?;

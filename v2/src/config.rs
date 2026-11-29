@@ -52,6 +52,14 @@ impl Default for ProvenanceConfig {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdmittedSourceBytes(pub(crate) Vec<u8>);
+impl std::fmt::Debug for AdmittedSourceBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted source identity>")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObserverConfig {
     pub database_path: PathBuf,
@@ -65,6 +73,8 @@ pub struct ObserverConfig {
     pub consented_profiles: Option<Vec<crate::profile::Profile>>,
     pub historical_access_enabled: bool,
     pub config_path: Option<PathBuf>,
+    /// In-memory load-time source identity; never serialize or log configuration bytes.
+    pub admitted_source_bytes: Option<AdmittedSourceBytes>,
     pub policy_revision: u64,
 }
 
@@ -586,6 +596,7 @@ pub fn load_observer_config(
         consented_profiles,
         historical_access_enabled,
         config_path: Some(path),
+        admitted_source_bytes: raw_bytes.clone().map(AdmittedSourceBytes),
         policy_revision: 0,
     };
     cfg.policy_revision = cfg.compute_policy_revision(raw_bytes.as_deref());
@@ -952,6 +963,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         };
         assert_eq!(config.export_root(), root.path().join("state/export"));

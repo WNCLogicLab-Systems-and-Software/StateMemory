@@ -1,9 +1,10 @@
 use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
 use crate::collectors::descriptor::collect_project_descriptors;
-use crate::collectors::project::collect_projects;
+use crate::collectors::project::collect_projects_guarded;
 use crate::collectors::runtime::{
-    collect_nvm, collect_project_python_environments, collect_rustup_toolchains,
-    collect_uv_pythons, scan_path_runtimes, CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
+    collect_nvm_guarded, collect_project_python_environments_guarded,
+    collect_rustup_toolchains_guarded, collect_uv_pythons_guarded, scan_path_runtimes_guarded,
+    CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
 };
 use crate::config::ObserverConfig;
 use crate::daily_views::render_daily_views;
@@ -169,28 +170,63 @@ pub fn preview_scan_with_specs_authorized(
         return empty_scan_result(true);
     }
 
-    let project_result = collect_projects(&config.projects_root);
+    let project_result = collect_projects_guarded(&config.projects_root, || {
+        authorizer.verify_current().is_ok()
+    });
     let projects = project_result.projects.clone();
-    let path_runtimes = scan_path_runtimes(runtime_specs, runtime_search_path);
+    let path_runtimes = match scan_path_runtimes_guarded(runtime_specs, runtime_search_path, || {
+        authorizer.verify_current()
+    }) {
+        Ok(states) => states,
+        Err(_) => return empty_scan_result(true),
+    };
 
+    if authorizer.verify_current().is_err() {
+        return empty_scan_result(true);
+    }
     let manager_results = vec![
-        collect_nvm(&config.provenance),
-        collect_uv_pythons(&config.provenance),
-        collect_rustup_toolchains(&config.provenance),
+        collect_nvm_guarded(&config.provenance, || authorizer.verify_current().is_ok()),
+        {
+            if authorizer.verify_current().is_err() {
+                return empty_scan_result(true);
+            }
+            collect_uv_pythons_guarded(&config.provenance, || authorizer.verify_current().is_ok())
+        },
+        {
+            if authorizer.verify_current().is_err() {
+                return empty_scan_result(true);
+            }
+            collect_rustup_toolchains_guarded(&config.provenance, || {
+                authorizer.verify_current().is_ok()
+            })
+        },
     ];
 
+    if authorizer.verify_current().is_err() {
+        return empty_scan_result(true);
+    }
     let project_environment_result = if config.provenance.project_environments_enabled {
-        collect_project_python_environments(&projects, &config.provenance.project_environment_names)
+        collect_project_python_environments_guarded(
+            &projects,
+            &config.provenance.project_environment_names,
+            || authorizer.verify_current().is_ok(),
+        )
     } else {
         CollectorResult::disabled("project-python-environments")
     };
 
+    if authorizer.verify_current().is_err() {
+        return empty_scan_result(true);
+    }
     let descriptor_result = if config.provenance.project_descriptors {
         collect_project_descriptors(&projects)
     } else {
         CollectorResult::disabled("project-descriptors")
     };
 
+    if authorizer.verify_current().is_err() {
+        return empty_scan_result(true);
+    }
     let mut managed_for_reconciliation = manager_results.clone();
     managed_for_reconciliation.push(project_environment_result.clone());
     let runtimes = reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
@@ -203,6 +239,9 @@ pub fn preview_scan_with_specs_authorized(
         &descriptor_result,
     );
 
+    if authorizer.verify_current().is_err() {
+        return empty_scan_result(true);
+    }
     ScanResult {
         projects: projects.len(),
         runtimes: runtimes.len(),
@@ -288,12 +327,41 @@ pub fn run_scan_with_specs_authorized(
     runtime_specs: &[RuntimeSpec],
     authorizer: &CollectionAuthorizer,
 ) -> Result<ScanResult, ScanError> {
+    let result = run_scan_with_specs_inner(
+        database_path,
+        config,
+        observed_at,
+        runtime_search_path,
+        runtime_specs,
+        authorizer,
+    );
+    crate::reconcile::verify_operation_policy(config, authorizer, observed_at, true)
+        .map_err(|e| ScanError::Unauthorized(e.to_string()))?;
+    result
+}
+
+fn run_scan_with_specs_inner(
+    database_path: &Path,
+    config: &ObserverConfig,
+    observed_at: &str,
+    runtime_search_path: Option<&str>,
+    runtime_specs: &[RuntimeSpec],
+    authorizer: &CollectionAuthorizer,
+) -> Result<ScanResult, ScanError> {
     let _op_lock = crate::database_lock::acquire_operation_lock(database_path)?;
     if authorizer
         .authorize(CollectorId::V1CompatibilityScan)
         .is_err()
     {
+        // A policy reduction admitted before invocation still revokes previous
+        // ordinary outputs, even though no compatibility collector may run.
+        authorizer.verify_current()?;
+        let established_database = database_path.is_file();
         initialize_database(database_path)?;
+        if established_database {
+            crate::reconcile::refresh_visibility_projections(config, observed_at)
+                .map_err(|error| ScanError::Unauthorized(error.to_string()))?;
+        }
         return Ok(empty_scan_result(false));
     }
 
@@ -303,22 +371,44 @@ pub fn run_scan_with_specs_authorized(
         None
     };
 
-    let project_result = collect_projects(&config.projects_root);
+    let project_result = collect_projects_guarded(&config.projects_root, || {
+        authorizer.verify_current().is_ok()
+    });
     let projects = project_result.projects.clone();
-    let path_runtimes = scan_path_runtimes(runtime_specs, runtime_search_path);
+    let path_runtimes = scan_path_runtimes_guarded(runtime_specs, runtime_search_path, || {
+        authorizer.verify_current()
+    })?;
 
+    authorizer.verify_current()?;
     let manager_results = vec![
-        collect_nvm(&config.provenance),
-        collect_uv_pythons(&config.provenance),
-        collect_rustup_toolchains(&config.provenance),
+        {
+            authorizer.verify_current()?;
+            collect_nvm_guarded(&config.provenance, || authorizer.verify_current().is_ok())
+        },
+        {
+            authorizer.verify_current()?;
+            collect_uv_pythons_guarded(&config.provenance, || authorizer.verify_current().is_ok())
+        },
+        {
+            authorizer.verify_current()?;
+            collect_rustup_toolchains_guarded(&config.provenance, || {
+                authorizer.verify_current().is_ok()
+            })
+        },
     ];
 
+    authorizer.verify_current()?;
     let project_environment_result = if config.provenance.project_environments_enabled {
-        collect_project_python_environments(&projects, &config.provenance.project_environment_names)
+        collect_project_python_environments_guarded(
+            &projects,
+            &config.provenance.project_environment_names,
+            || authorizer.verify_current().is_ok(),
+        )
     } else {
         CollectorResult::disabled("project-python-environments")
     };
 
+    authorizer.verify_current()?;
     let descriptor_result = if config.provenance.project_descriptors {
         collect_project_descriptors(&projects)
     } else {
@@ -326,6 +416,7 @@ pub fn run_scan_with_specs_authorized(
     };
     let descriptor_states = descriptor_result.states.clone();
 
+    authorizer.verify_current()?;
     let mut managed_for_reconciliation = manager_results.clone();
     managed_for_reconciliation.push(project_environment_result.clone());
     let mut runtimes = reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
@@ -535,6 +626,7 @@ pub fn run_scan_with_specs_authorized(
         Some(&config.profiles),
     )?;
 
+    authorizer.verify_current()?;
     let mut generated_paths = render_runtime_views_with_cleanup(
         &config.generated_root,
         observed_at,
@@ -608,6 +700,7 @@ pub fn run_scan_with_specs_authorized(
         project_metadata.as_ref(),
         &config.profiles,
     )?);
+    authorizer.verify_current()?;
     let generated_files = generated_paths.len();
 
     persist_periodic_scan_coverage(database_path, &coverage, observed_at)?;
@@ -905,6 +998,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         }
     }

@@ -30,6 +30,13 @@ pub enum GitProbeOutcome {
 }
 
 pub fn collect_projects(projects_root: &Path) -> ProjectScanResult {
+    collect_projects_guarded(projects_root, || true)
+}
+
+pub fn collect_projects_guarded(
+    projects_root: &Path,
+    mut guard: impl FnMut() -> bool,
+) -> ProjectScanResult {
     if !projects_root.is_dir() {
         return ProjectScanResult {
             complete: false,
@@ -86,20 +93,25 @@ pub fn collect_projects(projects_root: &Path) -> ProjectScanResult {
             .unwrap_or_default()
     });
 
-    let projects = valid_paths
-        .iter()
-        .map(|path| {
-            let classification = classify_project_directory(path);
-            json!({
+    let mut projects = Vec::new();
+    for path in &valid_paths {
+        if !guard() {
+            had_read_error = true;
+            break;
+        }
+        let classification = classify_project_directory(path);
+        projects.push(json!({
                 "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
                 "path": path.to_string_lossy(),
                 "classification": classification,
                 "types": detect_types(path),
-                "git": git_state(path),
-            })
-        })
-        .collect();
+                "git": git_state_guarded(path, &mut guard),
+            }));
+    }
 
+    if !guard() {
+        had_read_error = true;
+    }
     ProjectScanResult {
         complete: !had_read_error,
         projects,
@@ -235,10 +247,24 @@ pub fn resolve_worktree_pointers(path: &Path) -> Option<(PathBuf, Option<PathBuf
 }
 
 pub fn git_state(path: &Path) -> Value {
+    git_state_guarded(path, &mut || true)
+}
+
+fn git_state_guarded(path: &Path, guard: &mut impl FnMut() -> bool) -> Value {
+    let mut probe_current = |path: &Path, args: &[&str]| {
+        if guard() {
+            git_probe(path, args)
+        } else {
+            GitProbeOutcome::Failed {
+                code: None,
+                stderr: "collection_policy_changed".to_owned(),
+            }
+        }
+    };
     let worktree_info = resolve_worktree_pointers(path);
     let is_worktree = worktree_info.is_some() || path.join(".git").is_file();
 
-    let probe = git_probe(path, &["rev-parse", "--is-inside-work-tree"]);
+    let probe = probe_current(path, &["rev-parse", "--is-inside-work-tree"]);
     match probe {
         GitProbeOutcome::NotARepository => {
             let mut state = json!({
@@ -314,12 +340,12 @@ pub fn git_state(path: &Path) -> Value {
             })
         }
         GitProbeOutcome::Success(ref val) if val == "true" => {
-            let head = match git_probe(path, &["rev-parse", "HEAD"]) {
+            let head = match probe_current(path, &["rev-parse", "HEAD"]) {
                 GitProbeOutcome::Success(h) if !h.is_empty() => Some(h),
                 _ => None,
             };
             let (branch, detached) =
-                match git_probe(path, &["symbolic-ref", "--short", "-q", "HEAD"]) {
+                match probe_current(path, &["symbolic-ref", "--short", "-q", "HEAD"]) {
                     GitProbeOutcome::Success(b) if !b.is_empty() => (Some(b), false),
                     _ => {
                         if head.is_some() {
@@ -329,16 +355,16 @@ pub fn git_state(path: &Path) -> Value {
                         }
                     }
                 };
-            let last_commit_at = match git_probe(path, &["log", "-1", "--format=%cI"]) {
+            let last_commit_at = match probe_current(path, &["log", "-1", "--format=%cI"]) {
                 GitProbeOutcome::Success(c) if !c.is_empty() => Some(c),
                 _ => None,
             };
-            let remote = match git_probe(path, &["remote", "get-url", "origin"]) {
+            let remote = match probe_current(path, &["remote", "get-url", "origin"]) {
                 GitProbeOutcome::Success(r) => sanitize_remote(&r),
                 _ => None,
             };
             let (dirty, status_ok) =
-                match git_probe(path, &["status", "--porcelain", "--untracked-files=normal"]) {
+                match probe_current(path, &["status", "--porcelain", "--untracked-files=normal"]) {
                     GitProbeOutcome::Success(s) => (Some(!s.is_empty()), true),
                     _ => (None, false),
                 };
@@ -360,7 +386,7 @@ pub fn git_state(path: &Path) -> Value {
                 }
             } else if is_worktree {
                 if let GitProbeOutcome::Success(common) =
-                    git_probe(path, &["rev-parse", "--git-common-dir"])
+                    probe_current(path, &["rev-parse", "--git-common-dir"])
                 {
                     state["common_dir"] = json!(common);
                 }

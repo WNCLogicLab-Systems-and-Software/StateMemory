@@ -48,6 +48,7 @@ fn test_config(root: &Path) -> ObserverConfig {
         consented_profiles: Some(ALL_PROFILES.to_vec()),
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 0,
     }
 }

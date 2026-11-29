@@ -5,7 +5,7 @@ use crate::config::ObserverConfig;
 use crate::linux_inotify::{LinuxInotify, DEFAULT_WATCH_MASK};
 use crate::live_server::{publish_event_ids_with_profiles, LiveEventServer, LiveServerError};
 use crate::targeted_observation::{
-    run_targeted_observation_with_authorizer, TargetedObservationError,
+    run_targeted_observation_deferred_snapshot, TargetedObservationError,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -373,14 +373,12 @@ impl ResidentObserver {
             }
 
             for key in self.queue.ready_at(now) {
-                let (cfg, authorizer, pre_rev) = if let Some(ref policy) = self.policy {
-                    let _ = policy.reload_if_changed();
-                    let cfg = policy.current_config();
-                    let rev = policy.policy_revision();
-                    let Ok(auth) = policy.authorizer() else {
+                let (cfg, authorizer, admission_generation) = if let Some(ref policy) = self.policy
+                {
+                    let Ok((cfg, auth, generation)) = policy.authorized_snapshot() else {
                         continue;
                     };
-                    (cfg, auth, Some(rev))
+                    (cfg, auth, Some(generation))
                 } else {
                     (
                         self.config.clone(),
@@ -391,7 +389,7 @@ impl ResidentObserver {
                 self.config = cfg.clone();
 
                 let observed_at = utc_now();
-                let event_ids = match run_targeted_observation_with_authorizer(
+                let event_ids = match run_targeted_observation_deferred_snapshot(
                     &cfg.database_path,
                     &key,
                     &cfg,
@@ -403,22 +401,49 @@ impl ResidentObserver {
                     Err(err) => return Err(err.into()),
                 };
 
-                let policy_still_current =
-                    if let (Some(ref policy), Some(rev)) = (&self.policy, pre_rev) {
-                        let _ = policy.reload_if_changed();
-                        policy.policy_revision() == rev && policy.authorizer().is_ok()
-                    } else {
-                        true
-                    };
+                let policy_still_current = if let (Some(ref policy), Some(expected_generation)) =
+                    (&self.policy, admission_generation)
+                {
+                    policy
+                        .authorized_snapshot()
+                        .is_ok_and(|(_, _, generation)| generation == expected_generation)
+                } else {
+                    authorizer.verify_current().is_ok()
+                } && authorizer.verify_current().is_ok();
 
                 if policy_still_current {
+                    crate::snapshot::publish_current_snapshot_with_profiles(
+                        &cfg.database_path,
+                        &cfg.export_root().join("current-v1.json"),
+                        &observed_at,
+                        Some(&cfg.profiles),
+                    )
+                    .map_err(TargetedObservationError::from)?;
+                    if authorizer.verify_current().is_err() {
+                        crate::reconcile::verify_operation_policy(
+                            &cfg,
+                            &authorizer,
+                            &observed_at,
+                            true,
+                        )
+                        .map_err(|e| ResidentObserverError::Unauthorized(e.to_string()))?;
+                        continue;
+                    }
                     if let Some(server) = event_server {
-                        publish_event_ids_with_profiles(
-                            &cfg.database_path,
-                            &event_ids,
-                            server,
-                            Some(&cfg.profiles),
-                        )?;
+                        if let Some(generation) = admission_generation {
+                            server.publish_authorized_event_ids(
+                                &cfg.database_path,
+                                &event_ids,
+                                generation,
+                            )?;
+                        } else {
+                            publish_event_ids_with_profiles(
+                                &cfg.database_path,
+                                &event_ids,
+                                server,
+                                Some(&cfg.profiles),
+                            )?;
+                        }
                     }
                 }
 
@@ -507,6 +532,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         }
     }

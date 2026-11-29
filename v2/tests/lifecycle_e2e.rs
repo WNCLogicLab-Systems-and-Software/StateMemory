@@ -61,6 +61,7 @@ fn test_seventeen_step_lifecycle_qualification() {
         consented_profiles: None,
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 0,
     };
 
@@ -435,7 +436,8 @@ fn test_seventeen_step_lifecycle_qualification() {
 
     // Verify assert_dev_isolation allows sandbox paths and rejects production path
     std::env::set_var("STATEMEMORY_DEV", "1");
-    let prod_path = PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
+    let prod_path = PathBuf::from(std::env::var_os("HOME").expect("HOME must be set"))
+        .join(".local/state/logiclab/statememory/statememory.db");
     assert!(
         statememory::config::is_production_path(&prod_path),
         "must detect production DB as production"

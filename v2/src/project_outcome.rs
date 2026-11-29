@@ -1,4 +1,4 @@
-use crate::storage::{get_observed_state, StorageError};
+use crate::storage::{get_developer_observed_state, StorageError};
 use crate::v2_protocol::{validate_v2_subject_text, validate_v2_timestamp_text};
 use crate::v2_storage::{initialize_v2_extension, record_v2_event, NewV2Event};
 use serde_json::json;
@@ -114,7 +114,7 @@ pub fn record_project_outcome(
         .map_err(|_| ProjectOutcomeError::Invalid("invalid project outcome timestamp"))?;
     validate_source_label(request.source_label)?;
 
-    if get_observed_state(database_path, "project", request.project_id)?.is_none() {
+    if get_developer_observed_state(database_path, "project", request.project_id)?.is_none() {
         return Err(ProjectOutcomeError::ProjectNotObserved(
             request.project_id.to_owned(),
         ));

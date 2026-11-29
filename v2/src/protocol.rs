@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use std::fmt;
 
 pub const SCHEMA_VERSION: u64 = 1;
+pub const LIVE_SCHEMA_VERSION: u64 = 2;
 pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_LIVE_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_BEAR_PROVENANCE_BYTES: usize = 64 * 1024;
@@ -167,7 +168,12 @@ pub fn validate_live_event(event: &Value) -> Result<(), ProtocolValidationError>
 
     let root = mapping(event, "live_event")?;
     require_protocol(root, "logiclab-statememory-event")?;
-    require_schema1(root)?;
+    let schema = require(root, "schema_version")?;
+    match schema.as_u64() {
+        Some(SCHEMA_VERSION) | Some(LIVE_SCHEMA_VERSION) => {}
+        Some(_) => return Err(ProtocolValidationError::new("incompatible_schema")),
+        None => return Err(ProtocolValidationError::new("invalid_schema")),
+    }
 
     for field in [
         "event_id",
@@ -190,7 +196,15 @@ pub fn validate_live_event(event: &Value) -> Result<(), ProtocolValidationError>
     }
 
     bounded_text(require(root, "event_id")?, "event_id", MAX_TEXT_BYTES)?;
-    nonnegative_int(require(root, "revision")?, "revision")?;
+    let revision = nonnegative_int(require(root, "revision")?, "revision")?;
+    if schema.as_u64() == Some(LIVE_SCHEMA_VERSION) {
+        let expected_id = format!("sm-visible-{revision}");
+        if revision == 0 || require(root, "event_id")?.as_str() != Some(expected_id.as_str()) {
+            return Err(ProtocolValidationError::new(
+                "invalid_visible_event_identity",
+            ));
+        }
+    }
     rfc3339(require(root, "occurred_at")?, "occurred_at")?;
     rfc3339(require(root, "observed_at")?, "observed_at")?;
     let category = bounded_text(require(root, "category")?, "category", MAX_TEXT_BYTES)?;

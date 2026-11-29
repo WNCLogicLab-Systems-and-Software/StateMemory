@@ -11,7 +11,7 @@ use crate::storage::{
     initialize_database, list_collector_coverage, put_collector_coverage, StorageError,
 };
 use crate::targeted_observation::{
-    run_targeted_observation_with_authorizer, TargetedObservationError,
+    run_targeted_observation_deferred_snapshot, TargetedObservationError,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fmt;
@@ -132,7 +132,22 @@ pub fn run_resident_service_with_policy(
 ) -> Result<(), ResidentServiceError> {
     policy.reload_if_changed();
     let config = policy.current_config();
-    let authorizer = policy.authorizer()?;
+    let authorizer = match policy.authorizer() {
+        Ok(auth) => auth,
+        Err(error) => {
+            let mut denied = config.clone();
+            denied.profiles.clear();
+            denied.profile_selection = crate::config::ProfileSelection::Explicit(Vec::new());
+            crate::reconcile::refresh_visibility_projections(&denied, &utc_now()).map_err(
+                |_| {
+                    ResidentServiceError::Unauthorized(
+                        "policy_projection_refresh_failed".to_owned(),
+                    )
+                },
+            )?;
+            return Err(error.into());
+        }
+    };
 
     let _resident_lock = crate::database_lock::acquire_resident_lock(&config.database_path)?;
     initialize_database(&config.database_path)?;
@@ -153,7 +168,13 @@ pub fn run_resident_service_with_policy(
 
     let startup_observed_at = utc_now();
     for collector_key in startup_collectors(&config) {
-        match run_targeted_observation_with_authorizer(
+        policy.reload_if_changed();
+        if authorizer.verify_current().is_err()
+            || policy.policy_revision() != authorizer.policy_revision()
+        {
+            break;
+        }
+        match run_targeted_observation_deferred_snapshot(
             &config.database_path,
             collector_key,
             &config,
@@ -168,6 +189,14 @@ pub fn run_resident_service_with_policy(
         }
     }
 
+    // Re-admit policy after startup collection, before any snapshot or IPC admission.
+    policy.reload_if_changed();
+    let mut config = policy.current_config();
+    let current_authorizer = policy.authorizer();
+    if current_authorizer.is_err() {
+        config.profiles.clear();
+        config.profile_selection = crate::config::ProfileSelection::Explicit(Vec::new());
+    }
     // Invalidate prior exports before admitting resident IPC consumers.
     let refresh = crate::reconcile::refresh_visibility_projections(&config, &startup_observed_at)
         .map_err(|_| {
@@ -176,11 +205,19 @@ pub fn run_resident_service_with_policy(
     if !refresh.privacy_conflicts.is_empty() {
         eprintln!("statememoryd: privacy_conflict_preserved; inspect managed files locally");
     }
-    if authorizer.is_authorized(CollectorId::BearProvenanceIngest) {
+    let authorizer = current_authorizer?;
+    crate::reconcile::verify_operation_policy(&config, &authorizer, &startup_observed_at, true)
+        .map_err(|e| ResidentServiceError::Unauthorized(e.to_string()))?;
+    if authorizer
+        .authorize(CollectorId::BearProvenanceIngest)
+        .is_ok()
+    {
         render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
     }
+    crate::reconcile::verify_operation_policy(&config, &authorizer, &startup_observed_at, true)
+        .map_err(|e| ResidentServiceError::Unauthorized(e.to_string()))?;
 
-    let mut live_server = LiveEventServer::new(live_socket_path);
+    let mut live_server = LiveEventServer::with_policy(live_socket_path, Arc::clone(&policy));
     let mut bear_server = BearProvenanceServer::with_policy(
         config.database_path.clone(),
         bear_socket_path,
@@ -250,7 +287,7 @@ fn render_bear_changes(
         let Ok(auth) = policy.authorizer() else {
             continue;
         };
-        if !auth.is_authorized(CollectorId::BearProvenanceIngest) {
+        if auth.authorize(CollectorId::BearProvenanceIngest).is_err() {
             continue;
         }
         let config = policy.current_config();
@@ -264,6 +301,9 @@ fn render_bear_changes(
 
         let rendered =
             render_bear_views_safely(&config.generated_root, &config.database_path, &utc_now());
+        if crate::reconcile::verify_operation_policy(&config, &auth, &utc_now(), true).is_err() {
+            continue;
+        }
         if !rendered.is_empty() {
             rendered_event_id = current_event_id;
         }
@@ -348,6 +388,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         }
     }

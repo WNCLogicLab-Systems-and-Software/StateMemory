@@ -296,6 +296,14 @@ pub fn visible_v2_revision(
     database_path: &Path,
     enabled_profiles: &[Profile],
 ) -> Result<i64, StorageError> {
+    visible_v2_revision_through(database_path, enabled_profiles, i64::MAX)
+}
+
+pub(crate) fn visible_v2_revision_through(
+    database_path: &Path,
+    enabled_profiles: &[Profile],
+    through: i64,
+) -> Result<i64, StorageError> {
     if enabled_profiles.is_empty() {
         return Ok(0);
     }
@@ -314,6 +322,7 @@ pub fn visible_v2_revision(
             "
             SELECT id, event_type, category, source, attribution_profile, attribution_status
             FROM v2_events
+            WHERE id <= ?1
             ORDER BY id DESC
             ",
         )?
@@ -322,11 +331,12 @@ pub fn visible_v2_revision(
             "
             SELECT id, event_type, category, source
             FROM v2_events
+            WHERE id <= ?1
             ORDER BY id DESC
             ",
         )?
     };
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([through], |row| {
         let id: i64 = row.get(0)?;
         let attr = if has_attr {
             let p: Option<String> = row.get(4)?;
@@ -340,13 +350,14 @@ pub fn visible_v2_revision(
         };
         Ok((id, attr))
     })?;
+    let mut visible_count = 0;
     for row in rows {
-        let (id, attr) = row?;
+        let (_, attr) = row?;
         if attr.is_visible_in_ordinary_view(enabled_profiles) {
-            return Ok(id);
+            visible_count += 1;
         }
     }
-    Ok(0)
+    Ok(visible_count)
 }
 
 pub fn get_v2_state(

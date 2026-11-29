@@ -144,7 +144,17 @@ pub struct CollectionAuthorizer {
     policy_revision: u64,
     authorized_profiles: Vec<Profile>,
     invocations: Arc<Mutex<BTreeMap<CollectorId, usize>>>,
-    source_config: Option<(PathBuf, Option<Vec<u8>>)>,
+    source_config: Option<(PathBuf, Option<crate::config::AdmittedSourceBytes>)>,
+}
+
+fn read_source_identity(
+    path: &std::path::Path,
+) -> Result<Option<crate::config::AdmittedSourceBytes>, std::io::Error> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(crate::config::AdmittedSourceBytes(bytes))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 impl CollectionAuthorizer {
@@ -154,21 +164,40 @@ impl CollectionAuthorizer {
     ) -> Result<Self, AuthorizationError> {
         enforce_privacy_consent(config, cli_acknowledged)
             .map_err(|err| AuthorizationError::ConsentRequired(err.to_string()))?;
+        let source_config = config
+            .config_path
+            .as_ref()
+            .map(|path| (path.clone(), config.admitted_source_bytes.clone()));
+        if source_config.as_ref().is_some_and(|(path, admitted)| {
+            !read_source_identity(path).is_ok_and(|current| &current == admitted)
+        }) {
+            return Err(AuthorizationError::PolicyInvalid(
+                "collection_policy_changed".to_owned(),
+            ));
+        }
         Ok(Self {
             policy_revision: config.policy_revision,
             authorized_profiles: config.profiles.clone(),
             invocations: Arc::new(Mutex::new(BTreeMap::new())),
-            source_config: config
-                .config_path
-                .as_ref()
-                .map(|path| (path.clone(), fs::read(path).ok())),
+            source_config,
         })
     }
 
+    /// Boundary hook for collector dispatch, ordinary publication and live delivery.
+    pub fn verify_current(&self) -> Result<(), AuthorizationError> {
+        if self.source_config_unchanged() {
+            Ok(())
+        } else {
+            Err(AuthorizationError::PolicyInvalid(
+                "collection_policy_changed".to_owned(),
+            ))
+        }
+    }
+
     pub fn source_config_unchanged(&self) -> bool {
-        self.source_config
-            .as_ref()
-            .map_or(true, |(path, before)| &fs::read(path).ok() == before)
+        self.source_config.as_ref().map_or(true, |(path, before)| {
+            read_source_identity(path).is_ok_and(|current| &current == before)
+        })
     }
 
     pub fn policy_revision(&self) -> u64 {
@@ -197,6 +226,7 @@ impl CollectionAuthorizer {
     }
 
     pub fn authorize(&self, collector: CollectorId) -> Result<Vec<Profile>, AuthorizationError> {
+        self.verify_current()?;
         let active_scope: Vec<Profile> = collector
             .authorizing_profiles()
             .iter()
@@ -221,6 +251,7 @@ impl CollectionAuthorizer {
         collector_name: &'static str,
         candidate_profiles: &[Profile],
     ) -> Result<Vec<Profile>, AuthorizationError> {
+        self.verify_current()?;
         let mut active_scope = Vec::new();
         for &p in candidate_profiles {
             if self.authorized_profiles.contains(&p) && !active_scope.contains(&p) {
@@ -262,7 +293,9 @@ struct PolicyInner {
     database_override: Option<PathBuf>,
     projects_override: Option<PathBuf>,
     generated_override: Option<PathBuf>,
-    last_raw_bytes: Option<Vec<u8>>,
+    last_raw_bytes: Option<crate::config::AdmittedSourceBytes>,
+    source_unreadable: bool,
+    generation: u64,
     policy_error: Option<String>,
 }
 
@@ -282,10 +315,7 @@ impl SharedPolicyState {
     ) -> Result<Self, AuthorizationError> {
         let _ = CollectionAuthorizer::from_config(&config, cli_acknowledged)?;
         let config_path = config.config_path.clone();
-        let last_raw_bytes = config_path
-            .as_ref()
-            .filter(|p| p.is_file())
-            .and_then(|p| fs::read(p).ok());
+        let last_raw_bytes = config.admitted_source_bytes.clone();
         Ok(Self {
             inner: RwLock::new(PolicyInner {
                 config,
@@ -295,6 +325,8 @@ impl SharedPolicyState {
                 projects_override,
                 generated_override,
                 last_raw_bytes,
+                source_unreadable: false,
+                generation: 0,
                 policy_error: None,
             }),
         })
@@ -303,69 +335,96 @@ impl SharedPolicyState {
     /// Checks whether the backing config file changed on disk and reloads it atomically.
     /// Returns `true` if effective policy changed (including failing closed on invalid config).
     pub fn reload_if_changed(&self) -> bool {
-        let (path, prev_bytes, db_ov, proj_ov, gen_ov, prev_rev) = {
-            let guard = self.inner.read().unwrap();
-            let Some(ref path) = guard.config_path else {
-                return false;
-            };
-            (
-                path.clone(),
-                guard.last_raw_bytes.clone(),
-                guard.database_override.clone(),
-                guard.projects_override.clone(),
-                guard.generated_override.clone(),
-                guard.config.policy_revision,
-            )
-        };
+        Self::reload_locked(&mut self.inner.write().unwrap())
+    }
 
-        let current_bytes = if path.exists() {
-            match fs::read(&path) {
-                Ok(bytes) => Some(bytes),
-                Err(err) => {
-                    let mut guard = self.inner.write().unwrap();
-                    guard.config.profiles = Vec::new();
-                    guard.config.profile_selection = ProfileSelection::Explicit(Vec::new());
-                    guard.config.policy_revision = guard.config.policy_revision.wrapping_add(1);
-                    guard.policy_error = Some(err.to_string());
-                    return true;
+    // Serialize reloads as well as live admission/writes. In particular, a
+    // slower reader must not overwrite a more recently admitted configuration.
+    fn reload_locked(guard: &mut PolicyInner) -> bool {
+        let Some(path) = guard.config_path.clone() else {
+            return false;
+        };
+        let current_bytes = match read_source_identity(&path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                if guard.source_unreadable {
+                    return false;
                 }
+                guard.source_unreadable = true;
+                guard.generation = guard.generation.wrapping_add(1);
+                guard.config.profiles.clear();
+                guard.config.profile_selection = ProfileSelection::Explicit(Vec::new());
+                guard.config.policy_revision = guard.config.policy_revision.wrapping_add(1);
+                guard.policy_error = Some("collection_policy_unreadable".to_owned());
+                return true;
             }
-        } else {
-            None
         };
-
-        if current_bytes == prev_bytes {
+        if !guard.source_unreadable && current_bytes == guard.last_raw_bytes {
             return false;
         }
-
-        let mut guard = self.inner.write().unwrap();
-        if current_bytes == guard.last_raw_bytes {
-            return false;
-        }
-        guard.last_raw_bytes = current_bytes;
-
+        guard.source_unreadable = false;
+        guard.generation = guard.generation.wrapping_add(1);
+        let prev_rev = guard.config.policy_revision;
         match load_observer_config(
             Some(&path),
-            db_ov.as_deref(),
-            proj_ov.as_deref(),
-            gen_ov.as_deref(),
+            guard.database_override.as_deref(),
+            guard.projects_override.as_deref(),
+            guard.generated_override.as_deref(),
             None,
         ) {
             Ok(new_cfg) => {
                 let changed = new_cfg.policy_revision != prev_rev || guard.policy_error.is_some();
+                // Bind the cached identity to the bytes actually parsed, not an
+                // earlier preliminary read of the source.
+                guard.last_raw_bytes = new_cfg.admitted_source_bytes.clone();
                 guard.config = new_cfg;
                 guard.policy_error = None;
                 changed
             }
-            Err(err) => {
-                // Fail closed on malformed/unreadable config reload
-                guard.config.profiles = Vec::new();
+            Err(_) => {
+                guard.last_raw_bytes = current_bytes;
+                guard.config.profiles.clear();
                 guard.config.profile_selection = ProfileSelection::Explicit(Vec::new());
                 guard.config.policy_revision = guard.config.policy_revision.wrapping_add(1);
-                guard.policy_error = Some(err.to_string());
+                guard.policy_error = Some("collection_policy_invalid".to_owned());
                 true
             }
         }
+    }
+
+    /// Take configuration, authorizer and a process-local admission generation
+    /// together. The generation cannot be reused when A -> B -> A is observed.
+    pub fn authorized_snapshot(
+        &self,
+    ) -> Result<(ObserverConfig, CollectionAuthorizer, u64), AuthorizationError> {
+        self.with_live_policy(|admission| {
+            admission
+                .map(|(generation, cfg, auth)| (cfg.clone(), auth, generation))
+                .ok_or_else(|| {
+                    AuthorizationError::PolicyInvalid("collection_policy_invalid".to_owned())
+                })
+        })
+    }
+
+    /// Linearize live delivery and admission with recognized policy changes.
+    /// The callback must not re-enter this policy or perform blocking I/O.
+    pub(crate) fn with_live_policy<R>(
+        &self,
+        operation: impl FnOnce(Option<(u64, &ObserverConfig, CollectionAuthorizer)>) -> R,
+    ) -> R {
+        let mut guard = self.inner.write().unwrap();
+        Self::reload_locked(&mut guard);
+        if guard.policy_error.is_none() {
+            if let Ok(auth) =
+                CollectionAuthorizer::from_config(&guard.config, guard.cli_acknowledged)
+            {
+                return operation(Some((guard.generation, &guard.config, auth)));
+            }
+        }
+        // Even a source mismatch observed between reload and admission
+        // invalidates previously issued producer tokens.
+        guard.generation = guard.generation.wrapping_add(1);
+        operation(None)
     }
 
     pub fn authorizer(&self) -> Result<CollectionAuthorizer, AuthorizationError> {

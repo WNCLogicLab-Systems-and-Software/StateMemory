@@ -1,6 +1,9 @@
+use crate::authorization::SharedPolicyState;
 use crate::ipc::{current_uid, ensure_secure_socket_parent, peer_credentials, remove_stale_socket};
-use crate::protocol::{canonical_json_bytes, validate_live_event, ProtocolValidationError};
-use crate::storage::{get_event_by_id, EventRecord, StorageError};
+use crate::protocol::{
+    canonical_json_bytes, validate_live_event, ProtocolValidationError, LIVE_SCHEMA_VERSION,
+};
+use crate::storage::{get_event_by_id, visible_v1_revision_through, EventRecord, StorageError};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -65,10 +68,28 @@ struct ClientState {
     queued_bytes: usize,
 }
 
+#[derive(Default)]
+struct ClientRegistry {
+    generation: Option<u64>,
+    entries: HashMap<i32, ClientState>,
+}
+
+impl ClientRegistry {
+    fn synchronize(&mut self, generation: Option<u64>) {
+        // Closing the entire stream is necessary if a previous frame was only
+        // partially written: removing its suffix and continuing would corrupt NDJSON.
+        if generation.is_none() || self.generation != generation {
+            self.entries.clear();
+            self.generation = generation;
+        }
+    }
+}
+
 pub struct LiveEventServer {
     socket_path: PathBuf,
     max_client_queue_bytes: usize,
-    clients: Arc<Mutex<HashMap<i32, ClientState>>>,
+    clients: Arc<Mutex<ClientRegistry>>,
+    policy: Option<Arc<SharedPolicyState>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -91,16 +112,24 @@ impl LiveEventServer {
         Ok(Self {
             socket_path: socket_path.into(),
             max_client_queue_bytes,
-            clients: Arc::new(Mutex::new(HashMap::new())),
+            clients: Arc::new(Mutex::new(ClientRegistry::default())),
+            policy: None,
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
         })
     }
 
+    /// Resident production sockets must be bound to the shared policy.
+    pub fn with_policy(socket_path: impl Into<PathBuf>, policy: Arc<SharedPolicyState>) -> Self {
+        let mut server = Self::new(socket_path);
+        server.policy = Some(policy);
+        server
+    }
+
     pub fn client_count(&self) -> usize {
         self.clients
             .lock()
-            .map(|clients| clients.len())
+            .map(|clients| clients.entries.len())
             .unwrap_or_default()
     }
 
@@ -120,42 +149,94 @@ impl LiveEventServer {
 
         let clients = Arc::clone(&self.clients);
         let stop = Arc::clone(&self.stop);
+        let policy = self.policy.clone();
         stop.store(false, Ordering::Release);
 
         self.thread = Some(thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
-                accept_available(&listener, &clients);
-                drain_clients(&clients);
+                service_clients(&listener, &clients, policy.as_deref());
                 thread::sleep(Duration::from_millis(5));
             }
         }));
         Ok(())
     }
 
+    /// Raw wire publication is available only on explicitly unmanaged servers.
+    /// It cannot bypass the resident socket's policy and attribution gates.
     pub fn publish(&self, event: &Value) -> Result<(), LiveServerError> {
+        if self.policy.is_some() {
+            return Err(LiveServerError::Invalid("live_policy_token_required"));
+        }
         validate_live_event(event)?;
-        let mut payload = canonical_json_bytes(event);
-        payload.push(b'\n');
-
-        let mut clients = self
+        let mut registry = self
             .clients
             .lock()
             .map_err(|_| LiveServerError::Invalid("live client lock poisoned"))?;
-        let mut drop_clients = Vec::new();
+        enqueue(&mut registry.entries, event, self.max_client_queue_bytes);
+        Ok(())
+    }
 
-        for (fileno, client) in clients.iter_mut() {
-            if client.queued_bytes.saturating_add(payload.len()) > self.max_client_queue_bytes {
-                drop_clients.push(*fileno);
-                continue;
-            }
-            client.queued_bytes += payload.len();
-            client.queue.push_back(payload.clone());
+    /// Publish observations admitted under one generation. Database reads and
+    /// serialization happen outside the shared policy lock; enqueue rechecks
+    /// the exact generation under that lock before admitting any bytes.
+    pub fn publish_authorized_event_ids(
+        &self,
+        database_path: &Path,
+        event_ids: &[i64],
+        expected_generation: u64,
+    ) -> Result<(), LiveServerError> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or(LiveServerError::Invalid("live_policy_missing"))?;
+        let Ok((config, auth, generation)) = policy.authorized_snapshot() else {
+            return Ok(());
+        };
+        if generation != expected_generation || config.database_path.as_path() != database_path {
+            return Ok(());
         }
-
-        for fileno in drop_clients {
-            clients.remove(&fileno);
+        for event_id in event_ids {
+            if auth.verify_current().is_err() {
+                return Ok(());
+            }
+            let Some(wire) = visible_wire(database_path, *event_id, auth.authorized_profiles())?
+            else {
+                continue;
+            };
+            if !self.enqueue_authorized(expected_generation, database_path, &wire)? {
+                break;
+            }
         }
         Ok(())
+    }
+
+    fn enqueue_authorized(
+        &self,
+        expected_generation: u64,
+        database_path: &Path,
+        event: &Value,
+    ) -> Result<bool, LiveServerError> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or(LiveServerError::Invalid("live_policy_missing"))?;
+        policy.with_live_policy(|admission| {
+            let mut registry = self
+                .clients
+                .lock()
+                .map_err(|_| LiveServerError::Invalid("live client lock poisoned"))?;
+            let generation = admission.as_ref().map(|(generation, _, _)| *generation);
+            registry.synchronize(generation);
+            let Some((generation, config, _)) = admission else {
+                return Ok(false);
+            };
+            if generation != expected_generation || config.database_path.as_path() != database_path
+            {
+                return Ok(false);
+            }
+            enqueue(&mut registry.entries, event, self.max_client_queue_bytes);
+            Ok(true)
+        })
     }
 
     pub fn close(&mut self) {
@@ -164,7 +245,7 @@ impl LiveEventServer {
             let _ = thread.join();
         }
         if let Ok(mut clients) = self.clients.lock() {
-            clients.clear();
+            clients.synchronize(None);
         }
         let _ = fs::remove_file(&self.socket_path);
     }
@@ -176,8 +257,53 @@ impl Drop for LiveEventServer {
     }
 }
 
-fn accept_available(listener: &UnixListener, clients: &Arc<Mutex<HashMap<i32, ClientState>>>) {
-    loop {
+// The production loop and deterministic socket regressions share this tick.
+fn service_clients(
+    listener: &UnixListener,
+    clients: &Mutex<ClientRegistry>,
+    policy: Option<&SharedPolicyState>,
+) {
+    if let Some(policy) = policy {
+        policy.with_live_policy(|admission| {
+            if let Ok(mut registry) = clients.lock() {
+                let generation = admission.map(|(generation, _, _)| generation);
+                registry.synchronize(generation);
+                if generation.is_some() {
+                    accept_available(listener, &mut registry.entries);
+                    drain_clients(&mut registry.entries);
+                } else {
+                    // Reject queued connections too, rather than silently
+                    // carrying subscriptions across an invalid policy.
+                    for _ in 0..64 {
+                        if listener.accept().is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    } else if let Ok(mut registry) = clients.lock() {
+        accept_available(listener, &mut registry.entries);
+        drain_clients(&mut registry.entries);
+    }
+}
+
+fn enqueue(clients: &mut HashMap<i32, ClientState>, event: &Value, limit: usize) {
+    let mut payload = canonical_json_bytes(event);
+    payload.push(b'\n');
+    clients.retain(|_, client| {
+        if client.queued_bytes.saturating_add(payload.len()) > limit {
+            return false;
+        }
+        client.queued_bytes += payload.len();
+        client.queue.push_back(payload.clone());
+        true
+    });
+}
+
+fn accept_available(listener: &UnixListener, clients: &mut HashMap<i32, ClientState>) {
+    // Bound admission work per tick while holding the shared policy lock.
+    for _ in 0..64 {
         let (stream, _) = match listener.accept() {
             Ok(connection) => connection,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
@@ -196,23 +322,18 @@ fn accept_available(listener: &UnixListener, clients: &Arc<Mutex<HashMap<i32, Cl
         }
 
         let fileno = stream.as_raw_fd();
-        if let Ok(mut clients) = clients.lock() {
-            clients.insert(
-                fileno,
-                ClientState {
-                    stream,
-                    queue: VecDeque::new(),
-                    queued_bytes: 0,
-                },
-            );
-        }
+        clients.insert(
+            fileno,
+            ClientState {
+                stream,
+                queue: VecDeque::new(),
+                queued_bytes: 0,
+            },
+        );
     }
 }
 
-fn drain_clients(clients: &Arc<Mutex<HashMap<i32, ClientState>>>) {
-    let Ok(mut clients) = clients.lock() else {
-        return;
-    };
+fn drain_clients(clients: &mut HashMap<i32, ClientState>) {
     let mut drop_clients = Vec::new();
 
     for (fileno, client) in clients.iter_mut() {
@@ -255,27 +376,40 @@ pub fn publish_event_ids_with_profiles(
     server: &LiveEventServer,
     enabled_profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<(), LiveServerError> {
+    let profiles =
+        enabled_profiles.ok_or(LiveServerError::Invalid("live_profile_scope_required"))?;
     for event_id in event_ids {
-        let event = get_event_by_id(database_path, *event_id)?;
-        if let Some(profs) = enabled_profiles {
-            if !event.attribution.is_visible_in_ordinary_view(profs) {
-                continue;
-            }
+        if let Some(wire) = visible_wire(database_path, *event_id, profiles)? {
+            server.publish(&wire)?;
         }
-        let wire = state_event_to_wire(&event)?;
-        server.publish(&wire)?;
     }
     Ok(())
 }
 
-pub fn state_event_to_wire(event: &EventRecord) -> Result<Value, LiveServerError> {
+fn visible_wire(
+    database_path: &Path,
+    event_id: i64,
+    profiles: &[crate::profile::Profile],
+) -> Result<Option<Value>, LiveServerError> {
+    let event = get_event_by_id(database_path, event_id)?;
+    if !event.attribution.is_visible_in_ordinary_view(profiles) {
+        return Ok(None);
+    }
+    let revision = visible_v1_revision_through(database_path, profiles, event_id)?;
+    Ok(Some(state_event_to_wire(&event, revision)?))
+}
+
+fn state_event_to_wire(
+    event: &EventRecord,
+    visible_revision: i64,
+) -> Result<Value, LiveServerError> {
     let (category, event_type, before, after) = wire_change(event)?;
 
     let wire = json!({
         "protocol": "logiclab-statememory-event",
-        "schema_version": 1,
-        "event_id": format!("sm-{}", event.id),
-        "revision": event.id,
+        "schema_version": LIVE_SCHEMA_VERSION,
+        "event_id": format!("sm-visible-{visible_revision}"),
+        "revision": visible_revision,
         "origin": "statememory",
         "occurred_at": event.occurred_at,
         "observed_at": event.recorded_at,
@@ -459,35 +593,193 @@ mod tests {
     }
 
     #[test]
+    fn policy_tick_discards_partial_frame_and_queued_tail_before_next_write() {
+        use crate::config::load_observer_config;
+
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        let cfg_path = root.path().join("config.json");
+        let mut cfg = json!({
+            "database_path": db,
+            "projects_root": root.path().join("projects"),
+            "generated_root": root.path().join("generated"),
+            "project_metadata_path": root.path().join("projects.json"),
+            "profiles": ["developer"],
+            "first_run_notice_acknowledged": true,
+            "consented_profiles": ["developer"]
+        });
+        fs::write(&cfg_path, cfg.to_string()).unwrap();
+        let admitted = load_observer_config(Some(&cfg_path), None, None, None, None).unwrap();
+        let policy = Arc::new(SharedPolicyState::new(admitted, false, None, None, None).unwrap());
+        let (_, _, generation) = policy.authorized_snapshot().unwrap();
+        let socket_path = root.path().join("live.sock");
+        let server = LiveEventServer::with_policy(&socket_path, Arc::clone(&policy));
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = UnixStream::connect(&socket_path).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let tick = || service_clients(&listener, &server.clients, Some(&policy));
+        tick();
+        assert_eq!(server.client_count(), 1);
+        // Linux AF_UNIX stream with a deliberately small send buffer. No worker
+        // timing or sleep is needed: each tick writes at most one frame prefix.
+        {
+            let registry = server.clients.lock().unwrap();
+            let stream = &registry.entries.values().next().unwrap().stream;
+            let bytes: libc::c_int = 1024;
+            // SAFETY: live socket fd and a valid initialized integer option.
+            assert_eq!(
+                unsafe {
+                    libc::setsockopt(
+                        stream.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_SNDBUF,
+                        (&bytes as *const libc::c_int).cast(),
+                        std::mem::size_of_val(&bytes) as libc::socklen_t,
+                    )
+                },
+                0
+            );
+        }
+        let long_path = format!("/synthetic/{}", "x".repeat(3900));
+        let state =
+            json!({"name":"fixture-runtime", "executable_path":long_path, "real_path":long_path});
+        let id = record_event(
+            &db,
+            NewEvent {
+                occurred_at: "2026-01-01T00:00:00Z",
+                recorded_at: "2026-01-01T00:00:00Z",
+                event_type: "runtime_state_changed",
+                category: "runtime",
+                subject: "synthetic-revoked-runtime",
+                source: "statememory",
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: Some(&state),
+                after_state: Some(&state),
+                details: None,
+                event_key: None,
+            },
+        )
+        .unwrap();
+        server
+            .publish_authorized_event_ids(&db, &[id], generation)
+            .unwrap();
+        let queued_before = server
+            .clients
+            .lock()
+            .unwrap()
+            .entries
+            .values()
+            .next()
+            .unwrap()
+            .queued_bytes;
+        tick();
+        let queued_after = server
+            .clients
+            .lock()
+            .unwrap()
+            .entries
+            .values()
+            .next()
+            .unwrap()
+            .queued_bytes;
+        assert!(
+            queued_after > 0 && queued_after < queued_before,
+            "must reproduce partial socket write"
+        );
+        // A second frame waits behind the partial frame.
+        server
+            .publish_authorized_event_ids(&db, &[id], generation)
+            .unwrap();
+        cfg["profiles"] = json!([]);
+        fs::write(&cfg_path, cfg.to_string()).unwrap();
+        assert!(policy.reload_if_changed()); // another component recognizes revocation first
+        tick();
+        assert_eq!(server.client_count(), 0);
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).unwrap();
+        assert_eq!(received.len(), queued_before - queued_after);
+        assert!(
+            !received.contains(&b'\n'),
+            "truncated frame cannot be followed by another frame"
+        );
+
+        // Restore identical config (observed A -> B -> A). Old producer tokens
+        // are rejected even though the config fingerprint has returned to A.
+        cfg["profiles"] = json!(["developer"]);
+        fs::write(&cfg_path, cfg.to_string()).unwrap();
+        let (_, _, new_generation) = policy.authorized_snapshot().unwrap();
+        assert_ne!(new_generation, generation);
+        let mut fresh = UnixStream::connect(&socket_path).unwrap();
+        fresh
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        tick();
+        assert_eq!(server.client_count(), 1);
+        server
+            .publish_authorized_event_ids(&db, &[id], generation)
+            .unwrap();
+        assert_eq!(
+            server
+                .clients
+                .lock()
+                .unwrap()
+                .entries
+                .values()
+                .next()
+                .unwrap()
+                .queued_bytes,
+            0
+        );
+        server
+            .publish_authorized_event_ids(&db, &[id], new_generation)
+            .unwrap();
+        tick();
+        let mut line = Vec::new();
+        use std::io::BufRead;
+        std::io::BufReader::new(&mut fresh)
+            .read_until(b'\n', &mut line)
+            .unwrap();
+        let wire: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(wire["schema_version"], LIVE_SCHEMA_VERSION);
+        assert_eq!(wire["event_id"], "sm-visible-1");
+        assert_eq!(wire["subject"], "synthetic-revoked-runtime");
+    }
+
+    #[test]
     fn project_git_event_projects_without_internal_fields() {
         let root = tempdir().unwrap();
         let database = root.path().join("statememory.db");
         initialize_database(&database).unwrap();
 
         let before = json!({
-            "name": "WorkbenchOS",
-            "path": "/home/tester/Projects/WorkbenchOS",
+            "name": "SyntheticProject",
+            "path": "/synthetic/projects/SyntheticProject",
             "types": ["rust"],
             "git": {
                 "is_repo": true,
                 "branch": "main",
                 "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "last_commit_at": "2026-08-19T18:59:00Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://example.invalid/synthetic-project",
                 "dirty": false
             },
             "secret_internal": "never-wire"
         });
         let after = json!({
-            "name": "WorkbenchOS",
-            "path": "/home/tester/Projects/WorkbenchOS",
+            "name": "SyntheticProject",
+            "path": "/synthetic/projects/SyntheticProject",
             "types": ["rust"],
             "git": {
                 "is_repo": true,
                 "branch": "feature/test",
                 "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "last_commit_at": "2026-08-19T19:00:01Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://example.invalid/synthetic-project",
                 "dirty": false
             },
             "secret_internal": "still-never-wire"
@@ -500,7 +792,7 @@ mod tests {
                 recorded_at: "2026-08-19T19:00:01Z",
                 event_type: "project_state_changed",
                 category: "project",
-                subject: "WorkbenchOS",
+                subject: "SyntheticProject",
                 source: "statememory-live",
                 observation_type: "observed",
                 confidence: "direct",
@@ -512,7 +804,7 @@ mod tests {
         )
         .unwrap();
 
-        let wire = state_event_to_wire(&get_event_by_id(&database, event_id).unwrap()).unwrap();
+        let wire = state_event_to_wire(&get_event_by_id(&database, event_id).unwrap(), 1).unwrap();
         assert_eq!(wire["category"], "git");
         assert_eq!(wire["event_type"], "branch.changed");
         assert_eq!(wire["before"]["branch"], "main");
@@ -548,14 +840,14 @@ mod tests {
             "observed_at": "2026-08-19T19:00:01Z",
             "category": "git",
             "event_type": "branch.changed",
-            "subject": "WorkbenchOS",
+            "subject": "SyntheticProject",
             "confidence": "direct",
             "before": {
                 "is_repo": true,
                 "branch": "main",
                 "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "last_commit_at": "2026-08-19T18:59:00Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://example.invalid/synthetic-project",
                 "dirty": false
             },
             "after": {
@@ -563,7 +855,7 @@ mod tests {
                 "branch": "feature/test",
                 "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "last_commit_at": "2026-08-19T19:00:01Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://example.invalid/synthetic-project",
                 "dirty": false
             }
         });
@@ -607,14 +899,14 @@ mod tests {
             "observed_at": "2026-08-19T19:00:01Z",
             "category": "git",
             "event_type": "branch.changed",
-            "subject": "WorkbenchOS",
+            "subject": "SyntheticProject",
             "confidence": "direct",
             "before": {
                 "is_repo": true,
                 "branch": "main",
                 "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "last_commit_at": "2026-08-19T18:59:00Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://example.invalid/synthetic-project",
                 "dirty": false
             },
             "after": {
@@ -622,7 +914,7 @@ mod tests {
                 "branch": "feature/test",
                 "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "last_commit_at": "2026-08-19T19:00:01Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://example.invalid/synthetic-project",
                 "dirty": false
             }
         });

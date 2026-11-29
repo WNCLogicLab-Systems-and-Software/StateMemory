@@ -141,6 +141,14 @@ pub fn probe_version(executable: &Path, args: &[&str]) -> (Option<String>, Optio
 }
 
 pub fn scan_path_runtimes(specs: &[RuntimeSpec], search_path: Option<&str>) -> Vec<Value> {
+    scan_path_runtimes_guarded(specs, search_path, || Ok(())).unwrap_or_default()
+}
+
+pub fn scan_path_runtimes_guarded(
+    specs: &[RuntimeSpec],
+    search_path: Option<&str>,
+    mut guard: impl FnMut() -> Result<(), crate::authorization::AuthorizationError>,
+) -> Result<Vec<Value>, crate::authorization::AuthorizationError> {
     let path_value = search_path
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| env::var("PATH").unwrap_or_default());
@@ -158,6 +166,7 @@ pub fn scan_path_runtimes(specs: &[RuntimeSpec], search_path: Option<&str>) -> V
                 if !seen.insert(key) {
                     continue;
                 }
+                guard()?;
                 states.push(runtime_state(spec, &path, &real_path));
             }
         }
@@ -181,10 +190,18 @@ pub fn scan_path_runtimes(specs: &[RuntimeSpec], search_path: Option<&str>) -> V
             .cmp(right_name)
             .then_with(|| left_path.cmp(right_path))
     });
-    states
+    guard()?;
+    Ok(states)
 }
 
 pub fn collect_nvm(config: &ProvenanceConfig) -> CollectorResult {
+    collect_nvm_guarded(config, || true)
+}
+
+pub fn collect_nvm_guarded(
+    config: &ProvenanceConfig,
+    mut guard: impl FnMut() -> bool,
+) -> CollectorResult {
     if !config.nvm_enabled {
         return CollectorResult::disabled("nvm");
     }
@@ -208,6 +225,9 @@ pub fn collect_nvm(config: &ProvenanceConfig) -> CollectorResult {
 
     let mut states = Vec::new();
     for install_root in installations {
+        if !guard() {
+            return empty_result("managed-runtime", false, "collection-policy-changed");
+        }
         let executable = install_root.join("bin").join("node");
         if !executable.is_file() {
             continue;
@@ -239,6 +259,13 @@ pub fn collect_nvm(config: &ProvenanceConfig) -> CollectorResult {
 }
 
 pub fn collect_uv_pythons(config: &ProvenanceConfig) -> CollectorResult {
+    collect_uv_pythons_guarded(config, || true)
+}
+
+pub fn collect_uv_pythons_guarded(
+    config: &ProvenanceConfig,
+    mut guard: impl FnMut() -> bool,
+) -> CollectorResult {
     if !config.uv_enabled {
         return CollectorResult::disabled("uv");
     }
@@ -254,6 +281,9 @@ pub fn collect_uv_pythons(config: &ProvenanceConfig) -> CollectorResult {
 
     let mut states = Vec::new();
     for install_root in installations {
+        if !guard() {
+            return empty_result("managed-runtime", false, "collection-policy-changed");
+        }
         let Some(executable) = python_executable(&install_root) else {
             continue;
         };
@@ -284,6 +314,13 @@ pub fn collect_uv_pythons(config: &ProvenanceConfig) -> CollectorResult {
 }
 
 pub fn collect_rustup_toolchains(config: &ProvenanceConfig) -> CollectorResult {
+    collect_rustup_toolchains_guarded(config, || true)
+}
+
+pub fn collect_rustup_toolchains_guarded(
+    config: &ProvenanceConfig,
+    mut guard: impl FnMut() -> bool,
+) -> CollectorResult {
     if !config.rustup_enabled {
         return CollectorResult::disabled("rustup");
     }
@@ -307,12 +344,18 @@ pub fn collect_rustup_toolchains(config: &ProvenanceConfig) -> CollectorResult {
 
     let mut states = Vec::new();
     for install_root in toolchains {
+        if !guard() {
+            return empty_result("managed-runtime", false, "collection-policy-changed");
+        }
         let rustc = install_root.join("bin").join("rustc");
         if !rustc.is_file() {
             continue;
         }
         let cargo = install_root.join("bin").join("cargo");
         let (rustc_version, rustc_status) = probe_version(&rustc, &["--version"]);
+        if !guard() {
+            return empty_result("rustup", false, "collection-policy-changed");
+        }
         let (cargo_version, cargo_status) = probe_version(&cargo, &["--version"]);
         states.push(json!({
             "kind": "rust",
@@ -346,11 +389,26 @@ pub fn collect_project_python_environments(
     projects: &[Value],
     names: &[String],
 ) -> CollectorResult {
+    collect_project_python_environments_guarded(projects, names, || true)
+}
+
+pub fn collect_project_python_environments_guarded(
+    projects: &[Value],
+    names: &[String],
+    mut guard: impl FnMut() -> bool,
+) -> CollectorResult {
     let mut states = Vec::new();
     let mut complete = true;
     let mut status = None;
 
     for project in projects {
+        if !guard() {
+            return empty_result(
+                "project-python-environments",
+                false,
+                "collection-policy-changed",
+            );
+        }
         let Some(project_object) = project.as_object() else {
             continue;
         };
@@ -386,6 +444,13 @@ pub fn collect_project_python_environments(
 
             let (version, probe_status, executable_path, real_path) = match executable {
                 Some(executable) => {
+                    if !guard() {
+                        return empty_result(
+                            "project-python-environments",
+                            false,
+                            "collection-policy-changed",
+                        );
+                    }
                     let (version, probe_status) = probe_version(&executable, &["--version"]);
                     (
                         version,

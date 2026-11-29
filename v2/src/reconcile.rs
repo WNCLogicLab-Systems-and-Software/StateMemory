@@ -15,7 +15,7 @@ use crate::obsidian_semantics::{
 };
 use crate::profile::Profile;
 use crate::scan::{run_scan_with_authorizer, ScanResult};
-use crate::storage::initialize_database;
+use crate::storage::{initialize_database, visible_v1_revision};
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanResult};
 use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_storage::{initialize_v2_extension, visible_v2_revision};
@@ -138,6 +138,39 @@ struct ReconcileSourceOverrides<'a> {
     mise_executable: Option<&'a Path>,
     context_snapshot_path: Option<&'a Path>,
     curl_executable: Option<&'a Path>,
+}
+
+/// Reject superseded ordinary output. With writes enabled, rebuild only established
+/// output paths from retained evidence under the current policy (or empty scope).
+pub fn verify_operation_policy(
+    config: &ObserverConfig,
+    authorizer: &CollectionAuthorizer,
+    observed_at: &str,
+    refresh_on_change: bool,
+) -> Result<(), ReconcileError> {
+    if authorizer.verify_current().is_ok() {
+        return Ok(());
+    }
+    if refresh_on_change {
+        let mut effective = load_observer_config(
+            config.config_path.as_deref(),
+            Some(&config.database_path),
+            Some(&config.projects_root),
+            Some(&config.generated_root),
+            Some(&config.project_metadata_path),
+        )
+        .unwrap_or_else(|_| config.clone());
+        if CollectionAuthorizer::from_config(&effective, false).is_err()
+            || effective.admitted_source_bytes.is_none()
+        {
+            effective.profiles.clear();
+            effective.profile_selection = crate::config::ProfileSelection::Explicit(Vec::new());
+        }
+        refresh_visibility_projections(&effective, observed_at)?;
+    }
+    Err(ReconcileError {
+        code: "collection_policy_changed",
+    })
 }
 
 /// Refresh ordinary projections from retained evidence only. Never invokes collectors.
@@ -492,6 +525,7 @@ where
         })?;
     }
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let mut compatibility = if authorizer
         .authorize(CollectorId::V1CompatibilityScan)
         .is_ok()
@@ -510,6 +544,7 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     if authorizer.is_authorized(CollectorId::BearProvenanceIngest) {
         let bear_generated_files =
             render_bear_views_safely(&config.generated_root, database_path, observed_at).len();
@@ -529,37 +564,58 @@ where
         }
     }
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let core = if authorizer.authorize(CollectorId::CoreHardware).is_ok() {
+        let before = visible_revision_before(database_path, &config.profiles);
         match core_runner(database_path, observed_at) {
-            Ok(result) => AdapterOutcome::healthy(core_metrics(&result)),
+            Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
+                core_metrics(&result),
+                database_path,
+                &config.profiles,
+                before,
+            )),
             Err(_) => AdapterOutcome::failed("core_v2_scan_failed"),
         }
     } else {
         AdapterOutcome::disabled("profile_disabled")
     };
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let developer = if authorizer
         .authorize(CollectorId::DeveloperDescriptorsV2)
         .is_ok()
     {
+        let before = visible_revision_before(database_path, &config.profiles);
         match run_developer_scan_deferred_snapshot(database_path, observed_at) {
-            Ok(result) => AdapterOutcome::healthy(developer_metrics(&result)),
+            Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
+                developer_metrics(&result),
+                database_path,
+                &config.profiles,
+                before,
+            )),
             Err(_) => AdapterOutcome::failed("developer_v2_scan_failed"),
         }
     } else {
         AdapterOutcome::disabled("profile_disabled")
     };
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let toolchain = if authorizer
         .authorize(CollectorId::ToolchainContextV2)
         .is_ok()
     {
+        let before = visible_revision_before(database_path, &config.profiles);
         match run_toolchain_scan_deferred_snapshot(
             database_path,
             observed_at,
             overrides.mise_executable,
         ) {
-            Ok(result) => AdapterOutcome::healthy(toolchain_metrics(&result)),
+            Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
+                toolchain_metrics(&result),
+                database_path,
+                &config.profiles,
+                before,
+            )),
             Err(_) => AdapterOutcome::failed("toolchain_v2_scan_failed"),
         }
     } else {
@@ -570,31 +626,46 @@ where
         .context_snapshot_path
         .map(PathBuf::from)
         .unwrap_or_else(default_context_snapshot_path);
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let context = if authorizer
         .authorize(CollectorId::PersonalDesktopContextV2)
         .is_ok()
     {
+        let before = visible_revision_before(database_path, &config.profiles);
         match run_context_scan_deferred_snapshot(database_path, &context_snapshot, observed_at) {
-            Ok(result) => AdapterOutcome::healthy(context_metrics(&result)),
+            Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
+                context_metrics(&result),
+                database_path,
+                &config.profiles,
+                before,
+            )),
             Err(_) => AdapterOutcome::failed("context_v2_scan_failed"),
         }
     } else {
         AdapterOutcome::disabled("profile_disabled")
     };
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let local_ai = if authorizer.authorize(CollectorId::LocalAiV2).is_ok() {
+        let before = visible_revision_before(database_path, &config.profiles);
         match run_local_ai_scan_deferred_snapshot(
             database_path,
             observed_at,
             overrides.curl_executable,
         ) {
-            Ok(result) => AdapterOutcome::healthy(local_ai_metrics(&result)),
+            Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
+                local_ai_metrics(&result),
+                database_path,
+                &config.profiles,
+                before,
+            )),
             Err(_) => AdapterOutcome::failed("local_ai_v2_scan_failed"),
         }
     } else {
         AdapterOutcome::disabled("profile_disabled")
     };
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let gaming = if authorizer.authorize(CollectorId::GamingV2).is_ok() {
         match crate::gaming_scan::run_gaming_scan_deferred_snapshot(database_path, observed_at) {
             Ok(result) => AdapterOutcome::healthy(json!({
@@ -608,28 +679,7 @@ where
         AdapterOutcome::disabled("profile_disabled")
     };
 
-    if let Some(ref cfg_path) = config.config_path {
-        if cfg_path.exists() {
-            let reloaded = load_observer_config(
-                Some(cfg_path),
-                Some(database_path),
-                Some(&config.projects_root),
-                Some(&config.generated_root),
-                Some(&config.project_metadata_path),
-            )
-            .map_err(|_| ReconcileError {
-                code: "policy_revision_changed",
-            })?;
-            if authorizer
-                .verify_policy_revision(reloaded.policy_revision)
-                .is_err()
-            {
-                return Err(ReconcileError {
-                    code: "policy_revision_changed",
-                });
-            }
-        }
-    }
+    verify_operation_policy(config, authorizer, observed_at, true)?;
 
     if !authorizer.is_authorized(CollectorId::V1CompatibilityScan) {
         let v1_export = config.export_root().join("current-v1.json");
@@ -691,6 +741,7 @@ where
         }
     }
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let semantic = if config.profiles.is_empty() {
         ReconciliationSemanticResult {
             status: "disabled",
@@ -744,6 +795,7 @@ where
         .unwrap_or_else(|| Path::new("."))
         .join("export/current-v2.json");
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let v2_snapshot = if authorizer.authorized_profiles().is_empty()
         || core.is_healthy()
         || developer.is_healthy()
@@ -768,6 +820,7 @@ where
         AdapterOutcome::failed("no_v2_adapter_succeeded")
     };
 
+    verify_operation_policy(config, authorizer, observed_at, true)?;
     let any_failed = [
         compatibility.status == "failed",
         core.status == "failed",
@@ -871,15 +924,34 @@ fn v1_metrics(result: &ScanResult, bear_generated_files: usize) -> Value {
     })
 }
 
+// Adapter result structs retain internal storage cursors. Ordinary summaries
+// must not serialize those cursors, even when the adapter itself is authorized.
+fn visible_revision_before(database_path: &Path, profiles: &[Profile]) -> Option<i64> {
+    if !database_path.exists() {
+        Some(0)
+    } else {
+        visible_v1_revision(database_path, profiles).ok()
+    }
+}
+
+fn scoped_adapter_metrics(
+    mut metrics: Value,
+    database_path: &Path,
+    profiles: &[Profile],
+    before: Option<i64>,
+) -> Value {
+    metrics["v1_revision_before"] = json!(before);
+    metrics["v1_revision_after"] = json!(visible_v1_revision(database_path, profiles).ok());
+    metrics["v2_revision"] = json!(visible_v2_revision(database_path, profiles).ok());
+    metrics
+}
+
 fn core_metrics(result: &CoreScanResult) -> Value {
     json!({
         "collectors": result.collectors,
         "evidence": result.evidence,
         "changes": result.changes,
         "removals": result.removals,
-        "v1_revision_before": result.v1_revision_before,
-        "v1_revision_after": result.v1_revision_after,
-        "v2_revision": result.v2_revision,
     })
 }
 
@@ -888,9 +960,6 @@ fn developer_metrics(result: &DeveloperScanResult) -> Value {
         "evidence": result.evidence,
         "changes": result.changes,
         "removals": result.removals,
-        "v1_revision_before": result.v1_revision_before,
-        "v1_revision_after": result.v1_revision_after,
-        "v2_revision": result.v2_revision,
     })
 }
 
@@ -899,9 +968,6 @@ fn toolchain_metrics(result: &ToolchainScanResult) -> Value {
         "evidence": result.evidence,
         "changes": result.changes,
         "removals": result.removals,
-        "v1_revision_before": result.v1_revision_before,
-        "v1_revision_after": result.v1_revision_after,
-        "v2_revision": result.v2_revision,
     })
 }
 
@@ -914,9 +980,6 @@ fn local_ai_metrics(result: &LocalAiScanResult) -> Value {
         "installed_reason_code": result.installed_reason_code,
         "running_coverage_status": result.running_coverage_status,
         "running_reason_code": result.running_reason_code,
-        "v1_revision_before": result.v1_revision_before,
-        "v1_revision_after": result.v1_revision_after,
-        "v2_revision": result.v2_revision,
     })
 }
 
@@ -927,9 +990,6 @@ fn context_metrics(result: &ContextScanResult) -> Value {
         "transitions": result.transitions,
         "coverage_status": result.coverage_status,
         "reason_code": result.reason_code,
-        "v1_revision_before": result.v1_revision_before,
-        "v1_revision_after": result.v1_revision_after,
-        "v2_revision": result.v2_revision,
     })
 }
 
@@ -958,6 +1018,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         };
 
@@ -1075,6 +1136,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         };
         let paths = core_paths(root.path());
@@ -1182,10 +1244,49 @@ mod tests {
             consented_profiles: Some(vec![Profile::Core]),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         };
         let paths = core_paths(root.path());
         seed_minimal_core(&paths);
+
+        // Hidden predecessors must not affect ordinary adapter revision fields.
+        initialize_database(&database).unwrap();
+        initialize_v2_extension(&database).unwrap();
+        crate::storage::record_event(
+            &database,
+            crate::storage::NewEvent {
+                occurred_at: "2026-11-25T04:00:00Z",
+                recorded_at: "2026-11-25T04:00:00Z",
+                event_type: "project_discovered",
+                category: "project",
+                subject: "synthetic-hidden-project",
+                source: "statememory",
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: None,
+                after_state: None,
+                details: None,
+                event_key: None,
+            },
+        )
+        .unwrap();
+        crate::v2_storage::record_v2_event(
+            &database,
+            crate::v2_storage::NewV2Event {
+                occurred_at: "2026-11-25T04:00:00Z",
+                recorded_at: "2026-11-25T04:00:00Z",
+                event_type: "developer_descriptors_discovered",
+                category: "developer",
+                subject: "synthetic-hidden-project",
+                source: "statememory-v2-developer",
+                confidence: "direct",
+                before_state: None,
+                after_state: None,
+                details: None,
+            },
+        )
+        .unwrap();
 
         let result = run_reconciliation_with_core_paths(
             &database,
@@ -1199,6 +1300,18 @@ mod tests {
 
         // Core ran
         assert!(result.core.is_healthy());
+        let metrics = result.core.metrics.as_ref().unwrap();
+        assert_eq!(metrics["v1_revision_before"], 0);
+        assert_eq!(metrics["v1_revision_after"], 0);
+        assert_eq!(
+            metrics["v2_revision"],
+            json!(visible_v2_revision(&database, &[Profile::Core]).unwrap())
+        );
+        assert!(
+            crate::v2_storage::v2_current_revision(&database).unwrap()
+                > metrics["v2_revision"].as_i64().unwrap()
+        );
+
         // Developer, toolchain, context, local_ai, gaming were PRE-COLLECTION FILTERED and disabled!
         assert!(result.developer.is_disabled());
         assert_eq!(result.developer.reason_code, Some("profile_disabled"));

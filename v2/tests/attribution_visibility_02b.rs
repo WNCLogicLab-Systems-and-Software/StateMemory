@@ -386,6 +386,7 @@ fn read_only_legacy_v3_compatibility_does_not_mutate_database_and_hides_disabled
         consented_profiles: Some(vec![Profile::Core]),
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 1,
     };
     let unresolved = inspect_historical_evidence(&HistoricalAccessRequest {
@@ -963,6 +964,7 @@ fn profile_disable_invalidates_stale_views_and_preserves_human_modified_with_con
         consented_profiles: Some(ALL_PROFILES.to_vec()),
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 1,
     };
 

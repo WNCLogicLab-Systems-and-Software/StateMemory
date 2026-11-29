@@ -2,9 +2,8 @@ use crate::checkpoints::{
     compare_project_to_checkpoint, first_project_checkpoint_after, get_project_checkpoint,
     latest_project_checkpoint, CheckpointError, ProjectCheckpoint, ProjectCheckpointDiff,
 };
-use crate::coverage::CoverageStatus;
-use crate::storage::{list_collector_coverage, open_database_read_only, StorageError};
-use crate::v2_storage::list_v2_coverage;
+use crate::profile::Profile;
+use crate::storage::{open_database_read_only, StorageError};
 use chrono::{DateTime, Duration, FixedOffset};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -142,7 +141,8 @@ impl From<rusqlite::Error> for CorrelationError {
     }
 }
 
-pub fn diagnose_project_since_known_good(
+#[cfg(test)]
+fn diagnose_project_since_known_good(
     database_path: &Path,
     project_id: &str,
     limit: usize,
@@ -150,12 +150,35 @@ pub fn diagnose_project_since_known_good(
     diagnose_project_since_known_good_with_window(database_path, project_id, limit, None)
 }
 
-pub fn diagnose_project_since_known_good_with_window(
+#[cfg(test)]
+fn diagnose_project_since_known_good_with_window(
     database_path: &Path,
     project_id: &str,
     limit: usize,
     pre_failure_window_minutes: Option<u64>,
 ) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    diagnose_project_since_known_good_with_window_scoped(
+        database_path,
+        project_id,
+        limit,
+        pre_failure_window_minutes,
+        &[Profile::Core, Profile::Developer],
+    )
+}
+
+/// Ordinary diagnostics with explicit visibility scope.
+pub fn diagnose_project_since_known_good_with_window_scoped(
+    database_path: &Path,
+    project_id: &str,
+    limit: usize,
+    pre_failure_window_minutes: Option<u64>,
+    profiles: &[Profile],
+) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    if !profiles.contains(&Profile::Developer) {
+        return Err(CorrelationError::Invalid(
+            "developer profile required for project diagnostics",
+        ));
+    }
     validate_pre_failure_window(pre_failure_window_minutes)?;
     let Some(checkpoint) = latest_project_checkpoint(database_path, project_id)? else {
         return Ok(None);
@@ -166,17 +189,43 @@ pub fn diagnose_project_since_known_good_with_window(
         checkpoint,
         limit,
         pre_failure_window_minutes,
+        profiles,
     )
     .map(Some)
 }
 
-pub fn diagnose_project_since_checkpoint_with_window(
+#[cfg(test)]
+fn diagnose_project_since_checkpoint_with_window(
     database_path: &Path,
     project_id: &str,
     checkpoint_id: &str,
     limit: usize,
     pre_failure_window_minutes: Option<u64>,
 ) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    diagnose_project_since_checkpoint_with_window_scoped(
+        database_path,
+        project_id,
+        checkpoint_id,
+        limit,
+        pre_failure_window_minutes,
+        &[Profile::Core, Profile::Developer],
+    )
+}
+
+/// Ordinary diagnostics with explicit visibility scope.
+pub fn diagnose_project_since_checkpoint_with_window_scoped(
+    database_path: &Path,
+    project_id: &str,
+    checkpoint_id: &str,
+    limit: usize,
+    pre_failure_window_minutes: Option<u64>,
+    profiles: &[Profile],
+) -> Result<Option<ProjectDiagnosticReport>, CorrelationError> {
+    if !profiles.contains(&Profile::Developer) {
+        return Err(CorrelationError::Invalid(
+            "developer profile required for project diagnostics",
+        ));
+    }
     validate_pre_failure_window(pre_failure_window_minutes)?;
     let Some(checkpoint) = get_project_checkpoint(database_path, checkpoint_id)? else {
         return Err(CorrelationError::Invalid("project checkpoint not found"));
@@ -192,6 +241,7 @@ pub fn diagnose_project_since_checkpoint_with_window(
         checkpoint,
         limit,
         pre_failure_window_minutes,
+        profiles,
     )
     .map(Some)
 }
@@ -215,6 +265,7 @@ fn diagnose_project_from_checkpoint(
     checkpoint: ProjectCheckpoint,
     limit: usize,
     pre_failure_window_minutes: Option<u64>,
+    profiles: &[Profile],
 ) -> Result<ProjectDiagnosticReport, CorrelationError> {
     let diff = compare_project_to_checkpoint(database_path, &checkpoint)?;
     let effective_limit = if limit == 0 {
@@ -231,12 +282,14 @@ fn diagnose_project_from_checkpoint(
         project_id,
         &checkpoint.observed_at,
         effective_limit + 1,
+        profiles,
     )?);
     candidates.extend(list_relevant_v2_events(
         database_path,
         project_id,
         &checkpoint.observed_at,
         effective_limit + 1,
+        profiles,
     )?);
     candidates.sort_by(compare_candidates);
 
@@ -266,6 +319,7 @@ fn diagnose_project_from_checkpoint(
             project_id,
             failure,
             minutes,
+            profiles,
         )?),
         _ => None,
     };
@@ -294,6 +348,7 @@ fn diagnose_project_from_checkpoint(
             project_id,
             failure,
             recovery,
+            profiles,
         )?),
         _ => None,
     };
@@ -313,11 +368,11 @@ fn diagnose_project_from_checkpoint(
         first_known_good_after_failure,
         recovery_evidence_interval,
         truncated,
-        coverage_limitations: coverage_limitations(database_path)?,
+        coverage_limitations: coverage_limitations(database_path, profiles)?,
     })
 }
 
-pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
+fn diagnostic_report_internal_json(report: &ProjectDiagnosticReport) -> Value {
     json!({
         "project_id": report.project_id,
         "checkpoint": {
@@ -365,11 +420,80 @@ pub fn diagnostic_report_to_json(report: &ProjectDiagnosticReport) -> Value {
     })
 }
 
+/// Project raw references into scope-local ordinals, retaining canonical IDs only
+/// in internal structures. All related references use the same mapping.
+pub fn diagnostic_report_to_json(
+    report: &ProjectDiagnosticReport,
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<Value, CorrelationError> {
+    let mut value = diagnostic_report_internal_json(report);
+    let mut refs = BTreeMap::<String, BTreeSet<i64>>::new();
+    visit_event_refs(&mut value, &mut |stream, id| {
+        refs.entry(stream.to_owned()).or_default().insert(id);
+        Ok(id)
+    })?;
+    let mut ordinals = BTreeMap::new();
+    for (stream, ids) in refs {
+        let ids = ids.into_iter().collect::<Vec<_>>();
+        let mapping =
+            crate::storage::scoped_event_ordinals(database_path, &stream, profiles, &ids)?;
+        ordinals.insert(stream, mapping);
+    }
+    visit_event_refs(&mut value, &mut |stream, id| {
+        ordinals
+            .get(stream)
+            .and_then(|mapping| mapping.get(&id))
+            .copied()
+            .ok_or(CorrelationError::Invalid(
+                "diagnostic reference is no longer visible",
+            ))
+    })?;
+    value["reference_scope"] = json!("visible-profile-prefix");
+    Ok(value)
+}
+
+fn visit_event_refs(
+    value: &mut Value,
+    visitor: &mut impl FnMut(&str, i64) -> Result<i64, CorrelationError>,
+) -> Result<(), CorrelationError> {
+    match value {
+        Value::Object(object) => {
+            if let (Some(stream), Some(id)) = (
+                object.get("source_stream").and_then(Value::as_str),
+                object.get("event_id").and_then(Value::as_i64),
+            ) {
+                let ordinal = visitor(stream, id)?;
+                object.insert("event_id".to_owned(), json!(ordinal));
+            }
+            for child in object.values_mut() {
+                visit_event_refs(child, visitor)?;
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                visit_event_refs(child, visitor)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn profile_scope_json(profiles: &[Profile]) -> String {
+    json!(profiles
+        .iter()
+        .map(|profile| profile.as_str())
+        .collect::<Vec<_>>())
+    .to_string()
+}
+
 fn list_relevant_v1_events(
     database_path: &Path,
     project_id: &str,
     after: &str,
     limit: usize,
+    profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
@@ -377,7 +501,9 @@ fn list_relevant_v1_events(
         SELECT id, occurred_at, event_type, category, subject, source,
                before_state, after_state
         FROM events
-        WHERE datetime(occurred_at) > datetime(?)
+        WHERE attribution_status = 'resolved'
+          AND attribution_profile IN (SELECT value FROM json_each(?))
+          AND datetime(occurred_at) > datetime(?)
           AND (
               (category = 'project' AND subject = ?)
               OR category = 'software'
@@ -386,18 +512,26 @@ fn list_relevant_v1_events(
         LIMIT ?
         ",
     )?;
-    let rows = statement.query_map(params![after, project_id, limit as i64], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            row.get::<_, Option<String>>(6)?,
-            row.get::<_, Option<String>>(7)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![
+            profile_scope_json(profiles),
+            after,
+            project_id,
+            limit as i64
+        ],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        },
+    )?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -441,6 +575,7 @@ fn list_relevant_v2_events(
     project_id: &str,
     after: &str,
     limit: usize,
+    profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
@@ -457,7 +592,9 @@ fn list_relevant_v2_events(
         "
         SELECT id, occurred_at, event_type, category, subject, source
         FROM v2_events
-        WHERE datetime(occurred_at) > datetime(?)
+        WHERE attribution_status = 'resolved'
+          AND attribution_profile IN (SELECT value FROM json_each(?))
+          AND datetime(occurred_at) > datetime(?)
           AND event_type != 'project_checkpoint_recorded'
           AND event_type != 'project_outcome_observed'
           AND (
@@ -471,7 +608,13 @@ fn list_relevant_v2_events(
         ",
     )?;
     let rows = statement.query_map(
-        params![after, developer_subject, project_id, limit as i64],
+        params![
+            profile_scope_json(profiles),
+            after,
+            developer_subject,
+            project_id,
+            limit as i64
+        ],
         |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -518,6 +661,7 @@ fn build_pre_failure_window(
     project_id: &str,
     failure: &ProjectFailureBoundary,
     minutes: u64,
+    profiles: &[Profile],
 ) -> Result<PreFailureEvidenceWindow, CorrelationError> {
     let failure_time = DateTime::parse_from_rfc3339(&failure.occurred_at)
         .map_err(|_| CorrelationError::Invalid("invalid failure boundary timestamp"))?;
@@ -534,6 +678,7 @@ fn build_pre_failure_window(
         &start_at,
         &end_at,
         MAX_TIMELINE_LIMIT + 1,
+        profiles,
     )?);
     candidates.extend(list_windowed_v2_events(
         database_path,
@@ -541,6 +686,7 @@ fn build_pre_failure_window(
         &start_at,
         &end_at,
         MAX_TIMELINE_LIMIT + 1,
+        profiles,
     )?);
     candidates.sort_by(compare_candidates);
 
@@ -571,6 +717,7 @@ fn list_windowed_v1_events(
     start_at: &str,
     end_at: &str,
     limit: usize,
+    profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
@@ -578,7 +725,9 @@ fn list_windowed_v1_events(
         SELECT id, occurred_at, event_type, category, subject, source,
                before_state, after_state
         FROM events
-        WHERE datetime(occurred_at) >= datetime(?)
+        WHERE attribution_status = 'resolved'
+          AND attribution_profile IN (SELECT value FROM json_each(?))
+          AND datetime(occurred_at) >= datetime(?)
           AND datetime(occurred_at) < datetime(?)
           AND (
               (category = 'project' AND subject = ?)
@@ -588,18 +737,27 @@ fn list_windowed_v1_events(
         LIMIT ?
         ",
     )?;
-    let rows = statement.query_map(params![start_at, end_at, project_id, limit as i64], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            row.get::<_, Option<String>>(6)?,
-            row.get::<_, Option<String>>(7)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![
+            profile_scope_json(profiles),
+            start_at,
+            end_at,
+            project_id,
+            limit as i64
+        ],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        },
+    )?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -642,6 +800,7 @@ fn list_windowed_v2_events(
     start_at: &str,
     end_at: &str,
     limit: usize,
+    profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
@@ -658,7 +817,9 @@ fn list_windowed_v2_events(
         "
         SELECT id, occurred_at, event_type, category, subject, source
         FROM v2_events
-        WHERE datetime(occurred_at) >= datetime(?)
+        WHERE attribution_status = 'resolved'
+          AND attribution_profile IN (SELECT value FROM json_each(?))
+          AND datetime(occurred_at) >= datetime(?)
           AND datetime(occurred_at) < datetime(?)
           AND event_type != 'project_checkpoint_recorded'
           AND event_type != 'project_outcome_observed'
@@ -674,6 +835,7 @@ fn list_windowed_v2_events(
     )?;
     let rows = statement.query_map(
         params![
+            profile_scope_json(profiles),
             start_at,
             end_at,
             developer_subject,
@@ -725,6 +887,7 @@ fn build_recovery_interval(
     project_id: &str,
     failure: &ProjectFailureBoundary,
     recovery: &ProjectRecoveryBoundary,
+    profiles: &[Profile],
 ) -> Result<RecoveryEvidenceInterval, CorrelationError> {
     let mut candidates = Vec::new();
     candidates.extend(list_recovery_v1_events(
@@ -733,6 +896,7 @@ fn build_recovery_interval(
         &failure.occurred_at,
         &recovery.observed_at,
         MAX_TIMELINE_LIMIT + 1,
+        profiles,
     )?);
     candidates.extend(list_recovery_v2_events(
         database_path,
@@ -740,6 +904,7 @@ fn build_recovery_interval(
         &failure.occurred_at,
         &recovery.observed_at,
         MAX_TIMELINE_LIMIT + 1,
+        profiles,
     )?);
     candidates.sort_by(compare_candidates);
 
@@ -769,6 +934,7 @@ fn list_recovery_v1_events(
     start_at: &str,
     end_at: &str,
     limit: usize,
+    profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let mut statement = connection.prepare(
@@ -776,7 +942,9 @@ fn list_recovery_v1_events(
         SELECT id, occurred_at, event_type, category, subject, source,
                before_state, after_state
         FROM events
-        WHERE datetime(occurred_at) > datetime(?)
+        WHERE attribution_status = 'resolved'
+          AND attribution_profile IN (SELECT value FROM json_each(?))
+          AND datetime(occurred_at) > datetime(?)
           AND datetime(occurred_at) < datetime(?)
           AND (
               (category = 'project' AND subject = ?)
@@ -786,18 +954,27 @@ fn list_recovery_v1_events(
         LIMIT ?
         ",
     )?;
-    let rows = statement.query_map(params![start_at, end_at, project_id, limit as i64], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            row.get::<_, Option<String>>(6)?,
-            row.get::<_, Option<String>>(7)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![
+            profile_scope_json(profiles),
+            start_at,
+            end_at,
+            project_id,
+            limit as i64
+        ],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        },
+    )?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -840,6 +1017,7 @@ fn list_recovery_v2_events(
     start_at: &str,
     end_at: &str,
     limit: usize,
+    profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let has_events: bool = connection.query_row(
@@ -856,7 +1034,9 @@ fn list_recovery_v2_events(
         "
         SELECT id, occurred_at, event_type, category, subject, source
         FROM v2_events
-        WHERE datetime(occurred_at) > datetime(?)
+        WHERE attribution_status = 'resolved'
+          AND attribution_profile IN (SELECT value FROM json_each(?))
+          AND datetime(occurred_at) > datetime(?)
           AND datetime(occurred_at) < datetime(?)
           AND event_type != 'project_checkpoint_recorded'
           AND event_type != 'project_outcome_observed'
@@ -872,6 +1052,7 @@ fn list_recovery_v2_events(
     )?;
     let rows = statement.query_map(
         params![
+            profile_scope_json(profiles),
             start_at,
             end_at,
             developer_subject,
@@ -939,6 +1120,8 @@ fn find_first_project_failure(
             SELECT id, occurred_at, after_state
             FROM v2_events
             WHERE datetime(occurred_at) > datetime(?)
+              AND attribution_status = 'resolved'
+              AND attribution_profile = 'developer'
               AND event_type = 'project_outcome_observed'
               AND category = 'project'
               AND subject = ?
@@ -1060,34 +1243,48 @@ fn sanitize_v1_subject(
     }
 }
 
-fn coverage_limitations(database_path: &Path) -> Result<Vec<Value>, CorrelationError> {
+fn coverage_limitations(
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<Vec<Value>, CorrelationError> {
+    let connection = open_database_read_only(database_path)?;
     let mut limitations = Vec::new();
-    for record in list_collector_coverage(database_path)? {
-        if record.coverage_status == CoverageStatus::Healthy {
+    // Use only fixed table names. Filter before reading any hidden reason or status.
+    for (stream, table) in [
+        ("v1", "collector_coverage"),
+        ("v2", "v2_collector_coverage"),
+    ] {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !exists {
             continue;
         }
-        limitations.push(json!({
-            "stream": "v1",
-            "collector_id": record.collector_id,
-            "coverage_status": record.coverage_status.as_str(),
-            "reason_code": record.reason_code,
-        }));
-    }
-
-    if database_path.exists() {
-        for record in list_v2_coverage(database_path)? {
-            if record.coverage_status == "healthy" {
-                continue;
-            }
+        let mut statement = connection.prepare(&format!(
+            "SELECT collector_id, coverage_status, reason_code FROM {table}
+             WHERE attribution_status='resolved'
+               AND attribution_profile IN (SELECT value FROM json_each(?))
+               AND coverage_status != 'healthy' ORDER BY collector_id"
+        ))?;
+        let rows = statement.query_map([profile_scope_json(profiles)], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (collector_id, status, reason_code) = row?;
             limitations.push(json!({
-                "stream": "v2",
-                "collector_id": record.collector_id,
-                "coverage_status": record.coverage_status,
-                "reason_code": record.reason_code,
+                "stream": stream,
+                "collector_id": collector_id,
+                "coverage_status": status,
+                "reason_code": reason_code,
             }));
         }
     }
-
     Ok(limitations)
 }
 
@@ -1446,7 +1643,7 @@ mod tests {
             NewEvent {
                 occurred_at: "2026-09-20T20:06:00Z",
                 recorded_at: "2026-09-20T20:06:00Z",
-                event_type: "runtime_changed",
+                event_type: "runtime_state_changed",
                 category: "software",
                 subject: "python [/tmp/private/venv/bin/python] @ /tmp/private/venv",
                 source: "statememory-scan",
@@ -1493,7 +1690,10 @@ mod tests {
         assert_eq!(report.candidates.len(), 2);
         assert_eq!(report.candidates[0].occurred_at, "2026-09-20T20:06:00Z");
         assert_eq!(report.candidates[1].occurred_at, "2026-09-20T20:07:00Z");
-        let serialized = diagnostic_report_to_json(&report).to_string();
+        let serialized =
+            diagnostic_report_to_json(&report, &database, &[Profile::Core, Profile::Developer])
+                .unwrap()
+                .to_string();
         assert!(!serialized.contains("/tmp/private"));
         assert!(serialized.contains("python [venv]"));
         assert!(serialized.contains("\"causation\":\"not-inferred\""));
@@ -1527,7 +1727,7 @@ mod tests {
             NewEvent {
                 occurred_at: "2026-09-20T20:06:00Z",
                 recorded_at: "2026-09-20T20:06:00Z",
-                event_type: "software_updated",
+                event_type: "software_upgraded",
                 category: "software",
                 subject: "rustc",
                 source: "test",
@@ -1583,7 +1783,10 @@ mod tests {
             }]
         );
 
-        let serialized = diagnostic_report_to_json(&report).to_string();
+        let serialized =
+            diagnostic_report_to_json(&report, &database, &[Profile::Core, Profile::Developer])
+                .unwrap()
+                .to_string();
         assert!(serialized.contains("observed-outcome-boundary"));
         assert!(serialized.contains("first-observed-failure-or-degradation-after-known-good"));
         assert!(!serialized.contains("cargo-build"));
@@ -1617,7 +1820,7 @@ mod tests {
             NewEvent {
                 occurred_at: "2026-09-20T20:08:00Z",
                 recorded_at: "2026-09-20T20:08:00Z",
-                event_type: "software_updated",
+                event_type: "software_upgraded",
                 category: "software",
                 subject: "rustc",
                 source: "test",
@@ -1685,7 +1888,10 @@ mod tests {
         assert!(latest.first_known_good_after_failure.is_none());
         assert!(latest.recovery_evidence_interval.is_none());
 
-        let serialized = diagnostic_report_to_json(&incident).to_string();
+        let serialized =
+            diagnostic_report_to_json(&incident, &database, &[Profile::Core, Profile::Developer])
+                .unwrap()
+                .to_string();
         assert!(serialized.contains("observed-known-good-recovery-boundary"));
         assert!(serialized.contains("bounded-failure-to-recovery-interval"));
         assert!(serialized.contains("\"causation\":\"not-inferred\""));
@@ -1706,7 +1912,7 @@ mod tests {
                 NewEvent {
                     occurred_at,
                     recorded_at: occurred_at,
-                    event_type: "software_updated",
+                    event_type: "software_upgraded",
                     category: "software",
                     subject,
                     source: "test",
@@ -1833,7 +2039,7 @@ mod tests {
                 NewEvent {
                     occurred_at: &occurred_at,
                     recorded_at: &occurred_at,
-                    event_type: "software_updated",
+                    event_type: "software_upgraded",
                     category: "software",
                     subject: &subject,
                     source: "apt",

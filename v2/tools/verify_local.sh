@@ -1893,7 +1893,11 @@ assert all(
 import sqlite3
 connection = sqlite3.connect(database)
 after_state = connection.execute(
-    "select after_state from v2_events where id=?",
+    """with visible as (
+         select after_state, row_number() over (order by id) as ordinal
+         from v2_events where attribution_status='resolved'
+           and attribution_profile in ('core','developer','gaming','ai','personal-desktop','work')
+       ) select after_state from visible where ordinal=?""",
     (failure_event_id,),
 ).fetchone()[0]
 connection.close()

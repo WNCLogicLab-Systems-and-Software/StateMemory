@@ -1,6 +1,6 @@
 use crate::storage::{
-    current_revision, get_observed_state, list_observed_states, open_database_read_only,
-    StorageError,
+    current_revision, get_developer_observed_state, list_developer_observed_states,
+    open_database_read_only, StorageError,
 };
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
@@ -142,10 +142,10 @@ pub fn record_project_checkpoint(
     validate_v2_label_text(request.success_source.as_str())
         .map_err(|_| CheckpointError::Invalid("invalid checkpoint success source"))?;
 
-    let project_state = get_observed_state(database_path, "project", request.project_id)?
+    let project_state = get_developer_observed_state(database_path, "project", request.project_id)?
         .ok_or_else(|| CheckpointError::ProjectNotObserved(request.project_id.to_owned()))?;
     let project_environment =
-        get_observed_state(database_path, "project_environment", request.project_id)?;
+        get_developer_observed_state(database_path, "project_environment", request.project_id)?;
     let runtime_evidence = runtime_evidence(database_path, request.project_id)?;
 
     let git_head = project_git_head(&project_state);
@@ -259,6 +259,7 @@ pub fn latest_project_checkpoint(
                    v1_revision, v2_revision, evidence_json, evidence_hash
             FROM v2_checkpoints
             WHERE checkpoint_type = 'project' AND subject = ?
+              AND attribution_status = 'resolved' AND attribution_profile = 'developer'
             ORDER BY datetime(observed_at) DESC, id DESC
             LIMIT 1
             ",
@@ -284,8 +285,9 @@ pub fn compare_project_to_checkpoint(
     checkpoint: &ProjectCheckpoint,
 ) -> Result<ProjectCheckpointDiff, CheckpointError> {
     let project_id = &checkpoint.project_id;
-    let current_project = get_observed_state(database_path, "project", project_id)?;
-    let current_environment = get_observed_state(database_path, "project_environment", project_id)?;
+    let current_project = get_developer_observed_state(database_path, "project", project_id)?;
+    let current_environment =
+        get_developer_observed_state(database_path, "project_environment", project_id)?;
     let current_runtime = runtime_evidence(database_path, project_id)?;
 
     let project_hash_now = current_project.as_ref().map(hash_json).transpose()?;
@@ -386,6 +388,7 @@ pub fn first_project_checkpoint_after(
                    v1_revision, v2_revision, evidence_json, evidence_hash
             FROM v2_checkpoints
             WHERE checkpoint_type = 'project'
+              AND attribution_status = 'resolved' AND attribution_profile = 'developer'
               AND subject = ?
               AND datetime(observed_at) > datetime(?)
             ORDER BY datetime(observed_at) ASC, id ASC
@@ -412,6 +415,7 @@ pub fn get_project_checkpoint(
                    v1_revision, v2_revision, evidence_json, evidence_hash
             FROM v2_checkpoints
             WHERE checkpoint_id = ? AND checkpoint_type = 'project'
+              AND attribution_status = 'resolved' AND attribution_profile = 'developer'
             ",
             params![checkpoint_id],
             decode_checkpoint_row,
@@ -421,7 +425,7 @@ pub fn get_project_checkpoint(
 }
 
 fn runtime_evidence(database_path: &Path, project_id: &str) -> Result<Vec<Value>, CheckpointError> {
-    let mut evidence = list_observed_states(database_path, "runtime")?
+    let mut evidence = list_developer_observed_states(database_path, "runtime")?
         .into_iter()
         .filter(|(_, state)| {
             state.get("project").and_then(Value::as_str) == Some(project_id)

@@ -247,6 +247,13 @@ pub fn classify_v2_coverage(collector_id: &str) -> Attribution {
 }
 
 pub fn classify_v2_event(event_type: &str, category: &str, source: &str) -> Attribution {
+    // The actual outcome writer uses this exact event/source/category tuple.
+    if event_type == "project_outcome_observed"
+        && category == "project"
+        && source == "statememory-v2-project-outcome"
+    {
+        return Attribution::resolved(Profile::Developer);
+    }
     match source {
         "statememory-v2-core" => return Attribution::resolved(Profile::Core),
         "statememory-v2-developer"

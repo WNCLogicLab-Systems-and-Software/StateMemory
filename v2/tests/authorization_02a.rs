@@ -52,6 +52,7 @@ fn make_config(
         consented_profiles: consented,
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 0,
     };
     cfg.refresh_policy_revision();

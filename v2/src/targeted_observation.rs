@@ -1,9 +1,9 @@
 use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
 use crate::collectors::descriptor::collect_project_descriptors;
-use crate::collectors::project::{collect_projects, ProjectScanResult};
+use crate::collectors::project::{collect_projects_guarded, ProjectScanResult};
 use crate::collectors::runtime::{
-    collect_nvm, collect_project_python_environments, collect_rustup_toolchains,
-    collect_uv_pythons, CollectorResult,
+    collect_nvm_guarded, collect_project_python_environments_guarded,
+    collect_rustup_toolchains_guarded, collect_uv_pythons_guarded, CollectorResult,
 };
 use crate::config::ObserverConfig;
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
@@ -86,6 +86,35 @@ pub fn run_targeted_observation_with_authorizer(
     observed_at: &str,
     authorizer: &CollectionAuthorizer,
 ) -> Result<Vec<i64>, TargetedObservationError> {
+    let result = run_targeted_observation_deferred_snapshot(
+        database_path,
+        collector_key,
+        config,
+        observed_at,
+        authorizer,
+    );
+    crate::reconcile::verify_operation_policy(config, authorizer, observed_at, true)
+        .map_err(|e| TargetedObservationError::Unauthorized(e.to_string()))?;
+    let event_ids = result?;
+    publish_current_snapshot_with_profiles(
+        database_path,
+        &config.export_root().join("current-v1.json"),
+        observed_at,
+        Some(&config.profiles),
+    )?;
+    crate::reconcile::verify_operation_policy(config, authorizer, observed_at, true)
+        .map_err(|e| TargetedObservationError::Unauthorized(e.to_string()))?;
+    Ok(event_ids)
+}
+
+/// Persist bounded observations only; resident caller owns current-policy publication.
+pub fn run_targeted_observation_deferred_snapshot(
+    database_path: &Path,
+    collector_key: &str,
+    config: &ObserverConfig,
+    observed_at: &str,
+    authorizer: &CollectionAuthorizer,
+) -> Result<Vec<i64>, TargetedObservationError> {
     let collector_id = CollectorId::from_live_key(collector_key)
         .ok_or_else(|| TargetedObservationError::UnsupportedCollector(collector_key.to_owned()))?;
     authorizer.authorize(collector_id)?;
@@ -93,24 +122,28 @@ pub fn run_targeted_observation_with_authorizer(
     initialize_database(database_path)?;
 
     let (event_ids, complete, status) = match collector_key {
-        "projects" => observe_projects(database_path, config, observed_at)?,
+        "projects" => observe_projects(database_path, config, observed_at, authorizer)?,
         "project-descriptors" => {
             if config.provenance.project_descriptors {
-                observe_descriptors(database_path, config, observed_at)?
+                observe_descriptors(database_path, config, observed_at, authorizer)?
             } else {
                 (Vec::new(), true, Some("disabled".to_owned()))
             }
         }
         "project-python-environments" => {
             if config.provenance.project_environments_enabled {
-                observe_project_environments(database_path, config, observed_at)?
+                observe_project_environments(database_path, config, observed_at, authorizer)?
             } else {
                 (Vec::new(), true, Some("disabled".to_owned()))
             }
         }
-        "nvm" | "uv" | "rustup" => {
-            observe_managed_runtime(database_path, collector_key, config, observed_at)?
-        }
+        "nvm" | "uv" | "rustup" => observe_managed_runtime(
+            database_path,
+            collector_key,
+            config,
+            observed_at,
+            authorizer,
+        )?,
         other => {
             return Err(TargetedObservationError::UnsupportedCollector(
                 other.to_owned(),
@@ -125,12 +158,6 @@ pub fn run_targeted_observation_with_authorizer(
         status.as_deref(),
         observed_at,
     )?;
-    publish_current_snapshot_with_profiles(
-        database_path,
-        &config.export_root().join("current-v1.json"),
-        observed_at,
-        Some(&config.profiles),
-    )?;
 
     Ok(event_ids)
 }
@@ -139,8 +166,11 @@ fn observe_projects(
     database_path: &Path,
     config: &ObserverConfig,
     observed_at: &str,
+    authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
-    let result = collect_projects(&config.projects_root);
+    let result = collect_projects_guarded(&config.projects_root, || {
+        authorizer.verify_current().is_ok()
+    });
     persist_project_result(database_path, result, observed_at)
 }
 
@@ -205,12 +235,22 @@ fn observe_descriptors(
     database_path: &Path,
     config: &ObserverConfig,
     observed_at: &str,
+    authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
-    let projects = collect_projects(&config.projects_root);
+    let projects = collect_projects_guarded(&config.projects_root, || {
+        authorizer.verify_current().is_ok()
+    });
     if !projects.complete {
         return Ok((Vec::new(), false, projects.status));
     }
 
+    if authorizer.verify_current().is_err() {
+        return Ok((
+            Vec::new(),
+            false,
+            Some("collection-policy-changed".to_owned()),
+        ));
+    }
     let result = collect_project_descriptors(&projects.projects);
     let mut event_ids = Vec::new();
     let mut subjects = HashSet::new();
@@ -264,15 +304,19 @@ fn observe_project_environments(
     database_path: &Path,
     config: &ObserverConfig,
     observed_at: &str,
+    authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
-    let projects = collect_projects(&config.projects_root);
+    let projects = collect_projects_guarded(&config.projects_root, || {
+        authorizer.verify_current().is_ok()
+    });
     if !projects.complete {
         return Ok((Vec::new(), false, projects.status));
     }
 
-    let result = collect_project_python_environments(
+    let result = collect_project_python_environments_guarded(
         &projects.projects,
         &config.provenance.project_environment_names,
+        || authorizer.verify_current().is_ok(),
     );
     persist_runtime_result(database_path, result, observed_at)
 }
@@ -282,11 +326,16 @@ fn observe_managed_runtime(
     collector_key: &str,
     config: &ObserverConfig,
     observed_at: &str,
+    authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
     let result = match collector_key {
-        "nvm" => collect_nvm(&config.provenance),
-        "uv" => collect_uv_pythons(&config.provenance),
-        "rustup" => collect_rustup_toolchains(&config.provenance),
+        "nvm" => collect_nvm_guarded(&config.provenance, || authorizer.verify_current().is_ok()),
+        "uv" => {
+            collect_uv_pythons_guarded(&config.provenance, || authorizer.verify_current().is_ok())
+        }
+        "rustup" => collect_rustup_toolchains_guarded(&config.provenance, || {
+            authorizer.verify_current().is_ok()
+        }),
         _ => {
             return Err(StorageError::Invalid(
                 "unsupported managed runtime collector",
@@ -437,6 +486,7 @@ mod tests {
             consented_profiles: Some(crate::profile::ALL_PROFILES.to_vec()),
             historical_access_enabled: true,
             config_path: None,
+            admitted_source_bytes: None,
             policy_revision: 0,
         }
     }

@@ -20,8 +20,9 @@ use crate::context_scan::{
 };
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError};
 use crate::correlation::{
-    diagnose_project_since_checkpoint_with_window, diagnose_project_since_known_good_with_window,
-    diagnostic_report_to_json, CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
+    diagnose_project_since_checkpoint_with_window_scoped,
+    diagnose_project_since_known_good_with_window_scoped, diagnostic_report_to_json,
+    CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
 use crate::developer_scan::{
     preview_developer_scan, run_developer_scan_deferred_snapshot, DeveloperScanError,
@@ -309,14 +310,46 @@ fn authorize_direct_collector(
     Ok((config, authorizer))
 }
 
+/// Ordinary query filters may narrow configured visibility, never expand it.
+/// Explicit historical inspection is a separate access mode.
+fn ordinary_query_profiles(
+    config: &ObserverConfig,
+    raw: Option<&str>,
+) -> Result<Vec<crate::profile::Profile>, CliError> {
+    let requested = match raw {
+        Some(raw) => parse_cli_profiles(raw)?,
+        None => return Ok(config.profiles.clone()),
+    };
+    if requested
+        .iter()
+        .any(|profile| !config.profiles.contains(profile))
+    {
+        return Err(CliError::Usage(
+            "ordinary query cannot expand configured profiles".to_owned(),
+        ));
+    }
+    Ok(requested)
+}
+
 fn authorize_project_query(
     options: &ParsedOptions,
     database_override: Option<&Path>,
-) -> Result<ObserverConfig, CliError> {
+) -> Result<(ObserverConfig, CollectionAuthorizer), CliError> {
     let config_path = options.one_path("--config");
     let mut config =
         load_observer_config(config_path.as_deref(), database_override, None, None, None)?;
-    apply_cli_profile_override(&mut config, options.one("--profile"))?;
+    if let Some(raw) = options.one("--profile") {
+        let requested = parse_cli_profiles(raw)?;
+        if requested
+            .iter()
+            .any(|profile| !config.profiles.contains(profile))
+        {
+            return Err(CliError::Usage(
+                "ordinary project query cannot expand configured profiles".to_owned(),
+            ));
+        }
+        config.set_explicit_profiles(requested);
+    }
     if !config
         .profiles
         .contains(&crate::profile::Profile::Developer)
@@ -328,7 +361,8 @@ fn authorize_project_query(
             },
         ));
     }
-    Ok(config)
+    let authorizer = CollectionAuthorizer::from_config(&config, false)?;
+    Ok((config, authorizer))
 }
 
 fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -372,11 +406,7 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
         return Ok(CommandOutput { value });
     }
 
-    let profs = if let Some(prof_str) = options.one("--profile") {
-        parse_cli_profiles(prof_str)?
-    } else {
-        cfg.profiles
-    };
+    let profs = ordinary_query_profiles(&cfg, options.one("--profile"))?;
     let map_options = crate::computer_map::ComputerMapOptions {
         domains: None,
         limit_per_collection: None,
@@ -834,7 +864,7 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
         &[],
     )?;
     let db_override = options.one_path("--database");
-    let cfg = authorize_project_query(&options, db_override.as_deref())?;
+    let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-outcome requires --project".to_owned()))?;
@@ -855,6 +885,7 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
 
+    authorizer.verify_current()?;
     let outcome = record_project_outcome(
         &database,
         ProjectOutcomeRequest {
@@ -866,11 +897,19 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
         },
     )?;
 
+    let ordinals =
+        crate::storage::scoped_event_ordinals(&database, "v2", &cfg.profiles, &[outcome.event_id])?;
+    let visible_id = ordinals
+        .get(&outcome.event_id)
+        .copied()
+        .ok_or_else(|| CliError::Usage("diagnostic reference is no longer visible".to_owned()))?;
+    authorizer.verify_current()?;
     Ok(CommandOutput {
         value: json!({
             "recorded": true,
+            "reference_scope": "visible-profile-prefix",
             "outcome": {
-                "event_id": outcome.event_id,
+                "event_id": visible_id,
                 "project_id": outcome.project_id,
                 "observed_at": outcome.observed_at,
                 "kind": outcome.kind,
@@ -895,7 +934,7 @@ fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError>
         &[],
     )?;
     let db_override = options.one_path("--database");
-    let cfg = authorize_project_query(&options, db_override.as_deref())?;
+    let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-incidents requires --project".to_owned()))?;
@@ -913,9 +952,9 @@ fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError>
     }
 
     let index = list_project_incidents(&database, project_id, limit)?;
-    Ok(CommandOutput {
-        value: incident_index_to_json(&index),
-    })
+    let value = incident_index_to_json(&index, &database, &cfg.profiles)?;
+    authorizer.verify_current()?;
+    Ok(CommandOutput { value })
 }
 
 fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -934,7 +973,7 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         &[],
     )?;
     let db_override = options.one_path("--database");
-    let cfg = authorize_project_query(&options, db_override.as_deref())?;
+    let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-diagnose requires --project".to_owned()))?;
@@ -969,24 +1008,31 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
     };
 
     let report = match options.one("--checkpoint-id") {
-        Some(checkpoint_id) => diagnose_project_since_checkpoint_with_window(
+        Some(checkpoint_id) => diagnose_project_since_checkpoint_with_window_scoped(
             &database,
             project_id,
             checkpoint_id,
             limit,
             pre_failure_window_minutes,
+            &cfg.profiles,
         )?,
-        None => diagnose_project_since_known_good_with_window(
+        None => diagnose_project_since_known_good_with_window_scoped(
             &database,
             project_id,
             limit,
             pre_failure_window_minutes,
+            &cfg.profiles,
         )?,
     };
+    let diagnostic = report
+        .as_ref()
+        .map(|report| diagnostic_report_to_json(report, &database, &cfg.profiles))
+        .transpose()?;
+    authorizer.verify_current()?;
     Ok(CommandOutput {
         value: json!({
             "project": project_id,
-            "diagnostic": report.as_ref().map(diagnostic_report_to_json),
+            "diagnostic": diagnostic,
         }),
     })
 }
@@ -1007,7 +1053,7 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
     )?;
 
     let db_override = options.one_path("--database");
-    let cfg = authorize_project_query(&options, db_override.as_deref())?;
+    let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
         .one("--project")
         .ok_or_else(|| CliError::Usage("project-checkpoint requires --project".to_owned()))?;
@@ -1027,6 +1073,7 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             ));
         }
         let diff = compare_project_to_latest_checkpoint(&database, project_id)?;
+        authorizer.verify_current()?;
         return Ok(CommandOutput {
             value: json!({
                 "project": project_id,
@@ -1042,10 +1089,15 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             ));
         }
         let checkpoint = latest_project_checkpoint(&database, project_id)?;
+        let latest = checkpoint
+            .as_ref()
+            .map(|checkpoint| project_checkpoint_to_json(checkpoint, &database, &cfg.profiles))
+            .transpose()?;
+        authorizer.verify_current()?;
         return Ok(CommandOutput {
             value: json!({
                 "project": project_id,
-                "latest": checkpoint.as_ref().map(project_checkpoint_to_json),
+                "latest": latest,
             }),
         });
     }
@@ -1062,6 +1114,7 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
+    authorizer.verify_current()?;
     let checkpoint = record_project_checkpoint(
         &database,
         ProjectCheckpointRequest {
@@ -1071,10 +1124,12 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
         },
     )?;
 
+    let checkpoint = project_checkpoint_to_json(&checkpoint, &database, &cfg.profiles)?;
+    authorizer.verify_current()?;
     Ok(CommandOutput {
         value: json!({
             "recorded": true,
-            "checkpoint": project_checkpoint_to_json(&checkpoint),
+            "checkpoint": checkpoint,
         }),
     })
 }
@@ -1097,18 +1152,27 @@ fn project_checkpoint_diff_to_json(diff: &ProjectCheckpointDiff) -> Value {
     })
 }
 
-fn project_checkpoint_to_json(checkpoint: &ProjectCheckpoint) -> Value {
-    json!({
+fn project_checkpoint_to_json(
+    checkpoint: &ProjectCheckpoint,
+    database: &Path,
+    profiles: &[crate::profile::Profile],
+) -> Result<Value, CliError> {
+    let v1_revision =
+        crate::storage::visible_v1_revision_through(database, profiles, checkpoint.v1_revision)?;
+    let v2_revision =
+        crate::v2_storage::visible_v2_revision_through(database, profiles, checkpoint.v2_revision)?;
+    Ok(json!({
         "checkpoint_id": checkpoint.checkpoint_id,
         "project_id": checkpoint.project_id,
         "observed_at": checkpoint.observed_at,
         "status": checkpoint.status,
         "success_source": checkpoint.success_source,
-        "v1_revision": checkpoint.v1_revision,
-        "v2_revision": checkpoint.v2_revision,
+        "v1_revision": v1_revision,
+        "v2_revision": v2_revision,
+        "reference_scope": "visible-profile-prefix",
         "evidence": checkpoint.evidence,
         "evidence_hash": checkpoint.evidence_hash,
-    })
+    }))
 }
 
 fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1230,10 +1294,8 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
             return Err(HistoricalAccessError::PolicyDisabled.into());
         }
         None
-    } else if let Some(prof_str) = options.one("--profile") {
-        Some(parse_cli_profiles(prof_str)?)
     } else {
-        Some(cfg.profiles)
+        Some(ordinary_query_profiles(&cfg, options.one("--profile"))?)
     };
 
     let summary =
@@ -1281,10 +1343,8 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
             return Err(HistoricalAccessError::PolicyDisabled.into());
         }
         None
-    } else if let Some(prof_str) = options.one("--profile") {
-        Some(parse_cli_profiles(prof_str)?)
     } else {
-        Some(cfg.profiles)
+        Some(ordinary_query_profiles(&cfg, options.one("--profile"))?)
     };
 
     let summary = crate::history::summarize_history_with_profiles(&database, profiles.as_deref())?;
@@ -1300,6 +1360,77 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
         }
     }
     Ok(CommandOutput { value })
+}
+
+fn load_operation_config(
+    config_path: Option<&Path>,
+    database: Option<&Path>,
+    projects: Option<&Path>,
+    generated: Option<&Path>,
+    metadata: Option<&Path>,
+    dry_run: bool,
+) -> Result<ObserverConfig, CliError> {
+    match load_observer_config(config_path, database, projects, generated, metadata) {
+        Ok(config) => Ok(config),
+        Err(error) => {
+            // Malformed source cannot establish output locations. Only explicit,
+            // independently isolation-checked CLI paths permit startup invalidation.
+            if !dry_run {
+                if let (Some(database), Some(generated)) = (database, generated) {
+                    let database = crate::config::expand_user_path(database);
+                    let generated = crate::config::expand_user_path(generated);
+                    crate::config::assert_dev_isolation(&database)?;
+                    crate::config::assert_dev_isolation(&generated)?;
+                    if database.is_file() {
+                        let denied = ObserverConfig {
+                            database_path: database,
+                            generated_root: generated,
+                            projects_root: projects
+                                .map(crate::config::expand_user_path)
+                                .unwrap_or_default(),
+                            project_metadata_path: metadata
+                                .map(crate::config::expand_user_path)
+                                .unwrap_or_default(),
+                            provenance: crate::config::ProvenanceConfig::default(),
+                            profiles: Vec::new(),
+                            profile_selection: crate::config::ProfileSelection::Explicit(Vec::new()),
+                            first_run_notice_acknowledged: false,
+                            consented_profiles: None,
+                            historical_access_enabled: false,
+                            config_path: None,
+                            admitted_source_bytes: None,
+                            policy_revision: 0,
+                        };
+                        crate::reconcile::refresh_visibility_projections(&denied, &now_utc())
+                            .map_err(|_| {
+                                CliError::Usage("policy_projection_refresh_failed".to_owned())
+                            })?;
+                    }
+                }
+            }
+            Err(error.into())
+        }
+    }
+}
+
+fn authorize_operation_startup(
+    config: &ObserverConfig,
+    acknowledged: bool,
+    dry_run: bool,
+) -> Result<CollectionAuthorizer, CliError> {
+    match CollectionAuthorizer::from_config(config, acknowledged) {
+        Ok(auth) => Ok(auth),
+        Err(error) => {
+            if !dry_run && config.database_path.is_file() {
+                let mut denied = config.clone();
+                denied.profiles.clear();
+                denied.profile_selection = crate::config::ProfileSelection::Explicit(Vec::new());
+                crate::reconcile::refresh_visibility_projections(&denied, &now_utc())
+                    .map_err(|_| CliError::Usage("policy_projection_refresh_failed".to_owned()))?;
+            }
+            Err(error.into())
+        }
+    }
 }
 
 fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1328,18 +1459,22 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
 
-    let mut config = load_observer_config(
+    let mut config = load_operation_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
         generated.as_deref(),
         project_metadata.as_deref(),
+        options.flag("--dry-run"),
     )?;
 
     apply_cli_profile_override(&mut config, options.one("--profile"))?;
     crate::config::check_first_run_privacy_notice(&config);
-    let authorizer =
-        CollectionAuthorizer::from_config(&config, options.flag("--acknowledge-privacy"))?;
+    let authorizer = authorize_operation_startup(
+        &config,
+        options.flag("--acknowledge-privacy"),
+        options.flag("--dry-run"),
+    )?;
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
@@ -1356,6 +1491,13 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             &authorizer,
         )?
     };
+    verify_direct_publication_policy(
+        &config,
+        &authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        !options.flag("--dry-run"),
+    )?;
     let bear_generated_files = if !result.dry_run
         && authorizer.is_authorized(CollectorId::BearProvenanceIngest)
     {
@@ -1364,6 +1506,13 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         0
     };
 
+    verify_direct_publication_policy(
+        &config,
+        &authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        !options.flag("--dry-run"),
+    )?;
     let coverage = result
         .coverage
         .iter()
@@ -1428,18 +1577,22 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         return Err(CliError::Usage("--observed-at must be RFC3339".to_owned()));
     }
 
-    let mut config = load_observer_config(
+    let mut config = load_operation_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
         generated.as_deref(),
         project_metadata.as_deref(),
+        options.flag("--dry-run"),
     )?;
 
     apply_cli_profile_override(&mut config, options.one("--profile"))?;
     crate::config::check_first_run_privacy_notice(&config);
-    let authorizer =
-        CollectionAuthorizer::from_config(&config, options.flag("--acknowledge-privacy"))?;
+    let authorizer = authorize_operation_startup(
+        &config,
+        options.flag("--acknowledge-privacy"),
+        options.flag("--dry-run"),
+    )?;
 
     if options.flag("--dry-run") && config.project_metadata_path.exists() {
         load_project_metadata(Some(&config.project_metadata_path)).map_err(ScanError::from)?;
@@ -1447,6 +1600,13 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
 
     if options.flag("--dry-run") {
         let compatibility = preview_scan_with_authorizer(&config, None, &authorizer);
+        verify_direct_publication_policy(
+            &config,
+            &authorizer,
+            options.flag("--acknowledge-privacy"),
+            options.one("--profile"),
+            false,
+        )?;
         let compat_json = if authorizer.is_authorized(CollectorId::V1CompatibilityScan) {
             let coverage = compatibility
                 .coverage
@@ -1596,6 +1756,13 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             })
         };
 
+        verify_direct_publication_policy(
+            &config,
+            &authorizer,
+            options.flag("--acknowledge-privacy"),
+            options.one("--profile"),
+            false,
+        )?;
         return Ok(CommandOutput {
             value: json!({
                 "authority": "observation-only",
@@ -1825,16 +1992,18 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
     let generated = options.one_path("--generated-root");
     let runtime_dir = options.one_path("--runtime-dir");
 
-    let mut config = load_observer_config(
+    let mut config = load_operation_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
         generated.as_deref(),
         None,
+        false,
     )?;
 
     apply_cli_profile_override(&mut config, options.one("--profile"))?;
     crate::config::check_first_run_privacy_notice(&config);
+    let _ = authorize_operation_startup(&config, options.flag("--acknowledge-privacy"), false)?;
     let policy = std::sync::Arc::new(SharedPolicyState::new(
         config,
         options.flag("--acknowledge-privacy"),
@@ -2143,11 +2312,7 @@ fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
         None,
     )?;
     let database = cfg.database_path.clone();
-    let profiles = if let Some(prof_str) = options.one("--profile") {
-        parse_cli_profiles(prof_str)?
-    } else {
-        cfg.profiles
-    };
+    let profiles = ordinary_query_profiles(&cfg, options.one("--profile"))?;
 
     let inventory = crate::doctor::get_inventory_with_profiles(&database, Some(&profiles))
         .map_err(|e| CliError::Usage(format!("inventory failed: {e}")))?;

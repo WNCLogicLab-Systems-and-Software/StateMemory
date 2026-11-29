@@ -44,6 +44,7 @@ fn test_eight_step_privacy_lifecycle() {
         consented_profiles: Some(vec![Profile::Core, Profile::Ai]),
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 0,
     };
 
@@ -249,6 +250,7 @@ fn test_privacy_configuration_edge_cases() {
         consented_profiles: None,
         historical_access_enabled: true,
         config_path: None,
+        admitted_source_bytes: None,
         policy_revision: 0,
     };
     let gate_err = enforce_privacy_consent(&unacknowledged_non_core, false);

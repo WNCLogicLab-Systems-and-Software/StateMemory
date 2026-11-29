@@ -1090,6 +1090,7 @@ fn safe_unlink_created_temp(
     canonical_root: &Path,
     temp_rel: &Path,
     temp_leaf: &str,
+    expected_sha256: &str,
     creation_state: &mut ExclusiveCreationState,
 ) -> Result<bool, GeneratedError> {
     let ExclusiveCreationState::Created {
@@ -1114,6 +1115,17 @@ fn safe_unlink_created_temp(
         return Ok(false);
     };
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_dev != dev || st.st_ino != ino {
+        return Ok(false);
+    }
+    // Exclusive creation identifies the inode, but does not establish that its current
+    // content is still ours. Preserve even a partial write when its content is uncertain.
+    let Some((mut file, opened)) = dir.open_regular_read_at(temp_leaf)? else {
+        return Ok(false);
+    };
+    if opened.st_dev != dev
+        || opened.st_ino != ino
+        || compute_reader_sha256(&mut file)? != expected_sha256
+    {
         return Ok(false);
     }
     dir.unlink_at(temp_leaf)?;
@@ -2153,32 +2165,52 @@ impl GeneratedSession {
         record_conflict_into(&mut self.conflicts, key, full_path, kind, reason);
     }
 
+    fn cleanup_prepared_temp(&mut self, item: &mut PreparedWrite) {
+        #[cfg(unix)]
+        {
+            let unlinked = safe_unlink_created_temp(
+                &self.abs_root,
+                &self.canonical_root,
+                &item.temp_rel,
+                &item.temp_leaf,
+                &item.write.new_sha256,
+                &mut item.creation_state,
+            )
+            .unwrap_or(false);
+            if !unlinked {
+                if let ExclusiveCreationState::Created { .. } = item.creation_state {
+                    let reason = "temporary file ownership or content changed during cleanup; inspect manually before removing if unwanted".to_owned();
+                    self.manifest.preserved_temp_artifacts.insert(
+                        item.temp_rel_key.clone(),
+                        PreservedTempArtifact {
+                            target_key: item.write.key.clone(),
+                            reason: reason.clone(),
+                            detected_at: utc_now(),
+                            // Cleanup may have found a replacement or failed to inspect it.
+                            // Do not label the original creation identity as an observation.
+                            dev: None,
+                            ino: None,
+                        },
+                    );
+                    self.record_conflict(
+                        &item.temp_rel_key,
+                        &self.abs_root.join(&item.temp_rel),
+                        ConflictKind::AmbiguousStagedTempFile,
+                        Some(reason),
+                    );
+                }
+            }
+        }
+        self.manifest.staged_temps.remove(&item.temp_rel_key);
+    }
+
     fn abort_pending_writes(
         &mut self,
         remaining: &mut [PreparedWrite],
         prior_files: &BTreeMap<String, ManifestFileEntry>,
     ) {
         for item in remaining {
-            let unlinked = {
-                #[cfg(unix)]
-                {
-                    safe_unlink_created_temp(
-                        &self.abs_root,
-                        &self.canonical_root,
-                        &item.temp_rel,
-                        &item.temp_leaf,
-                        &mut item.creation_state,
-                    )
-                    .unwrap_or(false)
-                }
-                #[cfg(not(unix))]
-                {
-                    false
-                }
-            };
-            if unlinked || !matches!(item.creation_state, ExclusiveCreationState::Created { .. }) {
-                self.manifest.staged_temps.remove(&item.temp_rel_key);
-            }
+            self.cleanup_prepared_temp(item);
             if let Some(prev) = prior_files.get(&item.write.key) {
                 self.manifest
                     .files
@@ -2406,7 +2438,6 @@ impl GeneratedSession {
                     full_path,
                     new_sha256,
                     previous_sha256,
-                    temp_rel,
                     temp_rel_key,
                     temp_leaf,
                     parent_dev,
@@ -2420,7 +2451,6 @@ impl GeneratedSession {
                         item.write.full_path.clone(),
                         item.write.new_sha256.clone(),
                         item.write.previous_sha256.clone(),
-                        item.temp_rel.clone(),
                         item.temp_rel_key.clone(),
                         item.temp_leaf.clone(),
                         item.parent_dev,
@@ -2524,16 +2554,18 @@ impl GeneratedSession {
                                 self.abort_pending_writes(&mut prepared[idx + 1..], &prior_files);
                                 return Err(sync_err);
                             }
+                            // The successful descriptor-relative publication is the
+                            // ownership witness. Persist its committed entry before
+                            // publishing another destination. A crash before this save
+                            // leaves an ambiguous uncommitted destination to preserve.
+                            self.manifest.updated_at = utc_now();
+                            if let Err(err) = self.manifest.save_validated(&self.abs_root) {
+                                self.abort_pending_writes(&mut prepared[idx + 1..], &prior_files);
+                                return Err(err);
+                            }
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                            let _ = safe_unlink_created_temp(
-                                &self.abs_root,
-                                &self.canonical_root,
-                                &temp_rel,
-                                &temp_leaf,
-                                &mut prepared[idx].creation_state,
-                            );
-                            self.manifest.staged_temps.remove(&temp_rel_key);
+                            self.cleanup_prepared_temp(&mut prepared[idx]);
                             if let Some(prev) = prior_files.get(&key) {
                                 self.manifest.files.insert(key.clone(), prev.clone());
                             } else {
@@ -2611,14 +2643,7 @@ impl GeneratedSession {
                                         return Err(sync_err);
                                     }
                                 } else {
-                                    let _ = safe_unlink_created_temp(
-                                        &self.abs_root,
-                                        &self.canonical_root,
-                                        &temp_rel,
-                                        &temp_leaf,
-                                        &mut prepared[idx].creation_state,
-                                    );
-                                    self.manifest.staged_temps.remove(&temp_rel_key);
+                                    self.cleanup_prepared_temp(&mut prepared[idx]);
                                     if let Some(prev) = prior_files.get(&key) {
                                         self.manifest.files.insert(key.clone(), prev.clone());
                                     }
@@ -2631,14 +2656,7 @@ impl GeneratedSession {
                                 }
                             }
                             Ok(None) => {
-                                let _ = safe_unlink_created_temp(
-                                    &self.abs_root,
-                                    &self.canonical_root,
-                                    &temp_rel,
-                                    &temp_leaf,
-                                    &mut prepared[idx].creation_state,
-                                );
-                                self.manifest.staged_temps.remove(&temp_rel_key);
+                                self.cleanup_prepared_temp(&mut prepared[idx]);
                                 self.manifest.files.remove(&key);
                                 self.record_conflict(
                                     &key,
@@ -2763,43 +2781,6 @@ fn reconcile_interrupted_state(
         }
     }
 
-    let mut unrenamed_targets = BTreeSet::new();
-    let staged_keys: Vec<(String, StagedTempEntry)> = manifest
-        .staged_temps
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (temp_key, temp_entry) in &staged_keys {
-        #[cfg(unix)]
-        {
-            if let Some((parent_dir, temp_leaf)) =
-                open_confined_parent_dir(abs_root, canonical_root, Path::new(temp_key), false)?
-            {
-                if let Some(st) = parent_dir.fstatat_nofollow(&temp_leaf)? {
-                    if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
-                        return Err(GeneratedError::SymlinkEscape {
-                            path: parent_dir.path.join(&temp_leaf),
-                        });
-                    }
-                    if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
-                        unrenamed_targets.insert(temp_entry.target_key.clone());
-                    }
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let rel_path = Path::new(temp_key);
-            if let Some(full_temp_path) =
-                ensure_confined_parent_dirs(abs_root, canonical_root, rel_path, false)?
-            {
-                if fs::symlink_metadata(&full_temp_path).is_ok_and(|m| m.is_file()) {
-                    unrenamed_targets.insert(temp_entry.target_key.clone());
-                }
-            }
-        }
-    }
-
     let keys: Vec<String> = manifest
         .files
         .iter()
@@ -2850,20 +2831,20 @@ fn reconcile_interrupted_state(
         };
 
         if entry.uncommitted_create {
-            match disk_sha {
-                Some(ref sha) if sha == pending && !unrenamed_targets.contains(&key) => {
-                    if let Some(m) = manifest.files.get_mut(&key) {
-                        m.sha256 = pending.clone();
-                        m.pending_sha256 = None;
-                        m.uncommitted_create = false;
-                    }
-                    dirty = true;
-                }
-                _ => {
-                    manifest.files.remove(&key);
-                    dirty = true;
-                }
+            // A proposal or stale staging identity cannot prove final publication:
+            // an unlinked inode may be reused with the same content. Only an entry
+            // durably committed by the publisher establishes new-file ownership.
+            if disk_sha.is_some() {
+                record_conflict_into(
+                    conflicts,
+                    &key,
+                    &abs_root.join(&key),
+                    ConflictKind::UnmanifestedExistingFile,
+                    Some("interrupted create has insufficient final-destination ownership evidence; existing file preserved".to_owned()),
+                );
             }
+            manifest.files.remove(&key);
+            dirty = true;
         } else {
             match disk_sha {
                 Some(ref sha) if sha == pending => {
@@ -3347,7 +3328,10 @@ mod tests {
     use std::collections::VecDeque;
     use tempfile::tempdir;
 
+    type SyncDirObserver = Box<dyn FnMut(usize)>;
+
     thread_local! {
+        static SYNC_DIR_OBSERVER: RefCell<Option<SyncDirObserver>> = RefCell::new(None);
         static INJECTED_SYNC_DIR_CALLS: Cell<usize> = const { Cell::new(0) };
         static FAIL_SYNC_DIR_ON_CALL: Cell<Option<usize>> = const { Cell::new(None) };
         static FAIL_SYNC_ALL_ON_CALL: Cell<Option<usize>> = const { Cell::new(None) };
@@ -3380,6 +3364,11 @@ mod tests {
             let next = c.get() + 1;
             c.set(next);
             next
+        });
+        SYNC_DIR_OBSERVER.with(|observer| {
+            if let Some(observer) = observer.borrow_mut().as_mut() {
+                observer(call);
+            }
         });
         if FAIL_SYNC_DIR_ON_CALL.with(|f| f.get()) == Some(call) {
             return Err(GeneratedError::Io(std::io::Error::other(format!(
@@ -3419,6 +3408,7 @@ mod tests {
 
     impl Drop for SyncInjectionGuard {
         fn drop(&mut self) {
+            SYNC_DIR_OBSERVER.with(|observer| observer.borrow_mut().take());
             INJECTED_SYNC_DIR_CALLS.with(|c| c.set(0));
             FAIL_SYNC_DIR_ON_CALL.with(|f| f.set(None));
             FAIL_SYNC_ALL_ON_CALL.with(|f| f.set(None));
@@ -3446,6 +3436,134 @@ mod tests {
             }
         }
         total
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn abort_cleanup_preserves_changed_content_on_created_inode() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let temp_leaf = ".statememory-tmp-abort-1";
+        let temp_rel = Path::new(temp_leaf);
+        let (parent, _) = open_confined_parent_dir(root, root, temp_rel, false)
+            .unwrap()
+            .unwrap();
+        let (mut file, stat) = parent.create_exclusive_at(temp_leaf, 0o600).unwrap();
+        file.write_all(b"owned bytes").unwrap();
+        file.sync_all().unwrap();
+        let mut state = ExclusiveCreationState::Created {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            parent_dev: parent.dev,
+            parent_ino: parent.ino,
+        };
+        fs::write(root.join(temp_leaf), b"human bytes").unwrap();
+        assert_eq!(
+            fs::metadata(root.join(temp_leaf)).unwrap().ino(),
+            stat.st_ino
+        );
+        assert!(!safe_unlink_created_temp(
+            root,
+            root,
+            temp_rel,
+            temp_leaf,
+            &compute_sha256(b"owned bytes"),
+            &mut state
+        )
+        .unwrap());
+        assert_eq!(fs::read(root.join(temp_leaf)).unwrap(), b"human bytes");
+
+        // Exercise the actual abort caller as well: preservation must survive the
+        // rollback journal and be reported, rather than merely skipping unlink.
+        let mut session = GeneratedSession::open(root).unwrap();
+        session
+            .stage_file(
+                Path::new("new.md"),
+                b"owned bytes",
+                "note:new",
+                "core",
+                "2026-11-27T00:00:00Z",
+                false,
+            )
+            .unwrap();
+        let mut prepared = PreparedWrite {
+            write: session.staged_writes.pop().unwrap(),
+            staging_nonce: "abort-1".to_owned(),
+            temp_rel: temp_rel.to_path_buf(),
+            temp_rel_key: temp_leaf.to_owned(),
+            temp_leaf: temp_leaf.to_owned(),
+            parent_dev: parent.dev,
+            parent_ino: parent.ino,
+            creation_state: state,
+        };
+        session.abort_pending_writes(std::slice::from_mut(&mut prepared), &BTreeMap::new());
+        assert!(session
+            .manifest()
+            .preserved_temp_artifacts
+            .contains_key(temp_leaf));
+        assert!(session.commit().unwrap().iter().any(|conflict| {
+            conflict.relative_path == temp_leaf
+                && conflict.kind == ConflictKind::AmbiguousStagedTempFile
+        }));
+        assert!(GeneratedManifest::load(root)
+            .unwrap()
+            .preserved_temp_artifacts
+            .contains_key(temp_leaf));
+        safe_purge_generated_root_locked(root).unwrap();
+        assert_eq!(fs::read(root.join(temp_leaf)).unwrap(), b"human bytes");
+    }
+
+    #[test]
+    fn new_publication_is_durably_committed_before_next_publication() {
+        let fixture = tempdir().unwrap();
+        let root = fixture.path().join("Generated");
+        let mut session = GeneratedSession::open(&root).unwrap();
+        for name in ["a.md", "b.md"] {
+            session
+                .stage_file(
+                    Path::new(name),
+                    b"generated content",
+                    "note:new",
+                    "core",
+                    "2026-11-27T00:00:00Z",
+                    false,
+                )
+                .unwrap();
+        }
+        let observed = std::rc::Rc::new(Cell::new(false));
+        let seen = observed.clone();
+        let journal_path = root.join(MANIFEST_FILENAME);
+        {
+            let _guard = SyncInjectionGuard::fail_sync_dir_on(usize::MAX);
+            SYNC_DIR_OBSERVER.with(|observer| {
+                *observer.borrow_mut() = Some(Box::new(move |call| {
+                    // 1 proposal, 2 Synced registration, 3 first target directory,
+                    // 4 first committed entry save. At 5 (second publication), the
+                    // first save's directory sync has already returned successfully.
+                    if call == 5 {
+                        let manifest: GeneratedManifest =
+                            serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+                        assert!(!manifest.files["a.md"].uncommitted_create);
+                        assert!(manifest.files["a.md"].pending_sha256.is_none());
+                        assert!(manifest.files["b.md"].uncommitted_create);
+                        assert!(manifest.files["b.md"].pending_sha256.is_some());
+                        seen.set(true);
+                    }
+                }));
+            });
+            assert!(session.commit().unwrap().is_empty());
+        }
+        assert!(
+            observed.get(),
+            "publication checkpoint must have been observed"
+        );
+        let reopened = GeneratedSession::open(&root).unwrap();
+        for name in ["a.md", "b.md"] {
+            assert!(reopened
+                .manifest()
+                .is_file_owned_and_unmodified(&root, Path::new(name)));
+        }
+        assert!(reopened.commit().unwrap().is_empty());
     }
 
     #[test]
