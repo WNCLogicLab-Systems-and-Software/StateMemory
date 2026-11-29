@@ -409,6 +409,29 @@ pub fn put_v2_state_conn(
     observed_at: &str,
     state: &Value,
 ) -> Result<(), StorageError> {
+    write_v2_state_conn(connection, state_type, subject, observed_at, state, true)
+}
+
+/// Refresh a payload after the observation layer has determined that only
+/// ignored dynamic fields changed. Do not advance the semantic change clock.
+pub(crate) fn refresh_v2_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+    observed_at: &str,
+    state: &Value,
+) -> Result<(), StorageError> {
+    write_v2_state_conn(connection, state_type, subject, observed_at, state, false)
+}
+
+fn write_v2_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+    observed_at: &str,
+    state: &Value,
+    semantic_change: bool,
+) -> Result<(), StorageError> {
     validate_v2_label_text(state_type)
         .map_err(|_| StorageError::Invalid("invalid V2 state type"))?;
     validate_v2_subject_text(subject)
@@ -432,7 +455,8 @@ pub fn put_v2_state_conn(
             observed_at = excluded.observed_at,
             state_json = excluded.state_json,
             state_hash = excluded.state_hash,
-            last_changed_at = excluded.last_changed_at,
+            last_changed_at = CASE WHEN ? THEN excluded.last_changed_at
+                                   ELSE v2_states.last_changed_at END,
             last_verified_at = excluded.last_verified_at,
             attribution_profile = excluded.attribution_profile,
             attribution_status = excluded.attribution_status
@@ -448,6 +472,7 @@ pub fn put_v2_state_conn(
             observed_at,
             attr.profile_str(),
             attr.status_str(),
+            semantic_change,
         ],
     )?;
     Ok(())

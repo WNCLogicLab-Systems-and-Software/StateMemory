@@ -1,7 +1,7 @@
 use crate::storage::{open_database_read_write, StorageError};
 use crate::v2_storage::{
     delete_v2_state_conn, get_v2_state_conn, put_v2_state_conn, record_v2_event_conn,
-    touch_v2_state_verified_conn, NewV2Event,
+    refresh_v2_state_conn, touch_v2_state_verified_conn, NewV2Event,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Map, Value};
@@ -69,7 +69,7 @@ pub fn record_v2_observation_tx(
 
     if let Some(previous_state) = &previous {
         if comparable(previous_state, ignored_fields) == comparable(state, ignored_fields) {
-            put_v2_state_conn(conn, state_type, subject, observed_at, state)?;
+            refresh_v2_state_conn(conn, state_type, subject, observed_at, state)?;
             return Ok(V2ObservationResult {
                 changed: false,
                 event_id: None,
@@ -275,6 +275,78 @@ mod tests {
                 .unwrap()
                 .unwrap()["temperature_millicelsius"],
             47000
+        );
+        let records = crate::v2_storage::list_v2_states(&database, "core-thermal").unwrap();
+        let record = &records[0];
+        assert_eq!(record.observed_at, "2026-09-20T19:41:00Z");
+        assert_eq!(
+            record.first_observed_at.as_deref(),
+            Some("2026-09-20T19:40:00Z")
+        );
+        assert_eq!(
+            record.last_changed_at.as_deref(),
+            Some("2026-09-20T19:40:00Z")
+        );
+        assert_eq!(
+            record.last_verified_at.as_deref(),
+            Some("2026-09-20T19:41:00Z")
+        );
+
+        // An identical observation advances verification, not the change clock.
+        let unchanged = record_v2_observation(
+            &database,
+            "core-thermal",
+            "thermal:thermal_zone0",
+            &second,
+            "2026-09-20T19:42:00Z",
+            "system",
+            "core_state_discovered",
+            "core_state_changed",
+            "statememory-v2-core",
+            &["temperature_millicelsius"],
+        )
+        .unwrap();
+        assert!(!unchanged.changed);
+        assert_eq!(v2_current_revision(&database).unwrap(), revision);
+        let records = crate::v2_storage::list_v2_states(&database, "core-thermal").unwrap();
+        assert_eq!(
+            records[0].last_changed_at.as_deref(),
+            Some("2026-09-20T19:40:00Z")
+        );
+        assert_eq!(
+            records[0].last_verified_at.as_deref(),
+            Some("2026-09-20T19:42:00Z")
+        );
+
+        // A semantic field change still updates the change clock and history.
+        let changed = record_v2_observation(
+            &database,
+            "core-thermal",
+            "thermal:thermal_zone0",
+            &json!({"type": "acpitz", "temperature_millicelsius": 47000}),
+            "2026-09-20T19:43:00Z",
+            "system",
+            "core_state_discovered",
+            "core_state_changed",
+            "statememory-v2-core",
+            &["temperature_millicelsius"],
+        )
+        .unwrap();
+        assert!(changed.changed);
+        assert_eq!(v2_current_revision(&database).unwrap(), revision + 1);
+        let records = crate::v2_storage::list_v2_states(&database, "core-thermal").unwrap();
+        let record = &records[0];
+        assert_eq!(
+            record.first_observed_at.as_deref(),
+            Some("2026-09-20T19:40:00Z")
+        );
+        assert_eq!(
+            record.last_changed_at.as_deref(),
+            Some("2026-09-20T19:43:00Z")
+        );
+        assert_eq!(
+            record.last_verified_at.as_deref(),
+            Some("2026-09-20T19:43:00Z")
         );
     }
 
