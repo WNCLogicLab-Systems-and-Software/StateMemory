@@ -96,7 +96,7 @@ Record the documentation-only 02D closure separately. Begin Assignment 03A using
 
 ## Production restrictions
 
-Do not modify the production binary, database, config, systemd units/timer, runtime sockets, `~/Knowledge/LogicLab`, backups, BEAR/AIOS, or `demo_vault/`. Development only under `/home/dad/Projects/logiclab-statememory-dev` with `STATEMEMORY_DEV=1 STATEMEMORY_ISOLATED=1` and synthetic fixtures. No `sudo`, no merge to `main`, no release, no license decision. See `AGENTS.md`.
+Do not modify the production binary, database, config, systemd units/timer, runtime sockets, `~/Knowledge/LogicLab`, backups, BEAR/AIOS, or `demo_vault/`. Development only under `~/Projects/logiclab-statememory-dev` with `STATEMEMORY_DEV=1 STATEMEMORY_ISOLATED=1` and synthetic fixtures. No `sudo`, no merge to `main`, no release, no license decision. See `AGENTS.md`.
 
 Production evidence after qualification: binary SHA-256 `861408e42f14447209709f0bc347044d9a4b393d85351c41cac2bcf045ca65d9` (`size=5223096`, `mtime=1791317427`) unchanged; observer service and scan timer `active`; `~/Knowledge/LogicLab` `mtime=1795677353` unchanged; `demo_vault/` clean in git.
 

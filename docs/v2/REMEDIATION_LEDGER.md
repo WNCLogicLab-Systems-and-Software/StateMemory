@@ -15,7 +15,7 @@
 
 This ledger tracks the targeted engineering closure for StateMemory V2 against the canonical 17 independent review findings (DP-01 through DP-17). The canonical finding identifiers and titles authorized by WNC LogicLab Systems Intelligence are permanently maintained.
 
-All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch `develop/developer-preview`. The operational production daemon, live database, systemd units, and live Obsidian vault remain 100% protected and untouched.
+All work is conducted in `~/Projects/logiclab-statememory-dev` on branch `develop/developer-preview`. The operational production daemon, live database, systemd units, and live Obsidian vault remain 100% protected and untouched.
 
 ---
 
@@ -73,7 +73,7 @@ All work is conducted in `/home/dad/Projects/logiclab-statememory-dev` on branch
 ### DP-06 — Insufficient production path isolation
 - **Canonical Finding**: Development commands, test suites, and subcommands must strictly prevent accidental access or modification of live production databases, services, or vaults.
 - **Remediation**:
-  - `v2/src/config.rs`: `assert_dev_isolation` and `is_production_path` detect and reject any execution pointing to `/home/dad/.local/state/logiclab/statememory/statememory.db`, `/run/user/1000/logiclab/statememory/`, or `/home/dad/Knowledge/LogicLab`.
+  - `v2/src/config.rs`: `assert_dev_isolation` and `is_production_path` detect and reject any execution pointing to `~/.local/state/logiclab/statememory/statememory.db`, `$XDG_RUNTIME_DIR/logiclab/statememory/`, or `~/Knowledge/LogicLab`.
   - Wired into `scan`, `reconcile`, `observe`, `purge`, `restore`, and `vault-init`.
 - **Status**: **VERIFIED**
 - **Verification Evidence**: Verified by negative path isolation tests and live production daemon inspection.
