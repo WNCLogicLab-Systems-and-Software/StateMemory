@@ -60,7 +60,7 @@ pub fn list_events_with_profiles(
                     attribution_profile, attribution_status
              FROM events WHERE attribution_status = 'resolved'
                AND attribution_profile IN (SELECT value FROM json_each(?))
-             ORDER BY occurred_at DESC, id DESC LIMIT ?",
+             ORDER BY sm_time(occurred_at) DESC, id DESC LIMIT ?",
         )?;
         let rows = statement.query_map(
             params![scope, limit.min(i64::MAX as usize) as i64],
@@ -68,48 +68,24 @@ pub fn list_events_with_profiles(
         )?;
         return Ok(rows.collect::<Result<Vec<_>, _>>()?);
     }
-    let sql = if profiles.is_some() {
-        format!(
-            "
-            SELECT id, occurred_at, recorded_at, event_type, category, subject,
-                   source, observation_type, confidence, before_state, after_state, details,
-                   {attr_select}
-            FROM events
-            ORDER BY occurred_at DESC, id DESC
-            "
-        )
-    } else {
-        format!(
-            "
-            SELECT id, occurred_at, recorded_at, event_type, category, subject,
-                   source, observation_type, confidence, before_state, after_state, details,
-                   {attr_select}
-            FROM events
-            ORDER BY occurred_at DESC, id DESC
-            LIMIT ?
-            "
-        )
-    };
+    let scope = profiles
+        .map(|profs| serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
+    let sql = format!(
+        "SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                source, observation_type, confidence, before_state, after_state, details,
+                {attr_select}
+         FROM events
+         WHERE (?1 IS NULL OR sm_v1_profile(event_type, category, source)
+                IN (SELECT value FROM json_each(?1)))
+         ORDER BY sm_time(occurred_at) DESC, id DESC LIMIT ?2"
+    );
     let mut statement = connection.prepare(&sql)?;
-    let mut events = Vec::new();
-    if let Some(profs) = profiles {
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let event = decode_event_row(row)?;
-            if event.attribution.is_visible_in_ordinary_view(profs) {
-                events.push(event);
-                if events.len() >= limit {
-                    break;
-                }
-            }
-        }
-    } else {
-        let rows = statement.query_map(params![limit as i64], decode_event_row)?;
-        for row in rows {
-            events.push(row?);
-        }
-    }
-    Ok(events)
+    let rows = statement.query_map(
+        params![scope, limit.min(i64::MAX as usize) as i64],
+        decode_event_row,
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 pub fn list_events_for_date(
@@ -140,28 +116,27 @@ pub fn list_events_for_date_with_profiles(
              FROM events WHERE substr(occurred_at, 1, 10) = ?
                AND attribution_status = 'resolved'
                AND attribution_profile IN (SELECT value FROM json_each(?))
-             ORDER BY occurred_at ASC, id ASC",
+             ORDER BY sm_time(occurred_at) ASC, id ASC",
         )?;
         let rows = statement.query_map(params![local_date, scope], decode_event_row)?;
         return Ok(rows.collect::<Result<Vec<_>, _>>()?);
     }
+    let scope = profiles
+        .map(|profs| serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
     let sql = format!(
-        "
-        SELECT id, occurred_at, recorded_at, event_type, category, subject,
-               source, observation_type, confidence, before_state, after_state, details,
-               {attr_select}
-        FROM events
-        WHERE substr(occurred_at, 1, 10) = ?
-        ORDER BY occurred_at ASC, id ASC
-        "
+        "SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                source, observation_type, confidence, before_state, after_state, details,
+                {attr_select}
+         FROM events
+         WHERE substr(occurred_at, 1, 10) = ?1
+           AND (?2 IS NULL OR sm_v1_profile(event_type, category, source)
+                IN (SELECT value FROM json_each(?2)))
+         ORDER BY sm_time(occurred_at) ASC, id ASC"
     );
     let mut statement = connection.prepare(&sql)?;
-    let rows = statement.query_map(params![local_date], decode_event_row)?;
-    let mut events = rows.collect::<Result<Vec<_>, _>>()?;
-    if let Some(profs) = profiles {
-        events.retain(|event| event.attribution.is_visible_in_ordinary_view(profs));
-    }
-    Ok(events)
+    let rows = statement.query_map(params![local_date, scope], decode_event_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 pub fn list_events_by_types(
@@ -199,7 +174,7 @@ pub fn list_events_by_types_with_profiles(
              FROM events WHERE event_type IN (SELECT value FROM json_each(?))
                AND attribution_status = 'resolved'
                AND attribution_profile IN (SELECT value FROM json_each(?))
-             ORDER BY occurred_at DESC, id DESC LIMIT ?",
+             ORDER BY sm_time(occurred_at) DESC, id DESC LIMIT ?",
         )?;
         let rows = statement.query_map(
             params![types, scope, limit.min(i64::MAX as usize) as i64],
@@ -207,52 +182,25 @@ pub fn list_events_by_types_with_profiles(
         )?;
         return Ok(rows.collect::<Result<Vec<_>, _>>()?);
     }
-    let placeholders = std::iter::repeat("?")
-        .take(event_types.len())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let limit_clause = if profiles.is_some() { "" } else { "LIMIT ?" };
+    let scope = profiles
+        .map(|profs| serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
+    let types = serde_json::to_string(event_types)?;
     let sql = format!(
-        "
-        SELECT id, occurred_at, recorded_at, event_type, category, subject,
-               source, observation_type, confidence, before_state, after_state, details,
-               {attr_select}
-        FROM events
-        WHERE event_type IN ({placeholders})
-        ORDER BY occurred_at DESC, id DESC
-        {limit_clause}
-        "
+        "SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                source, observation_type, confidence, before_state, after_state, details,
+                {attr_select}
+         FROM events WHERE event_type IN (SELECT value FROM json_each(?1))
+           AND (?2 IS NULL OR sm_v1_profile(event_type, category, source)
+                IN (SELECT value FROM json_each(?2)))
+         ORDER BY sm_time(occurred_at) DESC, id DESC LIMIT ?3"
     );
-
     let mut statement = connection.prepare(&sql)?;
-    let mut values = event_types
-        .iter()
-        .map(|value| value as &dyn rusqlite::ToSql)
-        .collect::<Vec<_>>();
-    let limit_value = limit as i64;
-    if profiles.is_none() {
-        values.push(&limit_value);
-    }
-
-    let mut events = Vec::new();
-    if let Some(profs) = profiles {
-        let mut rows = statement.query(values.as_slice())?;
-        while let Some(row) = rows.next()? {
-            let event = decode_event_row(row)?;
-            if event.attribution.is_visible_in_ordinary_view(profs) {
-                events.push(event);
-                if events.len() >= limit {
-                    break;
-                }
-            }
-        }
-    } else {
-        let rows = statement.query_map(values.as_slice(), decode_event_row)?;
-        for row in rows {
-            events.push(row?);
-        }
-    }
-    Ok(events)
+    let rows = statement.query_map(
+        params![types, scope, limit.min(i64::MAX as usize) as i64],
+        decode_event_row,
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 pub fn summarize_history(database_path: &Path) -> Result<HistorySummary, StorageError> {
@@ -272,19 +220,19 @@ pub fn summarize_history_with_profiles(
         FROM events
         WHERE (?1 IS NULL OR (attribution_status = 'resolved'
             AND attribution_profile IN (SELECT value FROM json_each(?1))))
-        ORDER BY occurred_at ASC, id ASC
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         "
     } else {
         "
         SELECT occurred_at, event_type, category, observation_type, source,
                NULL AS attribution_profile, NULL AS attribution_status
         FROM events
-        WHERE ?1 IS NULL
-        ORDER BY occurred_at ASC, id ASC
+        WHERE (?1 IS NULL OR sm_v1_profile(event_type, category, source)
+            IN (SELECT value FROM json_each(?1)))
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         "
     };
     let scope = profiles
-        .filter(|_| has_attribution)
         .map(|profs| serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
         .transpose()?;
     let mut statement = connection.prepare(sql)?;

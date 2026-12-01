@@ -94,6 +94,8 @@ pub type StorageResult<T> = Result<T, StorageError>;
 pub fn open_database_read_only(database_path: &Path) -> StorageResult<Connection> {
     let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
+    crate::chronology::register(&connection)?;
+    crate::attribution::register_history_functions(&connection)?;
     connection.pragma_update(None, "query_only", "ON")?;
     Ok(connection)
 }
@@ -101,6 +103,8 @@ pub fn open_database_read_only(database_path: &Path) -> StorageResult<Connection
 pub fn open_database_read_write(database_path: &Path) -> StorageResult<Connection> {
     let connection = Connection::open(database_path)?;
     connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
+    crate::chronology::register(&connection)?;
+    crate::attribution::register_history_functions(&connection)?;
     Ok(connection)
 }
 

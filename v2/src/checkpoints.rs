@@ -266,7 +266,7 @@ pub fn latest_project_checkpoint(
               AND CASE WHEN json_valid(evidence_json) THEN
                   json_extract(evidence_json, '$.provenance_scope')
                   ELSE NULL END = 'developer-resolved-v1'
-            ORDER BY datetime(observed_at) DESC, id DESC
+            ORDER BY sm_time(observed_at) DESC, id DESC
             LIMIT 1
             ",
             params![project_id],
@@ -401,8 +401,8 @@ pub fn first_project_checkpoint_after(
                   json_extract(evidence_json, '$.provenance_scope')
                   ELSE NULL END = 'developer-resolved-v1'
               AND subject = ?
-              AND datetime(observed_at) > datetime(?)
-            ORDER BY datetime(observed_at) ASC, id ASC
+              AND sm_time(observed_at) > sm_time(?)
+            ORDER BY sm_time(observed_at) ASC, id ASC
             LIMIT 1
             ",
             params![project_id, after],

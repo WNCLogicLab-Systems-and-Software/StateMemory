@@ -299,3 +299,44 @@ pub fn classify_v2_checkpoint(checkpoint_type: &str) -> Attribution {
         _ => Attribution::unresolved(),
     }
 }
+
+/// Classify legacy history before payload decoding and before limited selection.
+/// Reuse the canonical attribution rules; malformed structural fields fail closed.
+pub(crate) fn register_history_functions(
+    connection: &rusqlite::Connection,
+) -> rusqlite::Result<()> {
+    use rusqlite::{functions::FunctionFlags, types::ValueRef};
+    for (name, classify) in [
+        (
+            "sm_v1_profile",
+            classify_v1_event as fn(&str, &str, &str) -> Attribution,
+        ),
+        (
+            "sm_v2_profile",
+            classify_v2_event as fn(&str, &str, &str) -> Attribution,
+        ),
+    ] {
+        connection.create_scalar_function(
+            name,
+            3,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_INNOCUOUS,
+            move |context| {
+                let text = |index| match context.get_raw(index) {
+                    ValueRef::Text(bytes) => std::str::from_utf8(bytes).ok(),
+                    _ => None,
+                };
+                Ok(match (text(0), text(1), text(2)) {
+                    (Some(event), Some(category), Some(source)) => {
+                        classify(event, category, source)
+                            .profile
+                            .map(|p| p.as_str().to_owned())
+                    }
+                    _ => None,
+                })
+            },
+        )?;
+    }
+    Ok(())
+}

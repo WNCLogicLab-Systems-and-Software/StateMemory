@@ -1,6 +1,5 @@
 use crate::storage::{open_database_read_only, StorageError};
 use crate::v2_protocol::validate_v2_subject_text;
-use chrono::{DateTime, FixedOffset};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fmt;
@@ -208,19 +207,12 @@ fn derive_incidents(
     Ok(incidents)
 }
 
-fn parse_timestamp(value: &str) -> Result<DateTime<FixedOffset>, IncidentError> {
-    DateTime::parse_from_rfc3339(value)
-        .map_err(|_| IncidentError::Invalid("invalid incident timestamp"))
+fn parse_timestamp(value: &str) -> Result<crate::chronology::Timestamp, IncidentError> {
+    crate::chronology::parse(value).ok_or(IncidentError::Invalid("invalid incident timestamp"))
 }
 
 fn compare_timestamp(left: &str, right: &str) -> std::cmp::Ordering {
-    match (
-        DateTime::parse_from_rfc3339(left),
-        DateTime::parse_from_rfc3339(right),
-    ) {
-        (Ok(left), Ok(right)) => left.cmp(&right),
-        _ => left.cmp(right),
-    }
+    crate::chronology::parse(left).cmp(&crate::chronology::parse(right))
 }
 
 fn load_checkpoints(
@@ -239,7 +231,7 @@ fn load_checkpoints(
           AND CASE WHEN json_valid(evidence_json) THEN
               json_extract(evidence_json, '$.provenance_scope')
               ELSE NULL END = 'developer-resolved-v1'
-        ORDER BY datetime(observed_at) ASC, id ASC
+        ORDER BY sm_time(observed_at) ASC, id ASC
         ",
     )?;
     let rows = statement.query_map(params![project_id], |row| {
@@ -271,7 +263,7 @@ fn load_outcomes(
           AND category = 'project'
           AND subject = ?
           AND source = 'statememory-v2-project-outcome'
-        ORDER BY datetime(occurred_at) ASC, id ASC
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         ",
     )?;
     let rows = statement.query_map(params![project_id], |row| {

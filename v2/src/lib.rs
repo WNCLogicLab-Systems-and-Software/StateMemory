@@ -11,6 +11,7 @@ pub mod bear_ingest;
 pub mod bear_views;
 pub mod bounded_process;
 pub mod checkpoints;
+pub mod chronology;
 pub mod cli;
 pub mod collectors;
 pub mod computer_map;

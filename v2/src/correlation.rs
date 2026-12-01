@@ -4,7 +4,6 @@ use crate::checkpoints::{
 };
 use crate::profile::Profile;
 use crate::storage::{open_database_read_only, StorageError};
-use chrono::{DateTime, Duration, FixedOffset};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -503,12 +502,12 @@ fn list_relevant_v1_events(
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND datetime(occurred_at) > datetime(?)
+          AND sm_time(occurred_at) > sm_time(?)
           AND (
               (category = 'project' AND subject = ?)
               OR category = 'software'
           )
-        ORDER BY datetime(occurred_at) ASC, id ASC
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         LIMIT ?
         ",
     )?;
@@ -594,7 +593,7 @@ fn list_relevant_v2_events(
         FROM v2_events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND datetime(occurred_at) > datetime(?)
+          AND sm_time(occurred_at) > sm_time(?)
           AND event_type != 'project_checkpoint_recorded'
           AND event_type != 'project_outcome_observed'
           AND (
@@ -603,7 +602,7 @@ fn list_relevant_v2_events(
               OR source = 'statememory-v2-developer'
               OR source = 'statememory-v2-core'
           )
-        ORDER BY datetime(occurred_at) ASC, id ASC
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         LIMIT ?
         ",
     )?;
@@ -663,11 +662,16 @@ fn build_pre_failure_window(
     minutes: u64,
     profiles: &[Profile],
 ) -> Result<PreFailureEvidenceWindow, CorrelationError> {
-    let failure_time = DateTime::parse_from_rfc3339(&failure.occurred_at)
-        .map_err(|_| CorrelationError::Invalid("invalid failure boundary timestamp"))?;
+    let failure_time = crate::chronology::parse(&failure.occurred_at).ok_or(
+        CorrelationError::Invalid("invalid failure boundary timestamp"),
+    )?;
     let minutes_i64 = i64::try_from(minutes)
         .map_err(|_| CorrelationError::Invalid("pre-failure window is too large"))?;
-    let start_time = failure_time - Duration::minutes(minutes_i64);
+    let start_time = failure_time
+        .minutes_before(minutes_i64)
+        .ok_or(CorrelationError::Invalid(
+            "pre-failure window is out of range",
+        ))?;
     let start_at = start_time.to_rfc3339();
     let end_at = failure_time.to_rfc3339();
 
@@ -727,13 +731,13 @@ fn list_windowed_v1_events(
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND datetime(occurred_at) >= datetime(?)
-          AND datetime(occurred_at) < datetime(?)
+          AND sm_time(occurred_at) >= sm_time(?)
+          AND sm_time(occurred_at) < sm_time(?)
           AND (
               (category = 'project' AND subject = ?)
               OR category = 'software'
           )
-        ORDER BY datetime(occurred_at) DESC, id DESC
+        ORDER BY sm_time(occurred_at) DESC, id DESC
         LIMIT ?
         ",
     )?;
@@ -819,8 +823,8 @@ fn list_windowed_v2_events(
         FROM v2_events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND datetime(occurred_at) >= datetime(?)
-          AND datetime(occurred_at) < datetime(?)
+          AND sm_time(occurred_at) >= sm_time(?)
+          AND sm_time(occurred_at) < sm_time(?)
           AND event_type != 'project_checkpoint_recorded'
           AND event_type != 'project_outcome_observed'
           AND (
@@ -829,7 +833,7 @@ fn list_windowed_v2_events(
               OR source = 'statememory-v2-developer'
               OR source = 'statememory-v2-core'
           )
-        ORDER BY datetime(occurred_at) DESC, id DESC
+        ORDER BY sm_time(occurred_at) DESC, id DESC
         LIMIT ?
         ",
     )?;
@@ -944,13 +948,13 @@ fn list_recovery_v1_events(
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND datetime(occurred_at) > datetime(?)
-          AND datetime(occurred_at) < datetime(?)
+          AND sm_time(occurred_at) > sm_time(?)
+          AND sm_time(occurred_at) < sm_time(?)
           AND (
               (category = 'project' AND subject = ?)
               OR category = 'software'
           )
-        ORDER BY datetime(occurred_at) DESC, id DESC
+        ORDER BY sm_time(occurred_at) DESC, id DESC
         LIMIT ?
         ",
     )?;
@@ -1036,8 +1040,8 @@ fn list_recovery_v2_events(
         FROM v2_events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND datetime(occurred_at) > datetime(?)
-          AND datetime(occurred_at) < datetime(?)
+          AND sm_time(occurred_at) > sm_time(?)
+          AND sm_time(occurred_at) < sm_time(?)
           AND event_type != 'project_checkpoint_recorded'
           AND event_type != 'project_outcome_observed'
           AND (
@@ -1046,7 +1050,7 @@ fn list_recovery_v2_events(
               OR source = 'statememory-v2-developer'
               OR source = 'statememory-v2-core'
           )
-        ORDER BY datetime(occurred_at) DESC, id DESC
+        ORDER BY sm_time(occurred_at) DESC, id DESC
         LIMIT ?
         ",
     )?;
@@ -1119,14 +1123,14 @@ fn find_first_project_failure(
             "
             SELECT id, occurred_at, after_state
             FROM v2_events
-            WHERE datetime(occurred_at) > datetime(?)
+            WHERE sm_time(occurred_at) > sm_time(?)
               AND attribution_status = 'resolved'
               AND attribution_profile = 'developer'
               AND event_type = 'project_outcome_observed'
               AND category = 'project'
               AND subject = ?
               AND source = 'statememory-v2-project-outcome'
-            ORDER BY datetime(occurred_at) ASC, id ASC
+            ORDER BY sm_time(occurred_at) ASC, id ASC
             LIMIT 1
             ",
             params![after, project_id],
@@ -1434,9 +1438,7 @@ fn group_order(group_id: &str) -> u8 {
 }
 
 fn compare_timestamp_text(left: &str, right: &str) -> Ordering {
-    parse_time(left)
-        .cmp(&parse_time(right))
-        .then_with(|| left.cmp(right))
+    parse_time(left).cmp(&parse_time(right))
 }
 
 fn compare_optional_timestamps(left: &Option<String>, right: &Option<String>) -> Ordering {
@@ -1550,13 +1552,11 @@ fn compare_candidates(left: &DiagnosticCandidate, right: &DiagnosticCandidate) -
     left_time
         .cmp(&right_time)
         .then_with(|| left.source_stream.cmp(&right.source_stream))
-        .then_with(|| left.event_type.cmp(&right.event_type))
-        .then_with(|| left.subject.cmp(&right.subject))
         .then_with(|| left.event_id.cmp(&right.event_id))
 }
 
-fn parse_time(value: &str) -> Option<DateTime<FixedOffset>> {
-    DateTime::parse_from_rfc3339(value).ok()
+fn parse_time(value: &str) -> Option<crate::chronology::Timestamp> {
+    crate::chronology::parse(value)
 }
 
 fn parse_optional_json(value: Option<String>) -> Result<Option<Value>, CorrelationError> {

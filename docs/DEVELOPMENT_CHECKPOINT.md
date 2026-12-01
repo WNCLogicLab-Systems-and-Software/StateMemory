@@ -2,6 +2,9 @@
 
 ## Current candidate
 
+- Assignment 03A-C1 is owner-authorized for corrective implementation and local qualification only (2026-12-01). Protected 03A baseline: `572b5fb75a666456df32094476fbe97d557484aa`, tree `553a8f81612d0b35685db6fa65a2e14c8210e339`.
+- Shared chronology contract and limitations: [C1 chronology](v2/EVIDENCE_03A_C1_CHRONOLOGY.md). Exact candidate identity and fresh test/privacy evidence will be bound in the local C1 qualification package after verification. Chief of Staff review and owner acceptance remain pending; 03B remains gated.
+
 - Owner-accepted Assignment 02D source: `d1dc7e45d6dc1ecabdd42260f624c2e9f1deb440` (2026-11-29, accepted with documented limitations). See [acceptance record](v2/PRIVACY_02D_ACCEPTANCE.md).
 - Assignment 03A is authorized; any subsequent source changes are new, unqualified candidates.
 
