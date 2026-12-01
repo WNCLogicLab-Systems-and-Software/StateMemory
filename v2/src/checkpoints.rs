@@ -17,6 +17,7 @@ use std::fmt;
 use std::path::Path;
 
 const MAX_RUNTIME_EVIDENCE: usize = 128;
+const CHECKPOINT_PROVENANCE_SCOPE: &str = "developer-resolved-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointSuccessSource {
@@ -151,6 +152,7 @@ pub fn record_project_checkpoint(
     let git_head = project_git_head(&project_state);
 
     let evidence = json!({
+        "provenance_scope": CHECKPOINT_PROVENANCE_SCOPE,
         "project_state_hash": hash_json(&project_state)?,
         "project_environment_hash": project_environment
             .as_ref()
@@ -236,6 +238,7 @@ pub fn record_project_checkpoint(
     ))
 }
 
+/// Returns the latest provenance-qualified checkpoint, not an unqualified legacy baseline.
 pub fn latest_project_checkpoint(
     database_path: &Path,
     project_id: &str,
@@ -260,6 +263,9 @@ pub fn latest_project_checkpoint(
             FROM v2_checkpoints
             WHERE checkpoint_type = 'project' AND subject = ?
               AND attribution_status = 'resolved' AND attribution_profile = 'developer'
+              AND CASE WHEN json_valid(evidence_json) THEN
+                  json_extract(evidence_json, '$.provenance_scope')
+                  ELSE NULL END = 'developer-resolved-v1'
             ORDER BY datetime(observed_at) DESC, id DESC
             LIMIT 1
             ",
@@ -284,6 +290,7 @@ pub fn compare_project_to_checkpoint(
     database_path: &Path,
     checkpoint: &ProjectCheckpoint,
 ) -> Result<ProjectCheckpointDiff, CheckpointError> {
+    validate_checkpoint_evidence(&checkpoint.evidence, &checkpoint.evidence_hash)?;
     let project_id = &checkpoint.project_id;
     let current_project = get_developer_observed_state(database_path, "project", project_id)?;
     let current_environment =
@@ -361,6 +368,7 @@ pub fn compare_project_to_checkpoint(
     })
 }
 
+/// Returns the first provenance-qualified checkpoint after the requested time.
 pub fn first_project_checkpoint_after(
     database_path: &Path,
     project_id: &str,
@@ -389,6 +397,9 @@ pub fn first_project_checkpoint_after(
             FROM v2_checkpoints
             WHERE checkpoint_type = 'project'
               AND attribution_status = 'resolved' AND attribution_profile = 'developer'
+              AND CASE WHEN json_valid(evidence_json) THEN
+                  json_extract(evidence_json, '$.provenance_scope')
+                  ELSE NULL END = 'developer-resolved-v1'
               AND subject = ?
               AND datetime(observed_at) > datetime(?)
             ORDER BY datetime(observed_at) ASC, id ASC
@@ -416,6 +427,9 @@ pub fn get_project_checkpoint(
             FROM v2_checkpoints
             WHERE checkpoint_id = ? AND checkpoint_type = 'project'
               AND attribution_status = 'resolved' AND attribution_profile = 'developer'
+              AND CASE WHEN json_valid(evidence_json) THEN
+                  json_extract(evidence_json, '$.provenance_scope')
+                  ELSE NULL END = 'developer-resolved-v1'
             ",
             params![checkpoint_id],
             decode_checkpoint_row,
@@ -501,6 +515,23 @@ fn runtime_label(entry: &Value) -> Value {
     })
 }
 
+// A marker records the writer contract, not cryptographic proof of collection or consent.
+// The hash detects accidental evidence mismatch; it is not an authentication mechanism.
+fn validate_checkpoint_evidence(
+    evidence: &Value,
+    evidence_hash: &str,
+) -> Result<(), CheckpointError> {
+    if evidence.get("provenance_scope").and_then(Value::as_str) != Some(CHECKPOINT_PROVENANCE_SCOPE)
+        || validate_v2_structural_object(evidence).is_err()
+        || hash_json(evidence)? != evidence_hash
+    {
+        return Err(CheckpointError::Invalid(
+            "checkpoint evidence provenance or integrity is unqualified",
+        ));
+    }
+    Ok(())
+}
+
 fn decode_checkpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectCheckpoint> {
     let evidence_json: String = row.get(7)?;
     let evidence = serde_json::from_str(&evidence_json).map_err(|error| {
@@ -508,6 +539,18 @@ fn decode_checkpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectChe
             evidence_json.len(),
             rusqlite::types::Type::Text,
             Box::new(error),
+        )
+    })?;
+
+    let evidence_hash: String = row.get(8)?;
+    validate_checkpoint_evidence(&evidence, &evidence_hash).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            7,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "checkpoint evidence provenance or integrity is unqualified",
+            )),
         )
     })?;
 
@@ -520,7 +563,7 @@ fn decode_checkpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectChe
         v1_revision: row.get(5)?,
         v2_revision: row.get(6)?,
         evidence,
-        evidence_hash: row.get(8)?,
+        evidence_hash,
     })
 }
 
@@ -674,6 +717,127 @@ mod tests {
         assert!(serialized.contains("runtime_evidence"));
         assert!(!serialized.contains("/usr/bin"));
         assert!(!serialized.contains("runtime:rustc"));
+    }
+
+    #[test]
+    fn checkpoint_provenance_excludes_legacy_before_selection_and_decode() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_project(&database);
+        let record = |observed_at: &str| {
+            record_project_checkpoint(
+                &database,
+                ProjectCheckpointRequest {
+                    project_id: "demo",
+                    observed_at,
+                    success_source: CheckpointSuccessSource::TestsPassed,
+                },
+            )
+            .unwrap()
+        };
+        let first = record("2026-09-20T20:05:00Z");
+        let mut legacy = record("2026-09-20T20:06:00Z");
+        let malformed = record("2026-09-20T20:07:00Z");
+        let later = record("2026-09-20T20:08:00Z");
+        assert_eq!(
+            first.evidence["provenance_scope"],
+            CHECKPOINT_PROVENANCE_SCOPE
+        );
+        legacy
+            .evidence
+            .as_object_mut()
+            .unwrap()
+            .remove("provenance_scope");
+        legacy.evidence["runtime_evidence"][0]["name"] = json!("synthetic-hidden-runtime");
+        legacy.evidence_hash = hash_json(&legacy.evidence).unwrap();
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute(
+                "UPDATE v2_checkpoints SET evidence_json=?, evidence_hash=? WHERE checkpoint_id=?",
+                params![
+                    legacy.evidence.to_string(),
+                    legacy.evidence_hash,
+                    legacy.checkpoint_id
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE v2_checkpoints SET evidence_json='not-json' WHERE checkpoint_id=?",
+                [&malformed.checkpoint_id],
+            )
+            .unwrap();
+        assert!(get_project_checkpoint(&database, &legacy.checkpoint_id)
+            .unwrap()
+            .is_none());
+        assert!(get_project_checkpoint(&database, &malformed.checkpoint_id)
+            .unwrap()
+            .is_none());
+        assert!(compare_project_to_checkpoint(&database, &legacy).is_err());
+        assert_eq!(
+            first_project_checkpoint_after(&database, "demo", &first.observed_at)
+                .unwrap()
+                .unwrap(),
+            later
+        );
+        assert_eq!(
+            latest_project_checkpoint(&database, "demo")
+                .unwrap()
+                .unwrap(),
+            later
+        );
+        // Move the qualified checkpoint outside ordinary visibility; legacy rows must not win.
+        connection
+            .execute(
+                "UPDATE v2_checkpoints SET attribution_status='unresolved' WHERE checkpoint_id=?",
+                [&later.checkpoint_id],
+            )
+            .unwrap();
+        assert_eq!(
+            latest_project_checkpoint(&database, "demo")
+                .unwrap()
+                .unwrap(),
+            first
+        );
+        let preserved: String = connection
+            .query_row(
+                "SELECT evidence_json FROM v2_checkpoints WHERE checkpoint_id=?",
+                [&legacy.checkpoint_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved, legacy.evidence.to_string());
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM v2_checkpoints", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn checkpoint_provenance_rejects_mismatched_qualified_evidence() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("statememory.db");
+        seed_project(&database);
+        let mut checkpoint = record_project_checkpoint(
+            &database,
+            ProjectCheckpointRequest {
+                project_id: "demo",
+                observed_at: "2026-09-20T20:05:00Z",
+                success_source: CheckpointSuccessSource::TestsPassed,
+            },
+        )
+        .unwrap();
+        checkpoint.evidence["git_head"] = json!(null);
+        assert!(compare_project_to_checkpoint(&database, &checkpoint).is_err());
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute(
+                "UPDATE v2_checkpoints SET evidence_json=? WHERE checkpoint_id=?",
+                params![checkpoint.evidence.to_string(), checkpoint.checkpoint_id],
+            )
+            .unwrap();
+        assert!(get_project_checkpoint(&database, &checkpoint.checkpoint_id).is_err());
+        assert!(latest_project_checkpoint(&database, "demo").is_err());
     }
 
     #[test]
