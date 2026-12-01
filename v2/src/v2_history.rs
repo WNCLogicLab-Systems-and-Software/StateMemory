@@ -44,17 +44,24 @@ pub fn summarize_v2_history_with_profiles(
         "
         SELECT occurred_at, event_type, category, source, attribution_profile, attribution_status
         FROM v2_events
+        WHERE (?1 IS NULL OR (attribution_status = 'resolved'
+            AND attribution_profile IN (SELECT value FROM json_each(?1))))
         ORDER BY occurred_at ASC, id ASC
         "
     } else {
         "
         SELECT occurred_at, event_type, category, source, NULL AS attribution_profile, NULL AS attribution_status
         FROM v2_events
+        WHERE ?1 IS NULL
         ORDER BY occurred_at ASC, id ASC
         "
     };
+    let scope = profiles
+        .filter(|_| has_attribution)
+        .map(|profs| serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
     let mut statement = connection.prepare(sql)?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([scope], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,

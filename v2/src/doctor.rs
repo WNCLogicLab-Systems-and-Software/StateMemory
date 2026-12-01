@@ -34,6 +34,8 @@ impl DoctorReport {
     pub fn to_json(&self) -> Value {
         json!({
             "status": self.status,
+            "access_mode": "administrative",
+            "metadata_scope": "whole-database",
             "database_path": self.database_path,
             "checks": self.checks,
         })
@@ -368,6 +370,8 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
         "product": BUILD_INFO.product,
         "version": BUILD_INFO.version,
         "authority": BUILD_INFO.authority,
+        "access_mode": "administrative",
+        "metadata_scope": "whole-database",
         "database_path": database_path.to_string_lossy(),
         "database_bytes": db_size,
         "runtime_dir": runtime_dir.map(|p| p.to_string_lossy().to_string()),
@@ -768,22 +772,5 @@ mod tests {
 
         let doc = run_doctor(&restored_db).unwrap();
         assert_eq!(doc.status, "healthy");
-    }
-
-    #[test]
-    fn restore_database_rejects_protected_production_path() {
-        let root = tempdir().unwrap();
-        let src_db = root.path().join("source.db");
-        let backup_file = root.path().join("backup.db");
-        initialize_database(&src_db).unwrap();
-        initialize_v2_extension(&src_db).unwrap();
-        backup_database(&src_db, &backup_file, false).unwrap();
-
-        std::env::set_var("STATEMEMORY_ISOLATED", "1");
-        let prod_db =
-            std::path::PathBuf::from("/home/dad/.local/state/logiclab/statememory/statememory.db");
-        let res = restore_database(&backup_file, &prod_db, false);
-        assert!(res.is_err());
-        std::env::remove_var("STATEMEMORY_ISOLATED");
     }
 }

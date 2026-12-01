@@ -532,7 +532,9 @@ fn validate_checkpoint_evidence(
     Ok(())
 }
 
-fn decode_checkpoint_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectCheckpoint> {
+pub(crate) fn decode_checkpoint_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ProjectCheckpoint> {
     let evidence_json: String = row.get(7)?;
     let evidence = serde_json::from_str(&evidence_json).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(

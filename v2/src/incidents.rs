@@ -229,20 +229,25 @@ fn load_checkpoints(
 ) -> Result<Vec<IncidentCheckpointRef>, IncidentError> {
     let mut statement = connection.prepare(
         "
-        SELECT checkpoint_id, observed_at, success_source
+        SELECT checkpoint_id, subject, observed_at, status, success_source,
+               v1_revision, v2_revision, evidence_json, evidence_hash
         FROM v2_checkpoints
         WHERE checkpoint_type = 'project'
           AND attribution_status = 'resolved' AND attribution_profile = 'developer'
           AND subject = ?
           AND status = 'known_good'
+          AND CASE WHEN json_valid(evidence_json) THEN
+              json_extract(evidence_json, '$.provenance_scope')
+              ELSE NULL END = 'developer-resolved-v1'
         ORDER BY datetime(observed_at) ASC, id ASC
         ",
     )?;
     let rows = statement.query_map(params![project_id], |row| {
+        let checkpoint = crate::checkpoints::decode_checkpoint_row(row)?;
         Ok(IncidentCheckpointRef {
-            checkpoint_id: row.get(0)?,
-            observed_at: row.get(1)?,
-            success_source: row.get(2)?,
+            checkpoint_id: checkpoint.checkpoint_id,
+            observed_at: checkpoint.observed_at,
+            success_source: checkpoint.success_source,
         })
     })?;
 

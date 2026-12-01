@@ -52,6 +52,22 @@ pub fn list_events_with_profiles(
     } else {
         "NULL AS attribution_profile, NULL AS attribution_status"
     };
+    if let Some(profs) = profiles.filter(|_| has_attribution) {
+        let scope = serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+        let mut statement = connection.prepare(
+            "SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                    source, observation_type, confidence, before_state, after_state, details,
+                    attribution_profile, attribution_status
+             FROM events WHERE attribution_status = 'resolved'
+               AND attribution_profile IN (SELECT value FROM json_each(?))
+             ORDER BY occurred_at DESC, id DESC LIMIT ?",
+        )?;
+        let rows = statement.query_map(
+            params![scope, limit.min(i64::MAX as usize) as i64],
+            decode_event_row,
+        )?;
+        return Ok(rows.collect::<Result<Vec<_>, _>>()?);
+    }
     let sql = if profiles.is_some() {
         format!(
             "
@@ -115,6 +131,20 @@ pub fn list_events_for_date_with_profiles(
     } else {
         "NULL AS attribution_profile, NULL AS attribution_status"
     };
+    if let Some(profs) = profiles.filter(|_| has_attribution) {
+        let scope = serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+        let mut statement = connection.prepare(
+            "SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                    source, observation_type, confidence, before_state, after_state, details,
+                    attribution_profile, attribution_status
+             FROM events WHERE substr(occurred_at, 1, 10) = ?
+               AND attribution_status = 'resolved'
+               AND attribution_profile IN (SELECT value FROM json_each(?))
+             ORDER BY occurred_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map(params![local_date, scope], decode_event_row)?;
+        return Ok(rows.collect::<Result<Vec<_>, _>>()?);
+    }
     let sql = format!(
         "
         SELECT id, occurred_at, recorded_at, event_type, category, subject,
@@ -159,6 +189,24 @@ pub fn list_events_by_types_with_profiles(
     } else {
         "NULL AS attribution_profile, NULL AS attribution_status"
     };
+    if let Some(profs) = profiles.filter(|_| has_attribution) {
+        let scope = serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+        let types = serde_json::to_string(event_types)?;
+        let mut statement = connection.prepare(
+            "SELECT id, occurred_at, recorded_at, event_type, category, subject,
+                    source, observation_type, confidence, before_state, after_state, details,
+                    attribution_profile, attribution_status
+             FROM events WHERE event_type IN (SELECT value FROM json_each(?))
+               AND attribution_status = 'resolved'
+               AND attribution_profile IN (SELECT value FROM json_each(?))
+             ORDER BY occurred_at DESC, id DESC LIMIT ?",
+        )?;
+        let rows = statement.query_map(
+            params![types, scope, limit.min(i64::MAX as usize) as i64],
+            decode_event_row,
+        )?;
+        return Ok(rows.collect::<Result<Vec<_>, _>>()?);
+    }
     let placeholders = std::iter::repeat("?")
         .take(event_types.len())
         .collect::<Vec<_>>()
@@ -222,6 +270,8 @@ pub fn summarize_history_with_profiles(
         SELECT occurred_at, event_type, category, observation_type, source,
                attribution_profile, attribution_status
         FROM events
+        WHERE (?1 IS NULL OR (attribution_status = 'resolved'
+            AND attribution_profile IN (SELECT value FROM json_each(?1))))
         ORDER BY occurred_at ASC, id ASC
         "
     } else {
@@ -229,11 +279,16 @@ pub fn summarize_history_with_profiles(
         SELECT occurred_at, event_type, category, observation_type, source,
                NULL AS attribution_profile, NULL AS attribution_status
         FROM events
+        WHERE ?1 IS NULL
         ORDER BY occurred_at ASC, id ASC
         "
     };
+    let scope = profiles
+        .filter(|_| has_attribution)
+        .map(|profs| serde_json::to_string(&profs.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
     let mut statement = connection.prepare(sql)?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([scope], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
