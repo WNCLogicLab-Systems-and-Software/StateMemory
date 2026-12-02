@@ -2213,10 +2213,10 @@ EOF
   # Linked-worktree metadata outside an authorized root must not be admitted
   # implicitly by qualification. Use a self-contained synthetic Git repository.
   mkdir -p "$TMP/shadow-projects/demo"
-  git init -q "$TMP/shadow-projects/demo"
+  git -c init.templateDir= init -q "$TMP/shadow-projects/demo"
   printf '[package]\nname = "synthetic-parity"\nversion = "0.1.0"\n' >"$TMP/shadow-projects/demo/Cargo.toml"
   git -C "$TMP/shadow-projects/demo" add Cargo.toml
-  git -C "$TMP/shadow-projects/demo" -c user.name=Synthetic -c user.email=synthetic@example.invalid commit -qm fixture
+  git -C "$TMP/shadow-projects/demo" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Synthetic -c user.email=synthetic@example.invalid commit -qm fixture
 
   run_step "V1 V2 shadow snapshot and presentation parity" \
     python3 - "$V2/tools/shadow_compare.py" "$BIN" "$TMP/shadow-projects" "$TMP/shadow" <<'PY'
