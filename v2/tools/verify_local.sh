@@ -2210,8 +2210,16 @@ EOF
     --database "$TMP/apt/statememory.db" \
     --summary || true
 
+  # Linked-worktree metadata outside an authorized root must not be admitted
+  # implicitly by qualification. Use a self-contained synthetic Git repository.
+  mkdir -p "$TMP/shadow-projects/demo"
+  git init -q "$TMP/shadow-projects/demo"
+  printf '[package]\nname = "synthetic-parity"\nversion = "0.1.0"\n' >"$TMP/shadow-projects/demo/Cargo.toml"
+  git -C "$TMP/shadow-projects/demo" add Cargo.toml
+  git -C "$TMP/shadow-projects/demo" -c user.name=Synthetic -c user.email=synthetic@example.invalid commit -qm fixture
+
   run_step "V1 V2 shadow snapshot and presentation parity" \
-    python3 - "$V2/tools/shadow_compare.py" "$BIN" "$ROOT" "$TMP/shadow" <<'PY'
+    python3 - "$V2/tools/shadow_compare.py" "$BIN" "$TMP/shadow-projects" "$TMP/shadow" <<'PY'
 import json
 from pathlib import Path
 import subprocess
@@ -2252,7 +2260,7 @@ PY
   run_step "Shadow campaign evidence accumulation" \
     python3 "$V2/tools/shadow_campaign.py" \
     --v2-binary "$BIN" \
-    --projects-root "$ROOT" \
+    --projects-root "$TMP/shadow-projects" \
     --workspace "$TMP/shadow-campaign" \
     --runs 2 \
     --interval-seconds 0 || true
@@ -2296,7 +2304,7 @@ print("unmet criteria correctly rejected")
 PY
 
   run_step "Shadow campaign resume preserves ledger" \
-    python3 - "$V2/tools/shadow_campaign.py" "$TMP/shadow-campaign" "$BIN" "$ROOT" <<'PY'
+    python3 - "$V2/tools/shadow_campaign.py" "$TMP/shadow-campaign" "$BIN" "$TMP/shadow-projects" <<'PY'
 import json
 from pathlib import Path
 import subprocess
