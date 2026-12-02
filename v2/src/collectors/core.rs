@@ -1904,7 +1904,7 @@ mod tests {
     #[test]
     fn filesystem_collector_classifies_mounts_without_storing_paths() {
         let text = "36 25 259:2 / / rw,relatime - ext4 /dev/nvme0n1p2 rw\n\
-40 36 8:1 / /run/media/dad/Backup rw,nosuid - ext4 /dev/sda1 rw\n\
+40 36 8:1 / /run/media/synthetic/Backup rw,nosuid - ext4 /dev/sda1 rw\n\
 41 36 0:28 / /run/user/1000 rw,nosuid - tmpfs tmpfs rw\n";
 
         let result = collect_filesystems_from_mountinfo(text);
@@ -1913,7 +1913,7 @@ mod tests {
         let serialized = preview_to_json(&[result]).to_string();
         assert!(serialized.contains("\"root\""));
         assert!(serialized.contains("\"removable\""));
-        assert!(!serialized.contains("/run/media/dad/Backup"));
+        assert!(!serialized.contains("/run/media/synthetic/Backup"));
         assert!(!serialized.contains("/dev/sda1"));
         assert!(!serialized.contains("/run/user/1000"));
     }
