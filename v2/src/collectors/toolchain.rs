@@ -42,6 +42,17 @@ pub fn collect_toolchain_context(
     database_path: &Path,
     mise_override: Option<&Path>,
 ) -> Result<ToolchainCollectorResult, StorageError> {
+    collect_toolchain_context_guarded(database_path, mise_override, || true)
+}
+
+pub fn collect_toolchain_context_guarded(
+    database_path: &Path,
+    mise_override: Option<&Path>,
+    mut guard: impl FnMut() -> bool,
+) -> Result<ToolchainCollectorResult, StorageError> {
+    if !guard() {
+        return Err(StorageError::Invalid("collection_policy_changed"));
+    }
     let coverage = list_collector_coverage(database_path)?;
     let projects_coverage = coverage
         .iter()
@@ -151,6 +162,9 @@ pub fn collect_toolchain_context(
 
     let mut mise_complete = true;
 
+    if !guard() {
+        return Err(StorageError::Invalid("collection_policy_changed"));
+    }
     match run_mise_ls(&mise, &home_dir(), false) {
         Ok(value) => match mise_evidence(&value, None) {
             Ok(mut items) => evidence.append(&mut items),
@@ -169,6 +183,9 @@ pub fn collect_toolchain_context(
 
     let mut queried_projects = 0_usize;
     for (project_id, project_state) in projects {
+        if !guard() {
+            return Err(StorageError::Invalid("collection_policy_changed"));
+        }
         let Some(project_path) = project_state.get("path").and_then(Value::as_str) else {
             complete = false;
             mise_complete = false;
@@ -194,6 +211,9 @@ pub fn collect_toolchain_context(
             break;
         }
 
+        if !guard() {
+            return Err(StorageError::Invalid("collection_policy_changed"));
+        }
         match run_mise_ls(&mise, &project_path, true) {
             Ok(value) => match mise_evidence(&value, Some(&project_id)) {
                 Ok(mut items) => evidence.append(&mut items),
@@ -211,6 +231,9 @@ pub fn collect_toolchain_context(
         }
     }
 
+    if !guard() {
+        return Err(StorageError::Invalid("collection_policy_changed"));
+    }
     if mise_complete {
         authoritative_state_types.insert("developer-toolchain-mise".to_owned());
         if projects_coverage.is_some_and(|record| record.coverage_status == CoverageStatus::Healthy)

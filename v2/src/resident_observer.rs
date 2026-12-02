@@ -313,46 +313,21 @@ impl ResidentObserver {
         paused: Option<&AtomicBool>,
         event_server: Option<&LiveEventServer>,
     ) -> Result<(), ResidentObserverError> {
-        let _ = CollectionAuthorizer::from_config(&self.config, false)?;
-        self.rebuild_watches()?;
-        let started = Instant::now();
-        // Separate from collector configuration: a queued collection can reload
-        // configuration before the corresponding projections have been refreshed.
+        // The constructor's cached configuration is not startup authority: another
+        // resident component may have recognized a policy change before run begins.
+        // Apply the current shared admission and invalidate projections even when
+        // stop was already requested, before installing any collector watches.
         let mut projected_revision = None;
+        if self.policy.is_some() {
+            self.apply_policy_transition(&mut projected_revision)?;
+        } else {
+            let _ = CollectionAuthorizer::from_config(&self.config, false)?;
+            self.rebuild_watches()?;
+        }
+        let started = Instant::now();
 
         while !stop.load(Ordering::Acquire) {
-            if let Some(policy) = self.policy.clone() {
-                policy.reload_if_changed();
-                let mut next = policy.current_config();
-                // Reload can be consumed by ingestion/rendering first. Compare the
-                // applied revision, rather than treating reload's boolean as a broadcast.
-                if projected_revision != Some(next.policy_revision) {
-                    let auth = policy.authorizer().ok();
-                    if auth.is_none() {
-                        // Invalid configuration or expanded scope without consent:
-                        // retain history but invalidate all ordinary projections.
-                        next.profiles.clear();
-                        next.profile_selection =
-                            crate::config::ProfileSelection::Explicit(Vec::new());
-                        next.config_path = None;
-                    }
-                    let report =
-                        crate::reconcile::refresh_visibility_projections(&next, &utc_now())
-                            .map_err(|_| {
-                                ResidentObserverError::Unauthorized(
-                                    "policy_projection_refresh_failed".to_owned(),
-                                )
-                            })?;
-                    if !report.privacy_conflicts.is_empty() {
-                        // No private resource names/content in ordinary daemon output.
-                        eprintln!("statememoryd: privacy_conflict_preserved; inspect managed files locally");
-                    }
-                    projected_revision = Some(next.policy_revision);
-                    self.config = next;
-                    self.rebuild_watches()?;
-                    self.queue.retain_authorized(auth.as_ref());
-                }
-            }
+            self.apply_policy_transition(&mut projected_revision)?;
 
             if let Some(p) = paused {
                 if p.load(Ordering::Acquire) {
@@ -461,6 +436,46 @@ impl ResidentObserver {
         if let Some(mut watcher) = self.watcher.take() {
             watcher.close();
         }
+    }
+
+    fn apply_policy_transition(
+        &mut self,
+        projected_revision: &mut Option<(u64, bool)>,
+    ) -> Result<(), ResidentObserverError> {
+        let Some(policy) = self.policy.clone() else {
+            return Ok(());
+        };
+        // Admission reloads and binds configuration and authorizer together. A
+        // failed admission can only supply an empty visibility configuration.
+        let (mut next, auth) = match policy.authorized_snapshot() {
+            Ok((config, authorizer, _)) => (config, Some(authorizer)),
+            Err(_) => (policy.current_config(), None),
+        };
+        // Reload can be consumed by another component first. Track the revision
+        // actually projected rather than using reload's boolean as a broadcast.
+        let projection_identity = (next.policy_revision, auth.is_some());
+        if *projected_revision == Some(projection_identity) {
+            return Ok(());
+        }
+        if auth.is_none() {
+            // Invalid configuration or expanded scope without consent: retain
+            // history while invalidating all ordinary projections and watches.
+            next.profiles.clear();
+            next.profile_selection = crate::config::ProfileSelection::Explicit(Vec::new());
+            next.config_path = None;
+        }
+        let report =
+            crate::reconcile::refresh_visibility_projections(&next, &utc_now()).map_err(|_| {
+                ResidentObserverError::Unauthorized("policy_projection_refresh_failed".to_owned())
+            })?;
+        if !report.privacy_conflicts.is_empty() {
+            eprintln!("statememoryd: privacy_conflict_preserved; inspect managed files locally");
+        }
+        *projected_revision = Some(projection_identity);
+        self.config = next;
+        self.rebuild_watches()?;
+        self.queue.retain_authorized(auth.as_ref());
+        Ok(())
     }
 
     fn rebuild_watches(&mut self) -> Result<(), ResidentObserverError> {

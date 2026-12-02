@@ -10,7 +10,7 @@ use crate::checkpoints::{
     ProjectCheckpointRequest,
 };
 use crate::collectors::context::default_context_snapshot_path;
-use crate::collectors::core::{collect_core_preview, preview_to_json, CorePaths};
+use crate::collectors::core::{collect_core_preview_guarded, preview_to_json, CorePaths};
 use crate::config::{
     config_history_start, default_database_path, expand_user_path, load_observer_config,
     ConfigError, ObserverConfig,
@@ -25,7 +25,7 @@ use crate::correlation::{
     CorrelationError, MAX_PRE_FAILURE_WINDOW_MINUTES,
 };
 use crate::developer_scan::{
-    preview_developer_scan, run_developer_scan_deferred_snapshot, DeveloperScanError,
+    preview_developer_scan_rooted_guarded, run_developer_scan_rooted_guarded, DeveloperScanError,
 };
 use crate::historical_access::{
     inspect_historical_evidence, HistoricalAccessError, HistoricalAccessRequest, HistoricalScope,
@@ -48,9 +48,7 @@ use crate::resident_service::ResidentServiceError;
 use crate::scan::{preview_scan_with_authorizer, run_scan_with_authorizer, ScanError};
 use crate::storage::{initialize_database, StorageError};
 use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
-use crate::toolchain_scan::{
-    preview_toolchain_scan, run_toolchain_scan_deferred_snapshot, ToolchainScanError,
-};
+use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanError};
 use crate::v2_history::v2_history_summary_to_json;
 use crate::v2_protocol::validate_v2_timestamp_text;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -594,20 +592,43 @@ fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError>
         &["--acknowledge-privacy"],
     )?;
     let db_override = options.one_path("--database");
-    let (config, _authorizer) = authorize_direct_collector(
+    let (config, authorizer) = authorize_direct_collector(
         &options,
         db_override.as_deref(),
         CollectorId::DeveloperDescriptorsV2,
     )?;
-    let result = preview_developer_scan(&config.database_path)?;
-    Ok(CommandOutput {
-        value: json!({
+    let result = preview_developer_scan_rooted_guarded(
+        &config.database_path,
+        &config.projects_root,
+        || authorizer.verify_current().is_ok(),
+    )?;
+    finalize_direct_preview(
+        &options,
+        &config,
+        &authorizer,
+        json!({
             "authority": "observation-only",
             "persisted": false,
             "profile": "developer",
             "collector": crate::collectors::developer::developer_preview_to_json(&result),
         }),
-    })
+    )
+}
+
+fn finalize_direct_preview(
+    options: &ParsedOptions,
+    config: &ObserverConfig,
+    authorizer: &CollectionAuthorizer,
+    value: Value,
+) -> Result<CommandOutput, CliError> {
+    verify_direct_publication_policy(
+        config,
+        authorizer,
+        options.flag("--acknowledge-privacy"),
+        options.one("--profile"),
+        false,
+    )?;
+    Ok(CommandOutput { value })
 }
 
 fn verify_direct_publication_policy(
@@ -671,7 +692,11 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     )?;
 
     if options.flag("--dry-run") {
-        let result = preview_developer_scan(&config.database_path)?;
+        let result = preview_developer_scan_rooted_guarded(
+            &config.database_path,
+            &config.projects_root,
+            || authorizer.verify_current().is_ok(),
+        )?;
         verify_direct_publication_policy(
             &config,
             &authorizer,
@@ -695,7 +720,13 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .one("--observed-at")
         .map(ToOwned::to_owned)
         .unwrap_or_else(now_utc);
-    let result = run_developer_scan_deferred_snapshot(&config.database_path, &observed_at)?;
+    let result = run_developer_scan_rooted_guarded(
+        &config.database_path,
+        &config.projects_root,
+        &observed_at,
+        || authorizer.verify_current().is_ok(),
+        false,
+    )?;
 
     verify_direct_publication_policy(
         &config,
@@ -736,22 +767,29 @@ fn execute_toolchain_preview(args: &[String]) -> Result<CommandOutput, CliError>
         &["--acknowledge-privacy"],
     )?;
     let db_override = options.one_path("--database");
-    let (config, _authorizer) = authorize_direct_collector(
+    let (config, authorizer) = authorize_direct_collector(
         &options,
         db_override.as_deref(),
         CollectorId::ToolchainContextV2,
     )?;
     let mise_executable = options.one_path("--mise-executable");
-    let result = preview_toolchain_scan(&config.database_path, mise_executable.as_deref())?;
+    let result = crate::collectors::toolchain::collect_toolchain_context_guarded(
+        &config.database_path,
+        mise_executable.as_deref(),
+        || authorizer.verify_current().is_ok(),
+    )?;
 
-    Ok(CommandOutput {
-        value: json!({
+    finalize_direct_preview(
+        &options,
+        &config,
+        &authorizer,
+        json!({
             "authority": "observation-only",
             "persisted": false,
             "profile": "developer",
             "collector": crate::collectors::toolchain::toolchain_preview_to_json(&result),
         }),
-    })
+    )
 }
 
 fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -776,7 +814,11 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     let mise_executable = options.one_path("--mise-executable");
 
     if options.flag("--dry-run") {
-        let result = preview_toolchain_scan(&config.database_path, mise_executable.as_deref())?;
+        let result = crate::collectors::toolchain::collect_toolchain_context_guarded(
+            &config.database_path,
+            mise_executable.as_deref(),
+            || authorizer.verify_current().is_ok(),
+        )?;
         verify_direct_publication_policy(
             &config,
             &authorizer,
@@ -844,20 +886,24 @@ fn execute_context_preview(args: &[String]) -> Result<CommandOutput, CliError> {
         &[],
         &["--acknowledge-privacy"],
     )?;
-    let (_config, _authorizer) =
+    let (config, authorizer) =
         authorize_direct_collector(&options, None, CollectorId::PersonalDesktopContextV2)?;
     let context_snapshot = options
         .one_path("--context-snapshot")
         .unwrap_or_else(default_context_snapshot_path);
+    authorizer.verify_current()?;
     let result = preview_context_scan(&context_snapshot);
 
-    Ok(CommandOutput {
-        value: json!({
+    finalize_direct_preview(
+        &options,
+        &config,
+        &authorizer,
+        json!({
             "authority": "observation-only",
             "persisted": false,
             "collector": crate::collectors::context::context_preview_to_json(&result),
         }),
-    })
+    )
 }
 
 fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1282,7 +1328,9 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         authorize_direct_collector(&options, db_override.as_deref(), CollectorId::CoreHardware)?;
 
     if options.flag("--dry-run") {
-        let results = collect_core_preview(&CorePaths::default());
+        let results = collect_core_preview_guarded(&CorePaths::default(), || {
+            authorizer.verify_current().is_ok()
+        });
         verify_direct_publication_policy(
             &config,
             &authorizer,
@@ -1347,17 +1395,22 @@ fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
         &[],
         &["--acknowledge-privacy"],
     )?;
-    let (_config, _authorizer) =
+    let (config, authorizer) =
         authorize_direct_collector(&options, None, CollectorId::CoreHardware)?;
-    let results = collect_core_preview(&CorePaths::default());
-    Ok(CommandOutput {
-        value: json!({
+    let results = collect_core_preview_guarded(&CorePaths::default(), || {
+        authorizer.verify_current().is_ok()
+    });
+    finalize_direct_preview(
+        &options,
+        &config,
+        &authorizer,
+        json!({
             "authority": "observation-only",
             "persisted": false,
             "profile": "core",
             "collectors": preview_to_json(&results),
         }),
-    })
+    )
 }
 
 fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1738,7 +1791,9 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
         };
 
         let core_json = if authorizer.authorize(CollectorId::CoreHardware).is_ok() {
-            let core = collect_core_preview(&CorePaths::default());
+            let core = collect_core_preview_guarded(&CorePaths::default(), || {
+                authorizer.verify_current().is_ok()
+            });
             json!({
                 "status": "preview",
                 "reason_code": null,
@@ -1759,7 +1814,11 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             .is_ok()
         {
             if config.database_path.exists() {
-                match preview_developer_scan(&config.database_path) {
+                match preview_developer_scan_rooted_guarded(
+                    &config.database_path,
+                    &config.projects_root,
+                    || authorizer.verify_current().is_ok(),
+                ) {
                     Ok(result) => json!({
                         "status": "preview",
                         "reason_code": null,
@@ -1791,7 +1850,11 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             .is_ok()
         {
             if config.database_path.exists() {
-                match preview_toolchain_scan(&config.database_path, mise_executable.as_deref()) {
+                match crate::collectors::toolchain::collect_toolchain_context_guarded(
+                    &config.database_path,
+                    mise_executable.as_deref(),
+                    || authorizer.verify_current().is_ok(),
+                ) {
                     Ok(result) => json!({
                         "status": "preview",
                         "reason_code": null,
@@ -3958,5 +4021,61 @@ sm_observed_at: \"2026-09-21T01:00:00Z\"\n\
         assert_eq!(out.value["status"], "success");
         assert!(!vault.join(".obsidian").exists());
         assert!(vault.join("Generated/Start Here.md").is_file());
+    }
+}
+
+#[cfg(test)]
+mod standalone_preview_publication_tests_03b02 {
+    use super::*;
+    #[test]
+    fn common_final_gate_preserves_override_and_rejects_policy_changes() {
+        for surface in [
+            "core-preview",
+            "developer-preview",
+            "toolchain-preview",
+            "context-preview",
+        ] {
+            for mutation in ["unchanged", "reduced", "missing", "malformed"] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path();
+                let path = root.join("policy.json");
+                let mut value = json!({"database_path":root.join("state/db"),"projects_root":root.join("projects"),"generated_root":root.join("generated"),"project_metadata_path":root.join("meta.json"),"profiles":[],"first_run_notice_acknowledged":true,"consented_profiles":["developer"]});
+                std::fs::write(&path, value.to_string()).unwrap();
+                let args = vec![
+                    "--config".into(),
+                    path.to_string_lossy().into_owned(),
+                    "--profile".into(),
+                    "developer".into(),
+                ];
+                let options = parse_options(&args, &["--config", "--profile"], &[], &[]).unwrap();
+                let (config, auth) =
+                    authorize_direct_collector(&options, None, CollectorId::DeveloperDescriptorsV2)
+                        .unwrap();
+                match mutation {
+                    "reduced" => {
+                        value["consented_profiles"] = json!([]);
+                        std::fs::write(&path, value.to_string()).unwrap();
+                    }
+                    "missing" => std::fs::remove_file(&path).unwrap(),
+                    "malformed" => std::fs::write(&path, "invalid").unwrap(),
+                    _ => (),
+                }
+                let result = finalize_direct_preview(
+                    &options,
+                    &config,
+                    &auth,
+                    json!({"surface":surface,"synthetic_evidence":"canary"}),
+                );
+                assert_eq!(
+                    result.is_ok(),
+                    mutation == "unchanged",
+                    "{surface} {mutation}"
+                );
+                assert!(
+                    !config.database_path.exists(),
+                    "preview gate must not write storage"
+                );
+            }
+        }
     }
 }

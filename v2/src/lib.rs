@@ -25,6 +25,7 @@ pub mod daily_views;
 pub mod database_lock;
 pub mod developer_scan;
 pub mod doctor;
+pub mod environment_projection;
 pub mod evidence_protocol;
 pub mod gaming_scan;
 pub mod generated_cleanup;
@@ -108,3 +109,5 @@ mod tests {
         assert_eq!(Profile::Ai.as_str(), "ai");
     }
 }
+
+pub mod source_capture;

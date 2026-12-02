@@ -1,7 +1,8 @@
 use crate::storage::{current_revision, visible_v1_revision, StorageError};
 use crate::v2_protocol::{validate_v2_snapshot, V2ProtocolError, MAX_V2_SNAPSHOT_BYTES};
 use crate::v2_storage::{
-    list_all_v2_states, list_v2_coverage, v2_current_revision, visible_v2_revision, V2StateRecord,
+    list_ordinary_v2_coverage, list_ordinary_v2_states, v2_current_revision, visible_v2_revision,
+    V2StateRecord,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,7 +75,7 @@ pub fn build_v2_snapshot_with_profiles(
     active_profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<Value, V2SnapshotError> {
     let mut coverage = Map::new();
-    for record in list_v2_coverage(database_path)? {
+    for record in list_ordinary_v2_coverage(database_path)? {
         if let Some(profs) = active_profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs)
                 || !crate::profile::is_collector_authorized(profs, &record.collector_id)
@@ -93,7 +94,7 @@ pub fn build_v2_snapshot_with_profiles(
     }
 
     let mut grouped = BTreeMap::<String, Vec<Value>>::new();
-    for record in list_all_v2_states(database_path)? {
+    for record in list_ordinary_v2_states(database_path)? {
         if let Some(profs) = active_profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs)
                 || !crate::profile::is_state_authorized(profs, &record.state_type)

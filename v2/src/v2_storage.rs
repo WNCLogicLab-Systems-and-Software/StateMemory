@@ -549,6 +549,18 @@ pub fn list_v2_states(
 }
 
 pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
+    list_all_v2_states_projection(database_path, false)
+}
+
+/// Ordinary projection; never use for collector comparisons or historical inspection.
+pub fn list_ordinary_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
+    list_all_v2_states_projection(database_path, true)
+}
+
+fn list_all_v2_states_projection(
+    database_path: &Path,
+    ordinary: bool,
+) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "v2_states", "attribution_status")?;
     let sql = if has_attr {
@@ -568,7 +580,9 @@ pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, St
         "
     };
     let mut statement = connection.prepare(sql)?;
-    let rows = statement.query_map([], |row| decode_v2_state_row(row, has_attr))?;
+    let rows = statement.query_map([], |row| {
+        decode_v2_state_row_projection(row, has_attr, ordinary)
+    })?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -578,15 +592,27 @@ pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, St
 }
 
 fn decode_v2_state_row(row: &rusqlite::Row<'_>, has_attr: bool) -> rusqlite::Result<V2StateRecord> {
+    decode_v2_state_row_projection(row, has_attr, false)
+}
+
+fn decode_v2_state_row_projection(
+    row: &rusqlite::Row<'_>,
+    has_attr: bool,
+    ordinary: bool,
+) -> rusqlite::Result<V2StateRecord> {
     let state_type: String = row.get(0)?;
     let observed_at: String = row.get(2)?;
     let first_observed_at: Option<String> = row.get(4).unwrap_or(None);
     let last_changed_at: Option<String> = row.get(5).unwrap_or(None);
     let last_verified_at: Option<String> = row.get(6).unwrap_or(None);
-    let state_json: String = row.get(3)?;
-    let state: Value = serde_json::from_str(&state_json).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
-    })?;
+    let state = if ordinary && state_type == crate::environment_projection::SESSION_STATE_TYPE {
+        crate::environment_projection::unavailable_session_state()
+    } else {
+        let state_json: String = row.get(3)?;
+        serde_json::from_str(&state_json).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+        })?
+    };
     let attribution = if has_attr {
         let p: Option<String> = row.get(7)?;
         let s: Option<String> = row.get(8)?;
@@ -604,6 +630,16 @@ fn decode_v2_state_row(row: &rusqlite::Row<'_>, has_attr: bool) -> rusqlite::Res
         last_verified_at: last_verified_at.or(Some(observed_at)),
         attribution,
     })
+}
+
+/// Coverage for ordinary outputs; stored coverage remains available to historical readers.
+pub fn list_ordinary_v2_coverage(
+    database_path: &Path,
+) -> Result<Vec<V2CoverageRecord>, StorageError> {
+    Ok(list_v2_coverage(database_path)?
+        .into_iter()
+        .map(crate::environment_projection::project_coverage)
+        .collect())
 }
 
 pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, StorageError> {
@@ -651,7 +687,8 @@ pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, S
         .map_err(StorageError::from)
 }
 
-/// Raw, scoped V2 records for the future evidence interface. Nullable clocks
+/// Scoped ordinary V2 records for the future evidence interface. Session environment
+/// values are projected unavailable; canonical storage readers remain raw. Nullable clocks
 /// are the stored values, not compatibility fallbacks or proof of provenance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V2EvidenceRecords {
@@ -709,12 +746,17 @@ pub fn read_scoped_v2_evidence(
                 ));
             }
             count_raw_evidence_bytes(row, 9, &mut bytes)?;
-            let state_json: String = row.get(3)?;
+            let state = if state_type == crate::environment_projection::SESSION_STATE_TYPE {
+                crate::environment_projection::unavailable_session_state()
+            } else {
+                let state_json: String = row.get(3)?;
+                serde_json::from_str(&state_json)?
+            };
             result.push(V2StateRecord {
                 state_type,
                 subject: row.get(1)?,
                 observed_at: row.get(2)?,
-                state: serde_json::from_str(&state_json)?,
+                state,
                 first_observed_at: row.get(4)?,
                 last_changed_at: row.get(5)?,
                 last_verified_at: row.get(6)?,
@@ -750,15 +792,17 @@ pub fn read_scoped_v2_evidence(
                 ));
             }
             count_raw_evidence_bytes(row, 8, &mut bytes)?;
-            result.push(V2CoverageRecord {
-                collector_id,
-                coverage_status: row.get(1)?,
-                observed_at: row.get(2)?,
-                reason_code: row.get(3)?,
-                last_success_at: row.get(4)?,
-                last_attempt_at: row.get(5)?,
-                attribution,
-            });
+            result.push(crate::environment_projection::project_coverage(
+                V2CoverageRecord {
+                    collector_id,
+                    coverage_status: row.get(1)?,
+                    observed_at: row.get(2)?,
+                    reason_code: row.get(3)?,
+                    last_success_at: row.get(4)?,
+                    last_attempt_at: row.get(5)?,
+                    attribution,
+                },
+            ));
         }
         result
     };

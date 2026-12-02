@@ -109,3 +109,37 @@ active. Production database mtime advanced while its existing observer stayed
 active, so database byte-for-byte immutability is not claimed. No production write,
 restart, migration, installation or service change was performed. Repository
 privacy was checked live and remains private; `demo_vault/` has no Git changes.
+
+## Assignment 03A-C1 accepted disposition and 03B-02 candidate
+
+Owner direction for Assignment 03B accepts 03A with documented limitations at
+commit `ebb277c035e1c3c8656b2819f1146e007d05600d`, tree
+`ed6ad012b26fe377521dd3c442b586bfbc95bdb4`. The owner waived Spark's outstanding
+final corrective review; the supplied disposition records GPT-6.2, Claude and
+Grok acceptance. This entry records that direction and supersedes the next-action
+instruction above; it does not rewrite historical review records or manufacture
+an additional review.
+
+The accepted 03B-01 discovery plan authorizes only F01, F02, F08 and F09 for
+03B-02. The corrective candidate revalidates standalone preview publication and
+collector dispatch, captures descriptors through bounded opened-file identities,
+requires explicit authorization for linked-worktree metadata roots, admits fresh
+startup policy before watches/projections, and represents desktop environment
+values as unavailable through ordinary projections. Raw historical records and
+provenance identities remain retained; no schema or dependency change is made.
+
+Qualification uses isolated synthetic fixtures, original authorization assertions,
+and at least 100 resident revocation repetitions plus disabled/malformed controls.
+Exact post-commit results and source hashes are recorded in the separate review
+package. A finite passing streak does not prove intermittent failures absent.
+External policy edits and stdout are not a kernel transaction; no elimination of
+that documented race is claimed. Persistent adapter internals retain their
+existing dispatch/publication contracts outside the standalone-preview correction.
+
+03B-03 and later require review and further authorization. Long-history performance
+remains 06; backup/restore remains 04. External BEAR qualification, DP-17 visual
+Obsidian acceptance and public distribution sanitization remain outstanding.
+Historical provenance is not authenticated. This candidate does not assert owner
+or independent acceptance, production qualification or public readiness. No
+production access/modification, deployment, publication, main merge, licensing,
+new inventory features or Allied Memory writes are authorized here.

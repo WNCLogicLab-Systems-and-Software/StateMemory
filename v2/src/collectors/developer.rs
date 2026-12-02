@@ -2,8 +2,6 @@ use crate::coverage::CoverageStatus;
 use crate::storage::{list_collector_coverage, list_observed_states, StorageError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_DESCRIPTOR_BYTES: u64 = 8 * 1024 * 1024;
@@ -38,6 +36,26 @@ pub struct DeveloperCollectorResult {
 pub fn collect_developer_descriptors(
     database_path: &Path,
 ) -> Result<DeveloperCollectorResult, StorageError> {
+    collect_developer_descriptors_impl(database_path, None, &mut || true)
+}
+pub fn collect_developer_descriptors_rooted(
+    database_path: &Path,
+    root: &Path,
+) -> Result<DeveloperCollectorResult, StorageError> {
+    collect_developer_descriptors_impl(database_path, Some(root), &mut || true)
+}
+pub fn collect_developer_descriptors_rooted_guarded(
+    database_path: &Path,
+    root: &Path,
+    mut guard: impl FnMut() -> bool,
+) -> Result<DeveloperCollectorResult, StorageError> {
+    collect_developer_descriptors_impl(database_path, Some(root), &mut guard)
+}
+fn collect_developer_descriptors_impl(
+    database_path: &Path,
+    root: Option<&Path>,
+    guard: &mut impl FnMut() -> bool,
+) -> Result<DeveloperCollectorResult, StorageError> {
     let projects = list_observed_states(database_path, "project")?;
     let project_coverage = list_collector_coverage(database_path)?
         .into_iter()
@@ -63,7 +81,12 @@ pub fn collect_developer_descriptors(
         None => Some("project-coverage-missing".to_owned()),
     };
 
-    for (project_id, project_state) in projects {
+    'projects: for (project_id, project_state) in projects {
+        if !guard() {
+            complete = false;
+            status = Some("collection_policy_changed".into());
+            break;
+        }
         let Some(project_path) = project_state.get("path").and_then(Value::as_str) else {
             complete = false;
             if status.is_none() {
@@ -81,41 +104,44 @@ pub fn collect_developer_descriptors(
         }
 
         let mut descriptors = Vec::new();
+        let mut project_complete = true;
         for (relative_path, kind) in DEVELOPER_DESCRIPTOR_PATHS {
-            let path = project_path.join(relative_path);
-            let metadata = match fs::metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    complete = false;
-                    if status.is_none() {
-                        status = Some("descriptor-metadata-failed".to_owned());
-                    }
-                    continue;
-                }
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            if metadata.len() > MAX_DESCRIPTOR_BYTES {
+            if !guard() {
                 complete = false;
-                if status.is_none() {
-                    status = Some("descriptor-too-large".to_owned());
-                }
-                continue;
+                status = Some("collection_policy_changed".into());
+                break 'projects;
             }
-
-            match fingerprint(&path) {
-                Ok(sha256) => descriptors.push(json!({
+            let authorized_root = root.unwrap_or(&project_path);
+            let captured = project_path
+                .strip_prefix(authorized_root)
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                .and_then(|relative| {
+                    crate::source_capture::capture(
+                        authorized_root,
+                        &relative.join(relative_path),
+                        MAX_DESCRIPTOR_BYTES,
+                    )
+                });
+            match captured {
+                Ok(bytes) => descriptors.push(json!({
                     "kind": kind,
                     "relative_path": relative_path,
-                    "size": metadata.len(),
-                    "sha256": sha256,
+                    "size": bytes.len(),
+                    "sha256": format!("{:x}", Sha256::digest(&bytes)),
                 })),
-                Err(_) => {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    project_complete = false;
                     complete = false;
                     if status.is_none() {
-                        status = Some("descriptor-read-failed".to_owned());
+                        status = Some(
+                            if e.kind() == std::io::ErrorKind::InvalidData {
+                                "descriptor-too-large"
+                            } else {
+                                "descriptor-read-failed"
+                            }
+                            .to_owned(),
+                        );
                     }
                 }
             }
@@ -129,7 +155,7 @@ pub fn collect_developer_descriptors(
                 .to_owned()
         });
 
-        if descriptors.is_empty() {
+        if !project_complete || descriptors.is_empty() {
             continue;
         }
 
@@ -167,31 +193,12 @@ pub fn developer_preview_to_json(result: &DeveloperCollectorResult) -> Value {
     })
 }
 
-fn fingerprint(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 65_536];
-
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-
-    Ok(digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::coverage::{CoverageRecord, DeliveryMode};
     use crate::storage::{initialize_database, put_collector_coverage, put_observed_state};
+    use std::fs;
     use tempfile::tempdir;
 
     fn seed_project(database: &Path, project_path: &Path) {

@@ -1,8 +1,7 @@
 use crate::collectors::runtime::CollectorResult;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 const DESCRIPTOR_PATHS: &[&str] = &[
@@ -27,12 +26,20 @@ const MAX_SELECTOR_BYTES: u64 = 4096;
 const MAX_REQUIREMENT_CHARS: usize = 240;
 
 pub fn collect_project_descriptors(projects: &[Value]) -> CollectorResult {
+    collect_project_descriptors_impl(projects, None)
+}
+
+pub fn collect_project_descriptors_rooted(projects: &[Value], root: &Path) -> CollectorResult {
+    collect_project_descriptors_impl(projects, Some(root))
+}
+
+fn collect_project_descriptors_impl(projects: &[Value], root: Option<&Path>) -> CollectorResult {
     let mut states = Vec::new();
     let mut complete = true;
     let mut status = None;
 
     for project in projects {
-        match fingerprint_project_environment_result(project) {
+        match fingerprint_project_environment_result(project, root) {
             Ok(Some(state)) => states.push(state),
             Ok(None) => {}
             Err(_) => {
@@ -59,12 +66,15 @@ pub fn collect_project_descriptors(projects: &[Value]) -> CollectorResult {
 }
 
 pub fn fingerprint_project_environment(project: &Value) -> Option<Value> {
-    fingerprint_project_environment_result(project)
+    fingerprint_project_environment_result(project, None)
         .ok()
         .flatten()
 }
 
-fn fingerprint_project_environment_result(project: &Value) -> io::Result<Option<Value>> {
+fn fingerprint_project_environment_result(
+    project: &Value,
+    root: Option<&Path>,
+) -> io::Result<Option<Value>> {
     let Some(project_object) = project.as_object() else {
         return Ok(None);
     };
@@ -75,21 +85,27 @@ fn fingerprint_project_environment_result(project: &Value) -> io::Result<Option<
         return Ok(None);
     };
     let project_path = Path::new(project_path);
+    crate::source_capture::validate_directory(
+        root.unwrap_or(project_path),
+        project_path
+            .strip_prefix(root.unwrap_or(project_path))
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?,
+    )?;
     let mut descriptors = Vec::new();
 
     for relative_path in DESCRIPTOR_PATHS {
-        let path = project_path.join(relative_path);
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let root = root.unwrap_or(project_path);
+        let relative = project_path
+            .strip_prefix(root)
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?
+            .join(relative_path);
+        let bytes = match crate::source_capture::capture(root, &relative, 8 * 1024 * 1024) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
-        if !metadata.is_file() {
-            continue;
-        }
-
-        let mut descriptor = fingerprint(&path, relative_path)?;
-        let requirements = requirements(&path, relative_path, metadata.len())?;
+        let mut descriptor = fingerprint(&bytes, relative_path)?;
+        let requirements = requirements(&bytes, relative_path, bytes.len() as u64)?;
         if !requirements.is_empty() {
             descriptor
                 .as_object_mut()
@@ -110,21 +126,10 @@ fn fingerprint_project_environment_result(project: &Value) -> io::Result<Option<
     })))
 }
 
-fn fingerprint(path: &Path, relative_path: &str) -> io::Result<Value> {
-    let mut file = fs::File::open(path)?;
+fn fingerprint(bytes: &[u8], relative_path: &str) -> io::Result<Value> {
     let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 65_536];
-    let mut size = 0_u64;
-
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        size += read as u64;
-        digest.update(&buffer[..read]);
-    }
-
+    digest.update(bytes);
+    let size = bytes.len();
     let sha256 = digest
         .finalize()
         .iter()
@@ -139,15 +144,16 @@ fn fingerprint(path: &Path, relative_path: &str) -> io::Result<Value> {
 }
 
 fn requirements(
-    path: &Path,
+    bytes: &[u8],
     relative_path: &str,
     size: u64,
 ) -> io::Result<serde_json::Map<String, Value>> {
     let mut result = serde_json::Map::new();
 
     if relative_path == "package.json" && size <= MAX_PARSE_BYTES {
-        let text = fs::read_to_string(path)?;
-        if let Ok(payload) = serde_json::from_str::<Value>(&text) {
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        if let Ok(payload) = serde_json::from_str::<Value>(text) {
             if let Some(node) = payload
                 .get("engines")
                 .and_then(Value::as_object)
@@ -162,8 +168,9 @@ fn requirements(
     }
 
     if relative_path == "pyproject.toml" && size <= MAX_PARSE_BYTES {
-        let text = fs::read_to_string(path)?;
-        if let Some(value) = toml_string_in_section(&text, "project", "requires-python")
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        if let Some(value) = toml_string_in_section(text, "project", "requires-python")
             .and_then(|value| bounded_requirement(&value))
         {
             result.insert("python".to_owned(), Value::String(value));
@@ -172,8 +179,9 @@ fn requirements(
     }
 
     if relative_path == "rust-toolchain.toml" && size <= MAX_PARSE_BYTES {
-        let text = fs::read_to_string(path)?;
-        if let Some(value) = toml_string_in_section(&text, "toolchain", "channel")
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        if let Some(value) = toml_string_in_section(text, "toolchain", "channel")
             .and_then(|value| bounded_requirement(&value))
         {
             result.insert("rust".to_owned(), Value::String(value));
@@ -189,7 +197,8 @@ fn requirements(
     };
     if let Some(key) = selector {
         if size <= MAX_SELECTOR_BYTES {
-            let text = fs::read_to_string(path)?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
             if let Some(first_line) = text.lines().next().and_then(bounded_requirement) {
                 result.insert(key.to_owned(), Value::String(first_line));
             }
@@ -306,5 +315,66 @@ mod tests {
             .unwrap();
         assert_eq!(requirement.chars().count(), MAX_REQUIREMENT_CHARS);
         assert!(!requirement.contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod f02_regression {
+    #[test]
+    fn hash_and_requirements_share_captured_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("package.json");
+        std::fs::write(&path, br#"{"engines":{"node":"old"}}"#).unwrap();
+        let bytes =
+            crate::source_capture::capture(root.path(), Path::new("package.json"), 8 * 1024 * 1024)
+                .unwrap();
+        std::fs::write(&path, br#"{"engines":{"node":"new"}}"#).unwrap();
+        let fingerprint = fingerprint(&bytes, "package.json").unwrap();
+        let parsed = requirements(&bytes, "package.json", bytes.len() as u64).unwrap();
+        assert_eq!(parsed["node"], "old");
+        assert_eq!(
+            fingerprint["sha256"],
+            format!("{:x}", Sha256::digest(&bytes))
+        );
+    }
+    #[test]
+    fn configured_root_rejects_database_project_outside_authority() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("Cargo.toml"), "secret").unwrap();
+        let result = collect_project_descriptors_rooted(
+            &[serde_json::json!({"name":"p","path":outside.path()})],
+            root.path(),
+        );
+        assert!(!result.complete);
+        assert!(result.states.is_empty());
+    }
+    use super::*;
+    #[test]
+    fn descriptor_symlink_escape_is_incomplete() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("package.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("package.json"),
+            root.path().join("package.json"),
+        )
+        .unwrap();
+        let result =
+            collect_project_descriptors(&[serde_json::json!({"name":"p","path":root.path()})]);
+        assert!(!result.complete);
+        assert!(result.states.is_empty());
+    }
+    #[test]
+    fn descriptor_size_is_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::File::create(root.path().join("Cargo.lock"))
+            .unwrap()
+            .set_len(8 * 1024 * 1024 + 1)
+            .unwrap();
+        let result =
+            collect_project_descriptors(&[serde_json::json!({"name":"p","path":root.path()})]);
+        assert!(!result.complete);
+        assert!(result.states.is_empty());
     }
 }

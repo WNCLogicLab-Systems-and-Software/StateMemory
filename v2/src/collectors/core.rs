@@ -66,29 +66,62 @@ impl Default for CorePaths {
 }
 
 pub fn collect_core_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
-    let mut results = collect_core_path_preview(paths);
-    results.push(collect_desktop_session_from_env());
-    results.push(collect_user_service_failures());
-    results.push(collect_system_service_failures());
+    collect_core_preview_guarded(paths, || true)
+}
+
+/// Recheck the admitted policy before every independent collector dispatch.
+/// Callers must also validate before publishing the returned evidence.
+pub fn collect_core_preview_guarded(
+    paths: &CorePaths,
+    mut guard: impl FnMut() -> bool,
+) -> Vec<CoreCollectorResult> {
+    let mut results = collect_core_path_preview_guarded(paths, &mut guard);
+    if results.len() != 13 {
+        return results;
+    }
+    for collector in [
+        collect_desktop_session_from_env,
+        collect_user_service_failures,
+        collect_system_service_failures,
+    ] {
+        if !guard() {
+            break;
+        }
+        results.push(collector());
+    }
     results
 }
 
 pub fn collect_core_path_preview(paths: &CorePaths) -> Vec<CoreCollectorResult> {
-    vec![
-        collect_os_kernel(paths),
-        collect_hardware(paths),
-        collect_storage(paths),
-        collect_graphics(paths),
-        collect_displays(paths),
-        collect_network(paths),
-        collect_power(paths),
-        collect_thermal(paths),
-        collect_audio(paths),
-        collect_input_peripherals(paths),
-        collect_usb_peripherals(paths),
-        collect_filesystems(paths),
-        collect_resource_pressure(paths),
-    ]
+    collect_core_path_preview_guarded(paths, || true)
+}
+
+pub fn collect_core_path_preview_guarded(
+    paths: &CorePaths,
+    mut guard: impl FnMut() -> bool,
+) -> Vec<CoreCollectorResult> {
+    let mut results = Vec::new();
+    for collector in [
+        collect_os_kernel,
+        collect_hardware,
+        collect_storage,
+        collect_graphics,
+        collect_displays,
+        collect_network,
+        collect_power,
+        collect_thermal,
+        collect_audio,
+        collect_input_peripherals,
+        collect_usb_peripherals,
+        collect_filesystems,
+        collect_resource_pressure,
+    ] {
+        if !guard() {
+            break;
+        }
+        results.push(collector(paths));
+    }
+    results
 }
 
 pub fn collect_os_kernel(paths: &CorePaths) -> CoreCollectorResult {
@@ -956,56 +989,19 @@ fn parse_pressure_state(resource: &str, text: &str) -> Value {
 }
 
 pub fn collect_desktop_session_from_env() -> CoreCollectorResult {
-    let values = std::env::vars().collect::<BTreeMap<_, _>>();
-    collect_desktop_session(&values)
+    // Do not enumerate or read process environment values for publication.
+    collect_desktop_session(&BTreeMap::new())
 }
 
-pub fn collect_desktop_session(values: &BTreeMap<String, String>) -> CoreCollectorResult {
-    let mut state = Map::new();
-
-    for (field, environment) in [
-        ("current_desktop", "XDG_CURRENT_DESKTOP"),
-        ("session_desktop", "XDG_SESSION_DESKTOP"),
-        ("session_type", "XDG_SESSION_TYPE"),
-        ("desktop_session", "DESKTOP_SESSION"),
-        ("kde_session_version", "KDE_SESSION_VERSION"),
-    ] {
-        if let Some(value) = values
-            .get(environment)
-            .and_then(|value| bounded_identity_value(value, 128))
-        {
-            state.insert(field.to_owned(), Value::String(value));
-        }
-    }
-
-    if let Some(value) = values
-        .get("KDE_FULL_SESSION")
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty())
-    {
-        state.insert(
-            "kde_full_session".to_owned(),
-            Value::Bool(matches!(value.as_str(), "true" | "1")),
-        );
-    }
-
-    let complete = state.contains_key("session_type") && state.contains_key("current_desktop");
+pub fn collect_desktop_session(_values: &BTreeMap<String, String>) -> CoreCollectorResult {
     CoreCollectorResult {
         collector_id: "core-desktop-session".to_owned(),
-        complete,
-        status: if complete {
-            None
-        } else {
-            Some("partial-session-environment".to_owned())
-        },
-        evidence: if state.is_empty() {
-            Vec::new()
-        } else {
-            vec![CoreEvidence {
-                subject: "session:desktop".to_owned(),
-                state: Value::Object(state),
-            }]
-        },
+        complete: false,
+        status: Some("environment-values-not-collected".to_owned()),
+        evidence: vec![CoreEvidence {
+            subject: "session:desktop".to_owned(),
+            state: crate::environment_projection::unavailable_session_state(),
+        }],
     }
 }
 
@@ -1923,7 +1919,23 @@ mod tests {
     }
 
     #[test]
-    fn desktop_session_collects_only_allowlisted_environment_fields() {
+    fn f09_session_environment_canary_is_not_published() {
+        let values = BTreeMap::from([
+            (
+                "XDG_CURRENT_DESKTOP".to_owned(),
+                "f09-env-canary".to_owned(),
+            ),
+            ("XDG_SESSION_TYPE".to_owned(), "f09-env-canary".to_owned()),
+            ("KDE_FULL_SESSION".to_owned(), "true".to_owned()),
+        ]);
+        let result = collect_desktop_session(&values);
+        assert!(!preview_to_json(&[result])
+            .to_string()
+            .contains("f09-env-canary"));
+    }
+
+    #[test]
+    fn desktop_session_retains_unavailable_field_shapes_without_environment_values() {
         let values = BTreeMap::from([
             ("XDG_CURRENT_DESKTOP".to_owned(), "KDE".to_owned()),
             ("XDG_SESSION_DESKTOP".to_owned(), "KDE".to_owned()),
@@ -1936,10 +1948,20 @@ mod tests {
         ]);
 
         let result = collect_desktop_session(&values);
-        assert!(result.complete);
+        assert!(!result.complete);
+        assert_eq!(
+            result.status.as_deref(),
+            Some("environment-values-not-collected")
+        );
         let serialized = result.evidence[0].state.to_string();
-        assert!(serialized.contains("wayland"));
-        assert!(serialized.contains("KDE"));
+        assert!(!serialized.contains("wayland"));
+        assert!(!serialized.contains("KDE"));
+        assert!(result.evidence[0]
+            .state
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_null));
         assert!(!serialized.contains("must-not-be-read"));
         assert!(!serialized.contains("USER"));
         assert!(!serialized.contains("HOSTNAME"));
@@ -1974,7 +1996,7 @@ mod tests {
 
         let result = collect_desktop_session(&values);
         let serialized = result.evidence[0].state.to_string();
-        assert!(serialized.contains("KDE"));
+        assert!(!serialized.contains("KDE"));
         assert!(!serialized.contains(&"x".repeat(50)));
         assert!(!serialized.contains("bad"));
         assert!(!result.complete);

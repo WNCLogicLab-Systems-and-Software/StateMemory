@@ -82,6 +82,32 @@ pub fn run_developer_scan_deferred_snapshot(
     persist_developer_result(database_path, observed_at, result, false)
 }
 
+pub fn preview_developer_scan_rooted_guarded(
+    database_path: &Path,
+    root: &Path,
+    guard: impl FnMut() -> bool,
+) -> Result<DeveloperCollectorResult, DeveloperScanError> {
+    crate::collectors::developer::collect_developer_descriptors_rooted_guarded(
+        database_path,
+        root,
+        guard,
+    )
+    .map_err(DeveloperScanError::from)
+}
+pub fn run_developer_scan_rooted_guarded(
+    database_path: &Path,
+    root: &Path,
+    observed_at: &str,
+    guard: impl FnMut() -> bool,
+    publish_snapshot: bool,
+) -> Result<DeveloperScanResult, DeveloperScanError> {
+    validate_v2_timestamp_text(observed_at).map_err(|_| {
+        DeveloperScanError::Storage(StorageError::Invalid("invalid Developer scan observed_at"))
+    })?;
+    let result = preview_developer_scan_rooted_guarded(database_path, root, guard)?;
+    persist_developer_result(database_path, observed_at, result, publish_snapshot)
+}
+
 fn persist_developer_result(
     database_path: &Path,
     observed_at: &str,
@@ -214,6 +240,33 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn incomplete_descriptor_source_preserves_previous_complete_project() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Dockerfile"), "FROM before").unwrap();
+        fs::write(project.join("Makefile"), "all:").unwrap();
+        let db = root.path().join("statememory.db");
+        seed_project(&db, &project);
+        run_developer_scan(&db, "2026-09-20T20:10:00Z").unwrap();
+        let previous = get_v2_state(&db, "developer-descriptors", "developer-project:demo")
+            .unwrap()
+            .unwrap();
+        fs::write(project.join("Dockerfile"), "FROM after").unwrap();
+        fs::remove_file(project.join("Makefile")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", project.join("Makefile")).unwrap();
+        let result = run_developer_scan(&db, "2026-09-20T20:11:00Z").unwrap();
+        assert_eq!(result.changes, 0);
+        assert_eq!(result.removals, 0);
+        assert_eq!(
+            get_v2_state(&db, "developer-descriptors", "developer-project:demo")
+                .unwrap()
+                .unwrap(),
+            previous
+        );
     }
 
     #[test]

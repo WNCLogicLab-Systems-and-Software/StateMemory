@@ -4,7 +4,7 @@ use crate::storage::{
     list_collector_coverage_with_attribution, list_observed_state_records, open_database_read_only,
     StorageError,
 };
-use crate::v2_storage::{list_all_v2_states, list_v2_coverage};
+use crate::v2_storage::{list_ordinary_v2_coverage, list_ordinary_v2_states};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -71,12 +71,12 @@ pub fn build_computer_map_with_options(
     let has_v2_coverage = table_exists(database_path, "v2_collector_coverage")?;
 
     let v2_states = if has_v2_states {
-        list_all_v2_states(database_path)?
+        list_ordinary_v2_states(database_path)?
     } else {
         Vec::new()
     };
     let v2_coverage: Vec<_> = if has_v2_coverage {
-        list_v2_coverage(database_path)?
+        list_ordinary_v2_coverage(database_path)?
             .into_iter()
             .filter(|record| {
                 active_profiles

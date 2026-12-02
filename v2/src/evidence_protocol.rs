@@ -316,7 +316,9 @@ pub fn build_evidence_preview(
         return fail("evidence_record_limit");
     }
     let mut states = Vec::new();
-    for record in records.states {
+    for mut record in records.states {
+        record.state =
+            crate::environment_projection::project_state(&record.state_type, record.state);
         if !record.attribution.is_visible_in_ordinary_view(profiles)
             || classify_v2_state(&record.state_type) != record.attribution
             || !is_state_authorized(profiles, &record.state_type)
@@ -341,6 +343,7 @@ pub fn build_evidence_preview(
     }
     let mut coverage = Vec::new();
     for record in records.coverage {
+        let record = crate::environment_projection::project_coverage(record);
         if !record.attribution.is_visible_in_ordinary_view(profiles)
             || classify_v2_coverage(&record.collector_id) != record.attribution
             || !is_collector_authorized(profiles, &record.collector_id)

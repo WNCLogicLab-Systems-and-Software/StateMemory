@@ -348,7 +348,7 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
                 })
                 .count();
         }
-        if let Ok(records) = crate::v2_storage::list_v2_coverage(database_path) {
+        if let Ok(records) = crate::v2_storage::list_ordinary_v2_coverage(database_path) {
             v2_coverage_count = records
                 .into_iter()
                 .filter(|record| {

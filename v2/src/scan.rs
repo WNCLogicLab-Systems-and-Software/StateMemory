@@ -1,5 +1,5 @@
 use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
-use crate::collectors::descriptor::collect_project_descriptors;
+use crate::collectors::descriptor::collect_project_descriptors_rooted;
 use crate::collectors::project::collect_projects_guarded;
 use crate::collectors::runtime::{
     collect_nvm_guarded, collect_project_python_environments_guarded,
@@ -219,7 +219,7 @@ pub fn preview_scan_with_specs_authorized(
         return empty_scan_result(true);
     }
     let descriptor_result = if config.provenance.project_descriptors {
-        collect_project_descriptors(&projects)
+        collect_project_descriptors_rooted(&projects, &config.projects_root)
     } else {
         CollectorResult::disabled("project-descriptors")
     };
@@ -410,7 +410,7 @@ fn run_scan_with_specs_inner(
 
     authorizer.verify_current()?;
     let descriptor_result = if config.provenance.project_descriptors {
-        collect_project_descriptors(&projects)
+        collect_project_descriptors_rooted(&projects, &config.projects_root)
     } else {
         CollectorResult::disabled("project-descriptors")
     };

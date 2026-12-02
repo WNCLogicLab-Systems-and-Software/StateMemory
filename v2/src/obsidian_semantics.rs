@@ -7,7 +7,7 @@ use crate::profile::{Profile, ALL_PROFILES};
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
 use crate::runtime_identity::runtime_detail_filename;
 use crate::storage::StorageError;
-use crate::v2_storage::{get_v2_state, list_v2_coverage, list_v2_states};
+use crate::v2_storage::{get_v2_state, list_ordinary_v2_coverage, list_v2_states};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
@@ -456,7 +456,7 @@ fn render_reconciliation_semantic_views(
         .unwrap_or(true);
 
     let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
-    let coverage: Vec<_> = list_v2_coverage(database_path)?
+    let coverage: Vec<_> = list_ordinary_v2_coverage(database_path)?
         .into_iter()
         .filter(|record| {
             profiles

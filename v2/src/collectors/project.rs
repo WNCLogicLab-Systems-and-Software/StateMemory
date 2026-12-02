@@ -105,7 +105,7 @@ pub fn collect_projects_guarded(
                 "path": path.to_string_lossy(),
                 "classification": classification,
                 "types": detect_types(path),
-                "git": git_state_guarded(path, &mut guard),
+                "git": git_state_authorized_guarded(path, &[projects_root], &mut guard),
             }));
     }
 
@@ -166,16 +166,165 @@ fn detect_types(path: &Path) -> Vec<String> {
 }
 
 pub fn git_probe(path: &Path, arguments: &[&str]) -> GitProbeOutcome {
+    git_probe_authorized(path, arguments, &[path])
+}
+pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) -> GitProbeOutcome {
+    use std::os::fd::AsRawFd;
+    let failure = || GitProbeOutcome::Failed {
+        code: None,
+        stderr: "source-boundary-invalid".into(),
+    };
+    let work = match authorized_directory(path, roots) {
+        Some(f) => f,
+        None => return failure(),
+    };
+    // Preserve Git ancestor discovery only inside the closest explicit root.
+    // Each candidate directory is validated before inspecting its fixed .git entry.
+    let boundary = match roots
+        .iter()
+        .copied()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
+    {
+        Some(root) => root,
+        None => return failure(),
+    };
+    let mut repository_path = path;
+    for candidate in path
+        .ancestors()
+        .take_while(|candidate| candidate.starts_with(boundary))
+    {
+        if authorized_directory(candidate, &[boundary]).is_none() {
+            return failure();
+        }
+        match candidate.join(".git").symlink_metadata() {
+            Ok(_) => {
+                repository_path = candidate;
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return failure(),
+        }
+    }
+    let repository_work = match authorized_directory(repository_path, &[boundary]) {
+        Some(file) => file,
+        None => return failure(),
+    };
+    let dot = repository_path.join(".git");
+    let metadata = std::fs::symlink_metadata(&dot);
+    let pinned_git;
+    let mut pinned_common = None;
+    // Still dispatch a bounded probe for absent metadata: dispatch policy guards
+    // and synthetic executables must observe the same collection boundary.
+    // A pinned regular file makes the fallback Git directory permanently ENOTDIR,
+    // even if .git is created or replaced before the command executes.
+    let absent_metadata = metadata
+        .as_ref()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let absent_git = if absent_metadata {
+        match tempfile::tempfile() {
+            Ok(file) => Some(file),
+            Err(_) => return failure(),
+        }
+    } else {
+        None
+    };
+    if absent_metadata {
+        pinned_git = None;
+    } else if let Ok(meta) = metadata {
+        if meta.file_type().is_symlink() {
+            return failure();
+        }
+        let (git, common) = if meta.is_file() {
+            match resolve_worktree_pointers_authorized(repository_path, roots) {
+                Some(p) => p,
+                None => return failure(),
+            }
+        } else if meta.is_dir() {
+            (dot.clone(), None)
+        } else {
+            return failure();
+        };
+        pinned_git = authorized_directory(&git, roots);
+        if pinned_git.is_none() {
+            return failure();
+        }
+        let common = if common.is_none() && git.join("commondir").symlink_metadata().is_ok() {
+            let bytes = match pointer_bytes(&git.join("commondir"), roots) {
+                Some(b) => b,
+                None => return failure(),
+            };
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(t) => t.trim(),
+                Err(_) => return failure(),
+            };
+            let target = Path::new(text);
+            Some(if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                git.join(target)
+            })
+        } else {
+            common
+        };
+        if let Some(common) = common {
+            pinned_common = authorized_directory(&common, roots);
+            if pinned_common.is_none() {
+                return failure();
+            }
+        }
+    } else {
+        return failure();
+    }
+
     let mut command = Command::new("git");
     command
         .arg("-C")
-        .arg(path)
+        .arg(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            work.as_raw_fd()
+        ))
         .args(arguments)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
 
+    // Pin cwd and Git metadata descriptors across exec; avoid pathname re-resolution.
+    // Rust closes descriptors by default, so /proc/<parent>/fd keeps this process as owner.
+    let pid = std::process::id();
+    command.env(
+        "GIT_CEILING_DIRECTORIES",
+        format!("/proc/{pid}/fd/{}", work.as_raw_fd()),
+    );
+    if let Some(ref absent) = absent_git {
+        let invalid = format!("/proc/{pid}/fd/{}/.git", absent.as_raw_fd());
+        command
+            .env("GIT_DIR", &invalid)
+            .env("GIT_COMMON_DIR", &invalid);
+    }
+    if let Some(ref git) = pinned_git {
+        command.env(
+            "GIT_WORK_TREE",
+            format!("/proc/{pid}/fd/{}", repository_work.as_raw_fd()),
+        );
+        command.env("GIT_DIR", format!("/proc/{pid}/fd/{}", git.as_raw_fd()));
+    }
+    if pinned_common.is_none() {
+        if let Some(ref git) = pinned_git {
+            command.env(
+                "GIT_COMMON_DIR",
+                format!("/proc/{pid}/fd/{}", git.as_raw_fd()),
+            );
+        }
+    }
+    if let Some(ref common) = pinned_common {
+        command.env(
+            "GIT_COMMON_DIR",
+            format!("/proc/{pid}/fd/{}", common.as_raw_fd()),
+        );
+    }
     match crate::bounded_process::run_bounded(
         command,
         crate::bounded_process::DEFAULT_TIMEOUT,
@@ -214,46 +363,90 @@ pub fn git_probe(path: &Path, arguments: &[&str]) -> GitProbeOutcome {
     }
 }
 
-pub fn resolve_worktree_pointers(path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
-    let dot_git = path.join(".git");
-    if dot_git.is_file() {
-        if let Ok(content) = fs::read_to_string(&dot_git) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("gitdir:") {
-                    let gitdir_path = PathBuf::from(rest.trim());
-                    let resolved_gitdir = if gitdir_path.is_absolute() {
-                        gitdir_path
-                    } else {
-                        path.join(gitdir_path)
-                    };
-                    let commondir_file = resolved_gitdir.join("commondir");
-                    let resolved_commondir = if let Ok(cd) = fs::read_to_string(&commondir_file) {
-                        let cd_path = PathBuf::from(cd.trim());
-                        if cd_path.is_absolute() {
-                            Some(cd_path)
-                        } else {
-                            Some(resolved_gitdir.join(cd_path))
-                        }
-                    } else {
-                        None
-                    };
-                    return Some((resolved_gitdir, resolved_commondir));
+fn normalized(path: &Path) -> Option<PathBuf> {
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                if !result.pop() {
+                    return None;
                 }
             }
+            std::path::Component::CurDir => {}
+            p => result.push(p.as_os_str()),
         }
     }
-    None
+    Some(result)
+}
+fn authorized_directory(path: &Path, roots: &[&Path]) -> Option<std::fs::File> {
+    let path = normalized(path)?;
+    roots.iter().find_map(|root| {
+        path.strip_prefix(root)
+            .ok()
+            .and_then(|relative| crate::source_capture::open_directory(root, relative).ok())
+    })
+}
+fn pointer_bytes(path: &Path, roots: &[&Path]) -> Option<Vec<u8>> {
+    let path = normalized(path)?;
+    roots.iter().find_map(|root| {
+        path.strip_prefix(root)
+            .ok()
+            .and_then(|relative| crate::source_capture::capture(root, relative, 4096).ok())
+    })
+}
+pub fn resolve_worktree_pointers(path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    resolve_worktree_pointers_authorized(path, &[path])
+}
+pub fn resolve_worktree_pointers_authorized(
+    path: &Path,
+    roots: &[&Path],
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let bytes = pointer_bytes(&path.join(".git"), roots)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    let target = Path::new(target);
+    let git = normalized(&if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        path.join(target)
+    })?;
+    authorized_directory(&git, roots)?;
+    let common_path = git.join("commondir");
+    if common_path.symlink_metadata().is_ok() && pointer_bytes(&common_path, roots).is_none() {
+        return None;
+    }
+    let common = match pointer_bytes(&common_path, roots) {
+        Some(bytes) => {
+            let text = std::str::from_utf8(&bytes).ok()?.trim();
+            let target = Path::new(text);
+            let common = normalized(&if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                git.join(target)
+            })?;
+            authorized_directory(&common, roots)?;
+            Some(common)
+        }
+        None => None,
+    };
+    Some((git, common))
 }
 
 pub fn git_state(path: &Path) -> Value {
-    git_state_guarded(path, &mut || true)
+    git_state_authorized_guarded(path, &[path], &mut || true)
 }
 
-fn git_state_guarded(path: &Path, guard: &mut impl FnMut() -> bool) -> Value {
+pub fn git_state_authorized(path: &Path, roots: &[&Path]) -> Value {
+    git_state_authorized_guarded(path, roots, &mut || true)
+}
+fn git_state_authorized_guarded(
+    path: &Path,
+    roots: &[&Path],
+    guard: &mut impl FnMut() -> bool,
+) -> Value {
     let mut probe_current = |path: &Path, args: &[&str]| {
         if guard() {
-            git_probe(path, args)
+            git_probe_authorized(path, args, roots)
         } else {
             GitProbeOutcome::Failed {
                 code: None,
@@ -261,7 +454,7 @@ fn git_state_guarded(path: &Path, guard: &mut impl FnMut() -> bool) -> Value {
             }
         }
     };
-    let worktree_info = resolve_worktree_pointers(path);
+    let worktree_info = resolve_worktree_pointers_authorized(path, roots);
     let is_worktree = worktree_info.is_some() || path.join(".git").is_file();
 
     let probe = probe_current(path, &["rev-parse", "--is-inside-work-tree"]);
@@ -594,6 +787,50 @@ mod tests {
     }
 
     #[test]
+    fn absent_git_metadata_never_discovers_parent_repository() {
+        let root = tempdir().unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .arg("init")
+            .status()
+            .unwrap()
+            .success());
+        let child = root.path().join("plain");
+        fs::create_dir(&child).unwrap();
+        assert_eq!(
+            git_probe(&child, &["rev-parse", "--is-inside-work-tree"]),
+            GitProbeOutcome::NotARepository
+        );
+    }
+
+    #[test]
+    fn explicit_root_allows_parent_repository_only_inside_authority() {
+        let root = tempdir().unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .arg("init")
+            .status()
+            .unwrap()
+            .success());
+        let child = root.path().join("plain");
+        fs::create_dir(&child).unwrap();
+        assert_eq!(
+            git_probe_authorized(
+                &child,
+                &["rev-parse", "--is-inside-work-tree"],
+                &[root.path()]
+            ),
+            GitProbeOutcome::Success("true".into())
+        );
+        assert_eq!(
+            git_probe_authorized(&child, &["rev-parse", "--show-toplevel"], &[root.path()]),
+            GitProbeOutcome::Success(root.path().to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
     fn git_state_handles_detached_head() {
         let root = tempdir().unwrap();
         let repo = root.path().join("repo");
@@ -657,13 +894,15 @@ mod tests {
             ],
         );
 
-        let pointers = resolve_worktree_pointers(&worktree);
+        assert!(resolve_worktree_pointers(&worktree).is_none());
+        assert_eq!(git_state(&worktree)["probe_status"], "failed");
+        let pointers = resolve_worktree_pointers_authorized(&worktree, &[root.path()]);
         assert!(pointers.is_some());
         let (resolved_gitdir, resolved_commondir) = pointers.unwrap();
         assert!(resolved_gitdir.is_dir());
         assert!(resolved_commondir.is_some());
 
-        let state = git_state(&worktree);
+        let state = git_state_authorized(&worktree, &[root.path()]);
         assert_eq!(state["is_repo"], true);
         assert_eq!(state["is_worktree"], true);
         assert_eq!(state["branch"], "wt-branch");

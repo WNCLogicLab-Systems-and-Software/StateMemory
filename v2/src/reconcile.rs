@@ -8,7 +8,7 @@ use crate::context_scan::{run_context_scan_deferred_snapshot, ContextScanResult}
 #[cfg(test)]
 use crate::core_scan::run_core_scan_with_paths_deferred_snapshot;
 use crate::core_scan::{run_core_scan_deferred_snapshot, CoreScanError, CoreScanResult};
-use crate::developer_scan::{run_developer_scan_deferred_snapshot, DeveloperScanResult};
+use crate::developer_scan::{run_developer_scan_rooted_guarded, DeveloperScanResult};
 use crate::local_ai_scan::{run_local_ai_scan_deferred_snapshot, LocalAiScanResult};
 use crate::obsidian_semantics::{
     render_reconciliation_semantic_views_safely_with_profiles, ReconciliationSemanticResult,
@@ -586,7 +586,13 @@ where
         .is_ok()
     {
         let before = visible_revision_before(database_path, &config.profiles);
-        match run_developer_scan_deferred_snapshot(database_path, observed_at) {
+        match run_developer_scan_rooted_guarded(
+            database_path,
+            &config.projects_root,
+            observed_at,
+            || authorizer.verify_current().is_ok(),
+            false,
+        ) {
             Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
                 developer_metrics(&result),
                 database_path,

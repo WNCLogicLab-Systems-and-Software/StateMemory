@@ -1,5 +1,5 @@
 use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
-use crate::collectors::descriptor::collect_project_descriptors;
+use crate::collectors::descriptor::collect_project_descriptors_rooted;
 use crate::collectors::project::{collect_projects_guarded, ProjectScanResult};
 use crate::collectors::runtime::{
     collect_nvm_guarded, collect_project_python_environments_guarded,
@@ -251,7 +251,7 @@ fn observe_descriptors(
             Some("collection-policy-changed".to_owned()),
         ));
     }
-    let result = collect_project_descriptors(&projects.projects);
+    let result = collect_project_descriptors_rooted(&projects.projects, &config.projects_root);
     let mut event_ids = Vec::new();
     let mut subjects = HashSet::new();
 

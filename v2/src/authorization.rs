@@ -345,8 +345,10 @@ impl SharedPolicyState {
             return false;
         };
         let current_bytes = match read_source_identity(&path) {
-            Ok(bytes) => bytes,
-            Err(_) => {
+            Ok(bytes @ Some(_)) => bytes,
+            // A resident policy source disappearing is a revocation, not an
+            // invitation to admit default Core scope or default storage roots.
+            Ok(None) | Err(_) => {
                 if guard.source_unreadable {
                     return false;
                 }
@@ -364,15 +366,26 @@ impl SharedPolicyState {
         }
         guard.source_unreadable = false;
         guard.generation = guard.generation.wrapping_add(1);
-        let prev_rev = guard.config.policy_revision;
-        match load_observer_config(
+        let candidate = load_observer_config(
             Some(&path),
             guard.database_override.as_deref(),
             guard.projects_override.as_deref(),
             guard.generated_override.as_deref(),
             None,
-        ) {
-            Ok(new_cfg) => {
+        );
+        Self::apply_reload_result(guard, current_bytes, candidate)
+    }
+
+    // Keep the parsed capture and installation decision together. Tests can
+    // supply a loader result for a source disappearing between the two reads.
+    fn apply_reload_result(
+        guard: &mut PolicyInner,
+        current_bytes: Option<crate::config::AdmittedSourceBytes>,
+        candidate: Result<ObserverConfig, crate::config::ConfigError>,
+    ) -> bool {
+        let prev_rev = guard.config.policy_revision;
+        match candidate {
+            Ok(new_cfg) if new_cfg.admitted_source_bytes.is_some() => {
                 let changed = new_cfg.policy_revision != prev_rev || guard.policy_error.is_some();
                 // Bind the cached identity to the bytes actually parsed, not an
                 // earlier preliminary read of the source.
@@ -381,7 +394,9 @@ impl SharedPolicyState {
                 guard.policy_error = None;
                 changed
             }
-            Err(_) => {
+            // The source may disappear after the preliminary identity read.
+            // A loader fallback without parsed bytes is never resident authority.
+            Ok(_) | Err(_) => {
                 guard.last_raw_bytes = current_bytes;
                 guard.config.profiles.clear();
                 guard.config.profile_selection = ProfileSelection::Explicit(Vec::new());
@@ -441,5 +456,64 @@ impl SharedPolicyState {
 
     pub fn policy_revision(&self) -> u64 {
         self.inner.read().unwrap().config.policy_revision
+    }
+}
+
+#[cfg(test)]
+mod resident_reload_tests {
+    use super::*;
+
+    #[test]
+    fn missing_parsed_policy_cannot_install_defaults_after_successful_preliminary_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("policy.json");
+        let db = root.join("admitted/state.db");
+        let projects = root.join("admitted/projects");
+        let generated = root.join("admitted/generated");
+        fs::write(
+            &path,
+            serde_json::json!({
+                "profiles": ["developer"], "first_run_notice_acknowledged": true,
+                "consented_profiles": ["developer"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cfg = load_observer_config(
+            Some(&path),
+            Some(&db),
+            Some(&projects),
+            Some(&generated),
+            None,
+        )
+        .unwrap();
+        let policy = SharedPolicyState::new(cfg.clone(), false, None, None, None).unwrap();
+        let preliminary_capture = cfg.admitted_source_bytes.clone();
+        assert!(preliminary_capture.is_some());
+        fs::remove_file(&path).unwrap();
+        let defaults = load_observer_config(
+            Some(&path),
+            Some(&root.join("defaults/state.db")),
+            Some(&root.join("defaults/projects")),
+            Some(&root.join("defaults/generated")),
+            None,
+        )
+        .unwrap();
+        assert!(defaults.admitted_source_bytes.is_none());
+        {
+            let mut inner = policy.inner.write().unwrap();
+            assert!(SharedPolicyState::apply_reload_result(
+                &mut inner,
+                preliminary_capture,
+                Ok(defaults)
+            ));
+        }
+        let denied = policy.current_config();
+        assert_eq!(denied.database_path, db);
+        assert_eq!(denied.projects_root, projects);
+        assert_eq!(denied.generated_root, generated);
+        assert!(denied.profiles.is_empty());
+        assert!(policy.authorizer().is_err());
     }
 }

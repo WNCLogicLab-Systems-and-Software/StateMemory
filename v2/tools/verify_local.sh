@@ -31,6 +31,16 @@ cat >"$TMP/verify-config.json" <<'EOF'
   "consented_profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"]
 }
 EOF
+# Descriptor fixtures below live under this explicitly authorized synthetic root.
+# Retained project paths do not independently grant collector read authority.
+python3 - "$TMP/verify-config.json" "$TMP/Projects" <<'PYCONFIG'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+config = json.loads(path.read_text())
+config["projects_root"] = sys.argv[2]
+path.write_text(json.dumps(config))
+PYCONFIG
 export STATEMEMORY_CONFIG="$TMP/verify-config.json"
 
 PASS=0
