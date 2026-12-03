@@ -448,6 +448,11 @@ fn indirect_metadata_safe(directory: &std::fs::File) -> bool {
         let Ok(config) = std::str::from_utf8(&bytes) else {
             return false;
         };
+        // Git accepts a UTF-8 BOM at byte zero. Inspect the same captured text
+        // without that prefix so its first section cannot evade the predicate.
+        // This shared path covers config and config.worktree; the capture limit
+        // above still applies to all original bytes, including the BOM.
+        let config = config.strip_prefix('\u{feff}').unwrap_or(config);
         if config.lines().any(|line| {
             line.trim_start()
                 .to_ascii_lowercase()

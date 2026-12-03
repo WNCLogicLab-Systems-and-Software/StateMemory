@@ -214,3 +214,46 @@ unchanged. Chief of Staff review and owner acceptance remain pending;03B-04A and
 later stay gated. Private remote synchronization remains outstanding; no push or
 publication performed. All prior production, provenance and later-assignment
 limitations remain in force.
+
+## Assignment 03B-03-C1 — focused CS01 correction
+
+Owner explicitly authorized local corrective implementation and qualification
+against protected commit `2e5591d8ec7cb9876aea86213b5c54d648d16bd5`, tree
+`925cb62b889729ba2d55f985ec5865536fdc0efd`. The Chief of Staff accepts the other
+reviewed 03B-03 corrective areas within their documented limitations. The supplied
+independent disposition verified466 package checksums,56 available source
+identities,395 screened log hashes,90 named results,40 authorization logs/hashes,
+556 primary Rust executions and14 reconstructed baseline source matches. This
+entry appends that disposition without changing the historical review record.
+
+High finding F-03B03-CS01: a UTF-8 BOM hid a prohibited first Git configuration
+section from the local static preflight. Before the production edit, actual Rust
+collector regressions executed harmless helpers in16 filter and8 include cases,
+with pinned-directory positive controls. Both config and config.worktree were
+covered. The four native regression functions then passed with zero actual
+collector helper executions after removing one leading BOM from the same
+validated captured text. Existing65536-byte capture and section predicates remain
+unchanged. Ordinary BOM/comment-prefixed configuration remains usable; invalid
+UTF-8 encodings and oversized captures return controlled unavailable evidence.
+Focused project compatibility15 and source-capture containment3 passed with
+original assertions, including linked-worktree and dirty-submodule behavior.
+
+The only functional correction is leading-BOM normalization. No parser, sandbox,
+inventory, schema, dependency, authorization policy or licensing change. Remaining
+Git configuration/object/submodule indirection and post-preflight mutation limits
+are not a complete filesystem sandbox; escaped descendants are not completely
+contained. Existing17 historical synthetic-home source heuristic findings remain
+disclosed; no extra sanitization or allowlist expansion. Complete final-source
+qualification and exact candidate identities belong to the separate corrective
+qualification record. Chief of Staff corrective review and owner acceptance remain
+pending;03B-04A and later remain gated. No production access, deployment, remote
+publication or main merge is authorized or performed.
+
+C1 pre-freeze verifier `20261203T025206Z`:63 PASS/0 FAIL/0 SKIP,
+560 primary Rust executions, frozen Python156 plus5 subtests. Formatting,
+locked check/build and strict all-target Clippy passed. The full native suite
+includes all6 descriptor tests (the narrow descriptor filter selected2; the other
+4 containment regressions are in a separate module). Focused independent worker
+review SPEC/CODEQUALITY PASS, no Critical/Important; Chief/owner acceptance
+remains separate. Exact post-commit qualification is recorded externally against
+the frozen corrective commit/tree; this checkpoint does not claim future results.
