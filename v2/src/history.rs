@@ -334,15 +334,30 @@ pub fn event_to_json(event: &HistoryEvent) -> Value {
     );
     object.insert(
         "before_state".to_owned(),
-        event.before_state.clone().unwrap_or(Value::Null),
+        crate::command_failure_projection::project_history_payload(
+            &event.event_type,
+            &event.category,
+            event.details.as_ref(),
+            event.before_state.clone().unwrap_or(Value::Null),
+        ),
     );
     object.insert(
         "after_state".to_owned(),
-        event.after_state.clone().unwrap_or(Value::Null),
+        crate::command_failure_projection::project_history_payload(
+            &event.event_type,
+            &event.category,
+            event.details.as_ref(),
+            event.after_state.clone().unwrap_or(Value::Null),
+        ),
     );
     object.insert(
         "details".to_owned(),
-        event.details.clone().unwrap_or(Value::Null),
+        crate::command_failure_projection::project_history_payload(
+            &event.event_type,
+            &event.category,
+            event.details.as_ref(),
+            event.details.clone().unwrap_or(Value::Null),
+        ),
     );
     Value::Object(object)
 }
@@ -361,6 +376,20 @@ fn decode_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEvent> {
     } else {
         classify_v1_event(&event_type, &category, &source)
     };
+    let before_state = decode_optional_json(before_state)?;
+    let after_state = decode_optional_json(after_state)?;
+    let details = decode_optional_json(details)?;
+    let project = |value| {
+        crate::command_failure_projection::project_history_payload(
+            &event_type,
+            &category,
+            details.as_ref(),
+            value,
+        )
+    };
+    let before_state = before_state.map(project);
+    let after_state = after_state.map(project);
+    let details = details.clone().map(project);
     Ok(HistoryEvent {
         id: row.get(0)?,
         occurred_at: row.get(1)?,
@@ -371,9 +400,9 @@ fn decode_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEvent> {
         source,
         observation_type: row.get(7)?,
         confidence: row.get(8)?,
-        before_state: decode_optional_json(before_state)?,
-        after_state: decode_optional_json(after_state)?,
-        details: decode_optional_json(details)?,
+        before_state,
+        after_state,
+        details,
         attribution,
     })
 }

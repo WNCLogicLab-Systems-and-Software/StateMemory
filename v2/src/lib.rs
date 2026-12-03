@@ -14,6 +14,7 @@ pub mod checkpoints;
 pub mod chronology;
 pub mod cli;
 pub mod collectors;
+pub mod command_failure_projection;
 pub mod computer_map;
 pub mod config;
 pub mod context_scan;

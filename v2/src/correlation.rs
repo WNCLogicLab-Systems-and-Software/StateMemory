@@ -1266,21 +1266,53 @@ fn coverage_limitations(
         if !exists {
             continue;
         }
+        // Ordinary session availability overrides retained healthy coverage. Keep
+        // attribution filtering in SQL, before selecting any visible diagnostic rows.
+        let ordinary_unavailable = if stream == "v2" {
+            " OR collector_id = 'core-desktop-session'"
+        } else {
+            ""
+        };
         let mut statement = connection.prepare(&format!(
-            "SELECT collector_id, coverage_status, reason_code FROM {table}
+            "SELECT collector_id, coverage_status, reason_code, attribution_profile FROM {table}
              WHERE attribution_status='resolved'
                AND attribution_profile IN (SELECT value FROM json_each(?))
-               AND coverage_status != 'healthy' ORDER BY collector_id"
+               AND (coverage_status != 'healthy'{ordinary_unavailable}) ORDER BY collector_id"
         ))?;
-        let rows = statement.query_map([profile_scope_json(profiles)], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (collector_id, status, reason_code) = row?;
+        let mut rows = statement.query([profile_scope_json(profiles)])?;
+        while let Some(row) = rows.next()? {
+            // Validate canonical collector attribution before decoding diagnostics.
+            let collector_id: String = row.get(0)?;
+            let stored_profile: String = row.get(3)?;
+            let attribution = crate::attribution::Attribution::from_db_fields(
+                Some(&stored_profile),
+                Some("resolved"),
+            );
+            let expected = if stream == "v2" {
+                crate::attribution::classify_v2_coverage(&collector_id)
+            } else {
+                crate::attribution::classify_v1_coverage(&collector_id)
+            };
+            if attribution != expected
+                || !crate::profile::is_collector_authorized(profiles, &collector_id)
+            {
+                continue;
+            }
+            let status: String = row.get(1)?;
+            let reason_code: Option<String> = row.get(2)?;
+            let (status, reason_code) = if stream == "v2" {
+                crate::environment_projection::project_coverage_fields(
+                    &collector_id,
+                    status,
+                    reason_code,
+                )
+            } else {
+                (status, reason_code)
+            };
+            let reason_code = crate::command_failure_projection::project_coverage_reason(
+                &collector_id,
+                reason_code,
+            );
             limitations.push(json!({
                 "stream": stream,
                 "collector_id": collector_id,

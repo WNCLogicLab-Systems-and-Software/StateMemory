@@ -20,7 +20,6 @@ pub const TOOLCHAIN_STATE_TYPES: &[&str] = &[
 ];
 
 const MAX_PROJECT_MISE_QUERIES: usize = 256;
-const MISE_TIMEOUT: &str = "4s";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolchainEvidence {
@@ -130,12 +129,53 @@ pub fn collect_toolchain_context_guarded(
     }
 
     let projects = list_observed_states(database_path, "project")?;
-    let runtimes = list_observed_states(database_path, "runtime")?;
+    let runtimes = list_observed_states(database_path, "runtime")?
+        .into_iter()
+        .map(|(subject, state)| {
+            (
+                subject,
+                crate::command_failure_projection::project_runtime(state),
+            )
+        })
+        .collect::<Vec<_>>();
     let project_environments = list_observed_states(database_path, "project_environment")?;
-    let mut evidence = path_active_evidence(&runtimes);
-    evidence.extend(manager_installed_evidence(&runtimes));
-    evidence.extend(project_environment_evidence(&runtimes));
-    evidence.extend(project_requirement_evidence(project_environments));
+    // A retained last-known-good version is not a fresh verification. Withhold
+    // incomplete derived domains so persistence retains their prior clocks.
+    for (_, runtime) in runtimes
+        .iter()
+        .filter(|(_, runtime)| runtime_probe_failed(runtime))
+    {
+        complete = false;
+        set_status(&mut status, "runtime-version-unavailable".to_owned());
+        if runtime.get("active_on_path").and_then(Value::as_bool) == Some(true) {
+            authoritative_state_types.remove("developer-toolchain-path-active");
+        }
+        match runtime.get("source").and_then(Value::as_str) {
+            Some("nvm" | "uv" | "rustup") => {
+                authoritative_state_types.remove("developer-toolchain-manager-installed");
+            }
+            Some("project-venv") => {
+                authoritative_state_types.remove("developer-toolchain-project-environment");
+            }
+            _ => {}
+        }
+    }
+    // A source discovery failure may leave an old, apparently clean row in
+    // storage. Withholding removal authority alone is insufficient: writing
+    // such derived evidence would also refresh its verification clocks.
+    let mut evidence = Vec::new();
+    if authoritative_state_types.contains("developer-toolchain-path-active") {
+        evidence.extend(path_active_evidence(&runtimes));
+    }
+    if authoritative_state_types.contains("developer-toolchain-manager-installed") {
+        evidence.extend(manager_installed_evidence(&runtimes));
+    }
+    if authoritative_state_types.contains("developer-toolchain-project-environment") {
+        evidence.extend(project_environment_evidence(&runtimes));
+    }
+    if authoritative_state_types.contains("developer-toolchain-project-request") {
+        evidence.extend(project_requirement_evidence(project_environments));
+    }
 
     let mise = match resolve_mise_executable(mise_override) {
         Ok(value) => value,
@@ -281,14 +321,15 @@ fn coverage_reason(record: Option<&crate::coverage::CoverageRecord>, missing: &s
     let Some(record) = record else {
         return missing.to_owned();
     };
-    record
-        .reason_code
-        .clone()
-        .unwrap_or_else(|| match record.coverage_status {
-            CoverageStatus::Healthy => "healthy".to_owned(),
-            CoverageStatus::Degraded => "coverage-degraded".to_owned(),
-            CoverageStatus::Unavailable => "coverage-unavailable".to_owned(),
-        })
+    crate::command_failure_projection::project_coverage_reason(
+        &record.collector_id,
+        record.reason_code.clone(),
+    )
+    .unwrap_or_else(|| match record.coverage_status {
+        CoverageStatus::Healthy => "healthy".to_owned(),
+        CoverageStatus::Degraded => "coverage-degraded".to_owned(),
+        CoverageStatus::Unavailable => "coverage-unavailable".to_owned(),
+    })
 }
 
 fn set_status(status: &mut Option<String>, reason: String) {
@@ -337,24 +378,34 @@ fn home_dir() -> PathBuf {
 }
 
 fn run_mise_ls(mise: &Path, cwd: &Path, local: bool) -> Result<Value, String> {
-    let mut command = Command::new("timeout");
-    command.arg(MISE_TIMEOUT).arg(mise).arg("ls");
+    use crate::bounded_process::{
+        classify_spawn_error, run_bounded, BoundedCommandStatus, CommandSpawnFailure,
+        DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT,
+    };
+    let mut command = Command::new(mise);
+    command.arg("ls");
     if local {
         command.arg("--local");
     }
     command.arg("--json").current_dir(cwd).env("MISE_SAFE", "1");
-
-    let output = command
-        .output()
-        .map_err(|_| "mise-query-spawn-failed".to_owned())?;
-    if output.status.code() == Some(124) {
-        return Err("mise-query-timeout".to_owned());
+    let output =
+        run_bounded(command, DEFAULT_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES).map_err(|error| {
+            match classify_spawn_error(&error) {
+                CommandSpawnFailure::Unavailable => "mise-executable-unavailable",
+                CommandSpawnFailure::PermissionDenied => "mise-query-permission-denied",
+                CommandSpawnFailure::Other => "mise-query-spawn-failed",
+            }
+            .to_owned()
+        })?;
+    match output.status() {
+        BoundedCommandStatus::Success => {
+            serde_json::from_str(&output.stdout).map_err(|_| "mise-json-invalid".to_owned())
+        }
+        BoundedCommandStatus::Timeout => Err("mise-query-timeout".to_owned()),
+        BoundedCommandStatus::OutputLimit => Err("mise-query-output-limit".to_owned()),
+        BoundedCommandStatus::NonzeroExit => Err("mise-query-failed".to_owned()),
+        BoundedCommandStatus::SignaledExit => Err("mise-query-signaled".to_owned()),
     }
-    if !output.status.success() {
-        return Err("mise-query-failed".to_owned());
-    }
-
-    serde_json::from_slice(&output.stdout).map_err(|_| "mise-json-invalid".to_owned())
 }
 
 fn mise_evidence(
@@ -485,9 +536,18 @@ fn source_kind(value: &Value) -> Option<String> {
     (!normalized.is_empty()).then_some(normalized)
 }
 
+fn runtime_probe_failed(runtime: &Value) -> bool {
+    ["probe_status", "cargo_probe_status"]
+        .iter()
+        .any(|key| runtime.get(key).is_some_and(|value| !value.is_null()))
+}
+
 fn path_active_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
     let mut evidence = Vec::new();
     for (_subject, runtime) in runtimes {
+        if runtime_probe_failed(runtime) {
+            continue;
+        }
         if runtime.get("active_on_path").and_then(Value::as_bool) != Some(true) {
             continue;
         }
@@ -534,6 +594,9 @@ fn manager_installed_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvid
     let mut evidence = Vec::new();
 
     for (_subject, runtime) in runtimes {
+        if runtime_probe_failed(runtime) {
+            continue;
+        }
         let source = runtime.get("source").and_then(Value::as_str);
         if !matches!(source, Some("nvm" | "uv" | "rustup")) {
             continue;
@@ -574,6 +637,9 @@ fn project_environment_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEv
     let mut evidence = Vec::new();
 
     for (_subject, runtime) in runtimes {
+        if runtime_probe_failed(runtime) {
+            continue;
+        }
         if runtime.get("source").and_then(Value::as_str) != Some("project-venv") {
             continue;
         }
@@ -779,6 +845,78 @@ esac
         let mut permissions = file.metadata().unwrap().permissions();
         permissions.set_mode(0o700);
         fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn f06b03_failed_runtime_is_not_freshly_derived_into_toolchain_evidence() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        healthy_toolchain_dependencies(&db);
+        for (subject, source) in [
+            ("python", "uv"),
+            ("node", "nvm"),
+            ("rust", "rustup"),
+            ("venv", "project-venv"),
+        ] {
+            put_observed_state(&db,"runtime",subject,"2026-12-01T00:00:00Z",&json!({"name":subject,"source":source,"manager":source,"project":"demo","version":"1.2.3","active_on_path":true,"probe_status":"probe-failed"})).unwrap();
+        }
+        let missing = root.path().join("no-mise");
+        let result = collect_toolchain_context(&db, Some(&missing)).unwrap();
+        assert!(result.evidence.is_empty());
+        for state_type in [
+            "developer-toolchain-path-active",
+            "developer-toolchain-manager-installed",
+            "developer-toolchain-project-environment",
+        ] {
+            assert!(!result.authoritative_state_types.contains(state_type));
+        }
+        assert!(!result.complete);
+    }
+
+    #[test]
+    fn f04b03_mise_classifies_missing_permission_nonzero_malformed_and_empty() {
+        let root = tempdir().unwrap();
+        let mise = root.path().join("mise");
+        assert_eq!(
+            run_mise_ls(&mise, root.path(), false),
+            Err("mise-executable-unavailable".into())
+        );
+        fs::write(&mise, "#!/bin/sh\nprintf '{}'\n").unwrap();
+        fs::set_permissions(&mise, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            run_mise_ls(&mise, root.path(), false),
+            Err("mise-query-permission-denied".into())
+        );
+        fs::set_permissions(&mise, fs::Permissions::from_mode(0o700)).unwrap();
+        for (body, expected) in [
+            (
+                "printf f03b03-private-canary; printf f03b03-private-canary >&2; exit 7",
+                "mise-query-failed",
+            ),
+            ("printf f03b03-private-canary", "mise-json-invalid"),
+        ] {
+            fs::write(&mise, format!("#!/bin/sh\n{body}\n")).unwrap();
+            assert_eq!(run_mise_ls(&mise, root.path(), false), Err(expected.into()));
+        }
+        fs::write(&mise, "#!/bin/sh\nprintf '{}'\n").unwrap();
+        let empty = run_mise_ls(&mise, root.path(), false).unwrap();
+        assert!(mise_evidence(&empty, None).unwrap().is_empty());
+        fs::write(&mise, "#!/bin/sh\nprintf '[]'\n").unwrap();
+        let malformed = run_mise_ls(&mise, root.path(), false).unwrap();
+        assert_eq!(mise_evidence(&malformed, None), Err("mise-json-invalid"));
+    }
+
+    #[test]
+    fn f04b03_mise_output_limit_is_enforced_before_json_parsing() {
+        let root = tempdir().unwrap();
+        let mise = root.path().join("mise");
+        fs::write(&mise, "#!/bin/sh\ni=0; while [ $i -lt 70000 ]; do printf ' '; i=$((i + 1)); done; printf '{}'\n").unwrap();
+        fs::set_permissions(&mise, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            run_mise_ls(&mise, root.path(), false),
+            Err("mise-query-output-limit".into())
+        );
     }
 
     #[test]

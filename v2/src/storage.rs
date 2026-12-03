@@ -822,6 +822,44 @@ pub fn put_observed_state_conn(
     Ok(())
 }
 
+/// Runtime last-good lookup is restricted before JSON decoding. Unrelated or
+/// hidden historical evidence must not participate in authorized runtime merges.
+pub fn list_runtime_observed_state_records(
+    database_path: &Path,
+) -> StorageResult<Vec<ObservedStateRecord>> {
+    let connection = open_database_read_only(database_path)?;
+    if !table_has_column(&connection, "observed_states", "attribution_status")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT state_type, subject, observed_at, state_json
+         FROM observed_states
+         WHERE state_type = 'runtime'
+           AND attribution_profile = 'developer'
+           AND attribution_status = 'resolved'
+         ORDER BY subject ASC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (state_type, subject, observed_at, state_json) = row?;
+        Ok(ObservedStateRecord {
+            attribution: classify_v1_state(&state_type),
+            state_type,
+            subject,
+            observed_at,
+            state: serde_json::from_str(&state_json)?,
+        })
+    })
+    .collect()
+}
+
 pub fn list_observed_state_records(
     database_path: &Path,
 ) -> StorageResult<Vec<ObservedStateRecord>> {

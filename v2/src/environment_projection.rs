@@ -21,7 +21,7 @@ pub fn project_state(state_type: &str, state: Value) -> Value {
     if state_type == SESSION_STATE_TYPE {
         unavailable_session_state()
     } else {
-        state
+        crate::command_failure_projection::project_state(state_type, state)
     }
 }
 
@@ -29,9 +29,31 @@ pub fn project_state(state_type: &str, state: Value) -> Value {
 pub fn project_coverage(
     mut record: crate::v2_storage::V2CoverageRecord,
 ) -> crate::v2_storage::V2CoverageRecord {
-    if record.collector_id == SESSION_STATE_TYPE {
-        record.coverage_status = "unavailable".to_owned();
-        record.reason_code = Some("environment-values-not-collected".to_owned());
-    }
+    let (status, reason) = project_coverage_fields(
+        &record.collector_id,
+        record.coverage_status,
+        record.reason_code,
+    );
+    record.coverage_status = status;
+    record.reason_code = reason;
     record
+}
+
+/// Shared ordinary status semantics for summaries that read scoped SQL rows.
+pub fn project_coverage_fields(
+    collector_id: &str,
+    status: String,
+    reason: Option<String>,
+) -> (String, Option<String>) {
+    if collector_id == SESSION_STATE_TYPE {
+        (
+            "unavailable".to_owned(),
+            Some("environment-values-not-collected".to_owned()),
+        )
+    } else {
+        (
+            status,
+            crate::command_failure_projection::project_coverage_reason(collector_id, reason),
+        )
+    }
 }

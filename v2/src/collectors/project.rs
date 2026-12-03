@@ -26,7 +26,11 @@ pub enum GitProbeOutcome {
     Timeout,
     PermissionDenied,
     ExecutableNotFound,
-    Failed { code: Option<i32>, stderr: String },
+    OutputLimit,
+    Failed {
+        code: Option<i32>,
+        reason: &'static str,
+    },
 }
 
 pub fn collect_projects(projects_root: &Path) -> ProjectScanResult {
@@ -172,7 +176,7 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
     use std::os::fd::AsRawFd;
     let failure = || GitProbeOutcome::Failed {
         code: None,
-        stderr: "source-boundary-invalid".into(),
+        reason: "source-boundary-invalid",
     };
     let work = match authorized_directory(path, roots) {
         Some(f) => f,
@@ -277,8 +281,33 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
         return failure();
     }
 
+    // These checks reject known indirect metadata before dispatch. They are not
+    // a filesystem sandbox: concurrent metadata/config edits remain a boundary.
+    for git in [pinned_git.as_ref(), pinned_common.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if !indirect_metadata_safe(git) {
+            return GitProbeOutcome::Failed {
+                code: None,
+                reason: "git-indirect-metadata-unavailable",
+            };
+        }
+    }
     let mut command = Command::new("git");
     command
+        .args([
+            "--no-pager",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "core.attributesFile=/dev/null",
+        ])
         .arg("-C")
         .arg(format!(
             "/proc/{}/fd/{}",
@@ -289,7 +318,33 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_SHALLOW_FILE")
+        .env_remove("GIT_REPLACE_REF_BASE")
+        .env_remove("GIT_NAMESPACE")
+        .env_remove("GIT_EXEC_PATH")
+        .env_remove("GIT_TRACE")
+        .env_remove("GIT_TRACE_SETUP")
+        .env_remove("GIT_TRACE_PERFORMANCE")
+        .env_remove("GIT_TRACE_PACKET")
+        .env_remove("GIT_TRACE_CURL")
+        .env_remove("GIT_TRACE2")
+        .env_remove("GIT_TRACE2_EVENT")
+        .env_remove("GIT_TRACE2_PERF")
+        .env_remove("GIT_ATTR_SOURCE")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("LC_ALL", "C");
 
     // Pin cwd and Git metadata descriptors across exec; avoid pathname re-resolution.
     // Rust closes descriptors by default, so /proc/<parent>/fd keeps this process as owner.
@@ -331,36 +386,98 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
         crate::bounded_process::DEFAULT_MAX_OUTPUT_BYTES,
     ) {
         Ok(res) => {
-            if res.timed_out {
-                return GitProbeOutcome::Timeout;
-            }
-            if res.success {
-                GitProbeOutcome::Success(res.stdout)
-            } else {
-                let stderr = res.stderr;
-                let lower_err = stderr.to_lowercase();
-                if lower_err.contains("not a git repository") {
-                    GitProbeOutcome::NotARepository
-                } else if lower_err.contains("permission denied") {
-                    GitProbeOutcome::PermissionDenied
-                } else {
-                    GitProbeOutcome::Failed {
-                        code: res.exit_code,
-                        stderr,
+            use crate::bounded_process::BoundedCommandStatus;
+            match res.status() {
+                BoundedCommandStatus::Timeout => GitProbeOutcome::Timeout,
+                BoundedCommandStatus::OutputLimit => GitProbeOutcome::OutputLimit,
+                BoundedCommandStatus::Success => GitProbeOutcome::Success(res.stdout),
+                BoundedCommandStatus::NonzeroExit | BoundedCommandStatus::SignaledExit => {
+                    // Private transport text is used only to recognize these
+                    // fixed Git diagnostics, never retained in evidence.
+                    if res.stderr.contains("not a git repository") {
+                        GitProbeOutcome::NotARepository
+                    } else if res.stderr.contains("Permission denied")
+                        || res.stderr.contains("permission denied")
+                    {
+                        GitProbeOutcome::PermissionDenied
+                    } else {
+                        GitProbeOutcome::Failed {
+                            code: res.exit_code,
+                            reason: if res.exit_code.is_some() {
+                                "command-nonzero-exit"
+                            } else {
+                                "command-signaled"
+                            },
+                        }
                     }
                 }
             }
         }
-        Err(err) => match err.kind() {
-            std::io::ErrorKind::NotFound => GitProbeOutcome::ExecutableNotFound,
-            std::io::ErrorKind::PermissionDenied => GitProbeOutcome::PermissionDenied,
-            std::io::ErrorKind::TimedOut => GitProbeOutcome::Timeout,
-            _ => GitProbeOutcome::Failed {
-                code: None,
-                stderr: err.to_string(),
-            },
-        },
+        Err(err) => {
+            use crate::bounded_process::{classify_spawn_error, CommandSpawnFailure};
+            match classify_spawn_error(&err) {
+                CommandSpawnFailure::Unavailable => GitProbeOutcome::ExecutableNotFound,
+                CommandSpawnFailure::PermissionDenied => GitProbeOutcome::PermissionDenied,
+                CommandSpawnFailure::Other => GitProbeOutcome::Failed {
+                    code: None,
+                    reason: "command-execution-failed",
+                },
+            }
+        }
     }
+}
+
+fn indirect_metadata_safe(directory: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let root = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        directory.as_raw_fd()
+    ));
+    for relative in ["config", "config.worktree"] {
+        match root.join(relative).symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+            Ok(_) => {}
+        }
+        let Ok(bytes) =
+            crate::source_capture::capture_from_directory(directory, Path::new(relative), 65536)
+        else {
+            return false;
+        };
+        let Ok(config) = std::str::from_utf8(&bytes) else {
+            return false;
+        };
+        if config.lines().any(|line| {
+            line.trim_start()
+                .to_ascii_lowercase()
+                .strip_prefix('[')
+                .is_some_and(|section| {
+                    let section = section.trim_start();
+                    // Repository attributes can select executable clean/process
+                    // drivers. Reject their local configuration before any Git
+                    // subprocess rather than attempting to parse shell commands.
+                    section.starts_with("include") || section.starts_with("filter")
+                })
+        }) {
+            return false;
+        }
+    }
+    for relative in ["objects", "objects/info"] {
+        match root.join(relative).symlink_metadata() {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
+    }
+    // Git can read alternate object stores outside the authorized roots.
+    for relative in ["objects/info/alternates", "objects/info/http-alternates"] {
+        if !matches!(root.join(relative).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn normalized(path: &Path) -> Option<PathBuf> {
@@ -450,7 +567,7 @@ fn git_state_authorized_guarded(
         } else {
             GitProbeOutcome::Failed {
                 code: None,
-                stderr: "collection_policy_changed".to_owned(),
+                reason: "collection-policy-changed",
             }
         }
     };
@@ -518,11 +635,15 @@ fn git_state_authorized_guarded(
                 "is_worktree": is_worktree,
             })
         }
-        GitProbeOutcome::Failed { ref stderr, .. } => {
+        GitProbeOutcome::OutputLimit => {
+            let status = "output_limit";
+            json!({"is_repo":null,"probe_status":status,"branch":null,"head":null,"last_commit_at":null,"remote":null,"dirty":null,"detached":false,"is_worktree":is_worktree})
+        }
+        GitProbeOutcome::Failed { reason, .. } => {
             json!({
                 "is_repo": null,
                 "probe_status": "failed",
-                "probe_error": stderr,
+                "probe_error": reason,
                 "branch": null,
                 "head": null,
                 "last_commit_at": null,
@@ -534,12 +655,12 @@ fn git_state_authorized_guarded(
         }
         GitProbeOutcome::Success(ref val) if val == "true" => {
             let head = match probe_current(path, &["rev-parse", "HEAD"]) {
-                GitProbeOutcome::Success(h) if !h.is_empty() => Some(h),
+                GitProbeOutcome::Success(h) if valid_head(&h) => Some(h),
                 _ => None,
             };
             let (branch, detached) =
                 match probe_current(path, &["symbolic-ref", "--short", "-q", "HEAD"]) {
-                    GitProbeOutcome::Success(b) if !b.is_empty() => (Some(b), false),
+                    GitProbeOutcome::Success(b) if valid_branch(&b) => (Some(b), false),
                     _ => {
                         if head.is_some() {
                             (None, true)
@@ -548,17 +669,24 @@ fn git_state_authorized_guarded(
                         }
                     }
                 };
-            let last_commit_at = match probe_current(path, &["log", "-1", "--format=%cI"]) {
-                GitProbeOutcome::Success(c) if !c.is_empty() => Some(c),
-                _ => None,
-            };
+            let last_commit_at =
+                match probe_current(path, &["log", "--no-show-signature", "-1", "--format=%cI"]) {
+                    GitProbeOutcome::Success(c)
+                        if chrono::DateTime::parse_from_rfc3339(&c).is_ok() =>
+                    {
+                        Some(c)
+                    }
+                    _ => None,
+                };
             let remote = match probe_current(path, &["remote", "get-url", "origin"]) {
                 GitProbeOutcome::Success(r) => sanitize_remote(&r),
                 _ => None,
             };
             let (dirty, status_ok) =
                 match probe_current(path, &["status", "--porcelain", "--untracked-files=normal"]) {
-                    GitProbeOutcome::Success(s) => (Some(!s.is_empty()), true),
+                    GitProbeOutcome::Success(s) if valid_porcelain(&s) => {
+                        (Some(!s.is_empty()), true)
+                    }
                     _ => (None, false),
                 };
             let mut state = json!({
@@ -577,27 +705,11 @@ fn git_state_authorized_guarded(
                 if let Some(ref cd) = commondir {
                     state["common_dir"] = json!(cd.to_string_lossy());
                 }
-            } else if is_worktree {
-                if let GitProbeOutcome::Success(common) =
-                    probe_current(path, &["rev-parse", "--git-common-dir"])
-                {
-                    state["common_dir"] = json!(common);
-                }
             }
             state
         }
         GitProbeOutcome::Success(_) => {
-            json!({
-                "is_repo": false,
-                "probe_status": "not_a_repo",
-                "branch": null,
-                "head": null,
-                "last_commit_at": null,
-                "remote": null,
-                "dirty": false,
-                "detached": false,
-                "is_worktree": false,
-            })
+            json!({"is_repo":null,"probe_status":"malformed_output","branch":null,"head":null,"last_commit_at":null,"remote":null,"dirty":null,"detached":false,"is_worktree":is_worktree})
         }
     }
 }
@@ -610,7 +722,9 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
         .get("probe_status")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if probe_status == "timeout"
+    if probe_status == "output_limit"
+        || probe_status == "malformed_output"
+        || probe_status == "timeout"
         || probe_status == "permission_denied"
         || probe_status == "failed"
         || probe_status == "missing_executable"
@@ -649,24 +763,63 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
     }
 }
 
+fn valid_head(head: &str) -> bool {
+    matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+fn valid_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 1024
+        && !branch.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !branch.contains("..")
+        && !branch.contains(['~', '^', ':', '?', '*', '[', '\\'])
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.ends_with('.')
+        && !branch.contains("@{")
+}
+fn valid_porcelain(status: &str) -> bool {
+    status.is_empty()
+        || status.lines().enumerate().all(|(index, line)| {
+            let valid = |b: u8| b" MADRCU?!T".contains(&b);
+            let bytes = line.as_bytes();
+            (bytes.len() >= 4 && valid(bytes[0]) && valid(bytes[1]) && bytes[2] == b' ')
+                || (index == 0 && bytes.len() >= 3 && valid(bytes[0]) && bytes[1] == b' ')
+        })
+}
 fn sanitize_remote(remote: &str) -> Option<String> {
     let remote = remote.trim();
-    if remote.is_empty() {
+    if remote.is_empty()
+        || remote.len() > 4096
+        || remote.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return None;
     }
-
-    let Some((scheme, remainder)) = remote.split_once("://") else {
-        return Some(remote.to_owned());
+    let valid_host = |host: &str| {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
     };
-
-    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
-    let raw_authority = &remainder[..authority_end];
-    let authority = raw_authority.rsplit('@').next().unwrap_or(raw_authority);
-    let suffix = &remainder[authority_end..];
-    let path_end = suffix.find(['?', '#']).unwrap_or(suffix.len());
-    let path = &suffix[..path_end];
-
-    Some(format!("{scheme}://{authority}{path}"))
+    if let Some((scheme, remainder)) = remote.split_once("://") {
+        if !["https", "http", "ssh", "git"].contains(&scheme) {
+            return None;
+        }
+        let end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+        let authority = remainder[..end].rsplit('@').next()?;
+        if !valid_host(authority) {
+            return None;
+        }
+        let suffix = &remainder[end..];
+        let path_end = suffix.find(['?', '#']).unwrap_or(suffix.len());
+        return Some(format!("{scheme}://{authority}{}", &suffix[..path_end]));
+    }
+    // Preserve the standard scp-style remote; arbitrary local paths/output are private.
+    let (authority, path) = remote.split_once(':')?;
+    let (user, host) = authority.split_once('@')?;
+    if user != "git" || !valid_host(host) || path.is_empty() || path.contains(['?', '#']) {
+        return None;
+    }
+    Some(format!("git@{host}:{path}"))
 }
 
 #[cfg(test)]
@@ -674,6 +827,233 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn f03b03_git_failure_never_discloses_raw_diagnostic() {
+        let root = tempdir().unwrap();
+        assert!(Command::new("git")
+            .arg("init")
+            .arg("--quiet")
+            .arg(root.path())
+            .status()
+            .unwrap()
+            .success());
+        fs::write(root.path().join(".git/config"), "[f03b03-private-canary\n").unwrap();
+        let state = git_state(root.path());
+        assert_eq!(state["probe_status"], "failed");
+        assert!(!state.to_string().contains("f03b03-private-canary"));
+        assert_eq!(state["probe_error"], "command-nonzero-exit");
+    }
+
+    #[test]
+    fn f03b03_git_local_config_include_is_not_followed() {
+        let root = tempdir().unwrap();
+        let repo = root.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        assert!(Command::new("git")
+            .arg("init")
+            .arg("--quiet")
+            .arg(&repo)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(
+            root.path().join("outside-config"),
+            "[remote \"origin\"]\nurl=https://f03b03-outside.example/repo\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join(".git/config"),
+            "[include]\npath=../../outside-config\n",
+        )
+        .unwrap();
+        let state = git_state(&repo);
+        assert_eq!(state["probe_error"], "git-indirect-metadata-unavailable");
+        assert!(!state.to_string().contains("f03b03-outside"));
+    }
+
+    #[test]
+    fn f03b03_contained_submodule_dirty_status_is_preserved() {
+        let root = tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let sub = repo.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.test")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.test")
+                .status()
+                .unwrap()
+                .success());
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&sub, &["init", "--quiet"]);
+        fs::write(sub.join("file"), "first").unwrap();
+        run(&sub, &["add", "file"]);
+        run(&sub, &["commit", "--quiet", "-m", "fixture"]);
+        let hash = Command::new("git")
+            .arg("-C")
+            .arg(&sub)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let hash = String::from_utf8(hash.stdout).unwrap();
+        run(
+            &repo,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{},sub", hash.trim()),
+            ],
+        );
+        run(&repo, &["commit", "--quiet", "-m", "fixture"]);
+        fs::write(sub.join("file"), "changed").unwrap();
+        let state = git_state(&repo);
+        assert_eq!(state["probe_status"], "healthy");
+        assert_eq!(state["dirty"], true);
+    }
+
+    #[test]
+    fn review03b03_git_status_cannot_execute_local_clean_or_process_filters() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut executed = Vec::new();
+        let mut outcomes = Vec::new();
+        for driver in ["clean", "process"] {
+            let root = tempdir().unwrap();
+            let run = |args: &[&str]| {
+                assert!(Command::new("git")
+                    .arg("-C")
+                    .arg(root.path())
+                    .args(args)
+                    .env("GIT_AUTHOR_NAME", "Fixture")
+                    .env("GIT_AUTHOR_EMAIL", "fixture@example.test")
+                    .env("GIT_COMMITTER_NAME", "Fixture")
+                    .env("GIT_COMMITTER_EMAIL", "fixture@example.test")
+                    .status()
+                    .unwrap()
+                    .success());
+            };
+            run(&["init", "--quiet"]);
+            fs::write(root.path().join("tracked"), "first").unwrap();
+            fs::write(
+                root.path().join(".gitattributes"),
+                "tracked filter=fixture\n",
+            )
+            .unwrap();
+            run(&["add", "tracked", ".gitattributes"]);
+            run(&["commit", "--quiet", "-m", "fixture"]);
+            let marker = root.path().join("executed");
+            let filter = root.path().join("filter");
+            fs::write(
+                &filter,
+                format!("#!/bin/sh\nprintf x >> '{}'\nexit 1\n", marker.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&filter, fs::Permissions::from_mode(0o700)).unwrap();
+            run(&[
+                "config",
+                &format!("filter.fixture.{driver}"),
+                filter.to_str().unwrap(),
+            ]);
+            fs::write(root.path().join("tracked"), "other").unwrap();
+            fs::File::open(root.path().join("tracked"))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2))
+                .unwrap();
+            let state = git_state(root.path());
+            if marker.exists() {
+                executed.push(driver);
+            }
+            outcomes.push(state);
+        }
+        assert!(
+            executed.is_empty(),
+            "Git status executed configured filters: {executed:?}"
+        );
+        for state in outcomes {
+            assert_eq!(state["probe_error"], "git-indirect-metadata-unavailable");
+        }
+    }
+
+    #[test]
+    fn review03b03_log_signature_configuration_cannot_execute_gpg() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+        let root = tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(root.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        run(&["init", "--quiet"]);
+        let tree = Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .arg("mktree")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(tree.status.success());
+        let tree = String::from_utf8(tree.stdout).unwrap();
+        let commit = format!("tree {}\nauthor Fixture <fixture@example.test> 1 +0000\ncommitter Fixture <fixture@example.test> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n synthetic\n -----END PGP SIGNATURE-----\n\nfixture\n",tree.trim());
+        let mut writer = Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .args(["hash-object", "-t", "commit", "--stdin", "-w"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(commit.as_bytes())
+            .unwrap();
+        let output = writer.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let hash = String::from_utf8(output.stdout).unwrap();
+        run(&["update-ref", "HEAD", hash.trim()]);
+        let marker = root.path().join("signature-executed");
+        let gpg = root.path().join("synthetic-gpg");
+        fs::write(
+            &gpg,
+            format!("#!/bin/sh\nprintf x >> '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&gpg, fs::Permissions::from_mode(0o700)).unwrap();
+        run(&["config", "gpg.program", gpg.to_str().unwrap()]);
+        run(&["config", "log.showSignature", "true"]);
+        let _ = Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .args(["log", "-1", "--format=%cI"])
+            .output()
+            .unwrap();
+        assert!(
+            marker.exists(),
+            "positive control must exercise configured gpg executable"
+        );
+        fs::remove_file(&marker).unwrap();
+        let state = git_state(root.path());
+        assert!(
+            !marker.exists(),
+            "metadata-only log must not execute signature helper"
+        );
+        assert!(state["last_commit_at"].is_string());
+    }
 
     #[test]
     fn unavailable_root_is_not_authoritative_absence() {

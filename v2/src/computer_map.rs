@@ -104,7 +104,7 @@ pub fn build_computer_map_with_options(
         let item = json!({
             "subject": record.subject,
             "observed_at": record.observed_at,
-            "state": record.state,
+            "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
         });
 
         if record.state_type == "context-bjarki"
@@ -211,7 +211,7 @@ pub fn build_computer_map_with_options(
                 .push(json!({
                     "subject": record.subject,
                     "observed_at": record.observed_at,
-                    "state": record.state,
+                    "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
                 }));
         }
     }
@@ -230,7 +230,7 @@ pub fn build_computer_map_with_options(
                 "collector_id": record.collector_id,
                 "coverage_status": record.coverage_status,
                 "observed_at": record.observed_at,
-                "reason_code": record.reason_code,
+                "reason_code": crate::command_failure_projection::project_coverage_reason(&record.collector_id, record.reason_code.clone()),
             })
         })
         .collect::<Vec<_>>();
@@ -245,7 +245,7 @@ pub fn build_computer_map_with_options(
                 "delivery_mode": record.delivery_mode.as_str(),
                 "coverage_status": record.coverage_status.as_str(),
                 "last_success_at": record.last_success_at,
-                "reason_code": record.reason_code,
+                "reason_code": crate::command_failure_projection::project_coverage_reason(&record.collector_id, record.reason_code.clone()),
             })
         })
         .collect::<Vec<_>>();
@@ -259,7 +259,7 @@ pub fn build_computer_map_with_options(
                     "source_namespace": "v2",
                     "coverage_status": record.coverage_status,
                     "observed_at": record.observed_at,
-                    "reason_code": record.reason_code,
+                    "reason_code": crate::command_failure_projection::project_coverage_reason(&record.collector_id, record.reason_code.clone()),
                 })
             }),
     );
@@ -280,7 +280,7 @@ pub fn build_computer_map_with_options(
                 "source_namespace": "v2",
                 "coverage_status": record.coverage_status,
                 "observed_at": record.observed_at,
-                "reason_code": record.reason_code,
+                "reason_code": crate::command_failure_projection::project_coverage_reason(&record.collector_id, record.reason_code.clone()),
             })
         })
         .collect::<Vec<_>>();
@@ -294,7 +294,7 @@ pub fn build_computer_map_with_options(
                 "source_namespace": "v2",
                 "coverage_status": record.coverage_status,
                 "observed_at": record.observed_at,
-                "reason_code": record.reason_code,
+                "reason_code": crate::command_failure_projection::project_coverage_reason(&record.collector_id, record.reason_code.clone()),
             })
         })
         .collect::<Vec<_>>();
@@ -343,7 +343,7 @@ pub fn build_computer_map_with_options(
                 "source_namespace": "v2",
                 "coverage_status": record.coverage_status,
                 "observed_at": record.observed_at,
-                "reason_code": record.reason_code,
+                "reason_code": crate::command_failure_projection::project_coverage_reason(&record.collector_id, record.reason_code.clone()),
             })
         })
         .collect::<Vec<_>>();

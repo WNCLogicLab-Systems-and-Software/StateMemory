@@ -64,9 +64,26 @@ fn capture_hook(
     if !root.is_absolute() || relative.is_absolute() {
         return Err(denied());
     }
+    let root_fd = walk(root, Path::new(""))?;
+    capture_directory_hook(&root_fd, relative, cap, hook, || walk(root, Path::new("")))
+}
+/// Capture through a directory already admitted and pinned by the caller. This
+/// grants no new roots and never follows relative symlinks.
+pub fn capture_from_directory(root: &File, relative: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    capture_directory_hook(root, relative, cap, || {}, || root.try_clone())
+}
+fn capture_directory_hook(
+    root_fd: &File,
+    relative: &Path,
+    cap: u64,
+    hook: impl FnOnce(),
+    reopen_root: impl Fn() -> io::Result<File>,
+) -> io::Result<Vec<u8>> {
+    if relative.is_absolute() {
+        return Err(denied());
+    }
     let parent = relative.parent().unwrap_or(Path::new(""));
     let name = relative.file_name().ok_or_else(denied)?;
-    let root_fd = walk(root, Path::new(""))?;
     let directory = walk_from(root_fd.try_clone()?, parent)?;
     let directory_before = directory.metadata()?;
     let mut file = open(&directory, name, false)?;
@@ -81,7 +98,7 @@ fn capture_hook(
     let mut bytes = Vec::new();
     (&mut file).take(cap + 1).read_to_end(&mut bytes)?;
     let after = file.metadata()?;
-    let reopened_dir = walk(root, parent).map_err(|_| denied())?;
+    let reopened_dir = walk_from(reopen_root()?, parent).map_err(|_| denied())?;
     let reopened = open(&reopened_dir, name, false).map_err(|_| denied())?;
     if bytes.len() as u64 > cap
         || bytes.len() as u64 != before.len()
@@ -93,10 +110,7 @@ fn capture_hook(
         || !same(&before, &after)
         || !same(&before, &reopened.metadata()?)
         || !same(&directory_before, &reopened_dir.metadata()?)
-        || !same(
-            &root_fd.metadata()?,
-            &walk(root, Path::new(""))?.metadata()?,
-        )
+        || !same(&root_fd.metadata()?, &reopen_root()?.metadata()?)
     {
         return Err(denied());
     }

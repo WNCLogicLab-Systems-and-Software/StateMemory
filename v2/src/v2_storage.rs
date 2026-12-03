@@ -613,6 +613,13 @@ fn decode_v2_state_row_projection(
             rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
         })?
     };
+    // Ordinary consumers share one projection; canonical/history readers keep
+    // the exact stored JSON for comparison and provenance validation.
+    let state = if ordinary {
+        crate::environment_projection::project_state(&state_type, state)
+    } else {
+        state
+    };
     let attribution = if has_attr {
         let p: Option<String> = row.get(7)?;
         let s: Option<String> = row.get(8)?;

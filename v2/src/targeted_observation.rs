@@ -9,11 +9,13 @@ use crate::config::ObserverConfig;
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::lifecycle::reconcile_removals;
 use crate::observation::record_observation;
-use crate::runtime_identity::runtime_subject;
+use crate::runtime_identity::{
+    preserve_runtime_verification, record_runtime_observation, runtime_subject,
+};
 use crate::snapshot::publish_current_snapshot_with_profiles;
 use crate::storage::{
-    get_observed_state, initialize_database, list_collector_coverage, put_collector_coverage,
-    StorageError,
+    get_observed_state, initialize_database, list_collector_coverage,
+    list_runtime_observed_state_records, put_collector_coverage, StorageError,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -353,21 +355,24 @@ fn persist_runtime_result(
     let mut event_ids = Vec::new();
     let mut subjects = HashSet::new();
 
-    for state in &result.states {
-        let subject = runtime_subject(state);
+    let previous_records = list_runtime_observed_state_records(database_path)?
+        .into_iter()
+        .filter(|record| record.state_type == "runtime")
+        .map(|record| (record.subject.clone(), record))
+        .collect::<HashMap<_, _>>();
+    for mut state in result.states.clone() {
+        let subject = runtime_subject(&state);
+        let previous_time =
+            preserve_runtime_verification(&mut state, previous_records.get(&subject));
         subjects.insert(subject.clone());
 
-        let outcome = record_observation(
+        let outcome = record_runtime_observation(
             database_path,
-            "runtime",
             &subject,
-            state,
+            &state,
             observed_at,
-            "software",
-            "runtime_discovered",
-            "runtime_state_changed",
             LIVE_SOURCE,
-            &["active_on_path"],
+            previous_time.as_deref(),
         )?;
         if let Some(event_id) = outcome.event_id {
             event_ids.push(event_id);
@@ -607,6 +612,214 @@ mod tests {
             .unwrap();
         assert_eq!(state["descriptors"][0]["path"], "Cargo.toml");
         assert!(state["descriptors"][0].get("sha256").is_some());
+    }
+
+    #[test]
+    fn f06_targeted_runtime_failure_retains_last_good_version_and_timestamp() {
+        for collector in ["nvm", "project-python-environments"] {
+            let root = tempdir().unwrap();
+            let config = config(root.path());
+            let executable = if collector == "nvm" {
+                config.nvm_root().join("versions/node/v22.24.0/bin/node")
+            } else {
+                config.projects_root.join("WorkbenchOS/.venv/bin/python")
+            };
+            let version = if collector == "nvm" {
+                "v22.24.0"
+            } else {
+                "Python 3.13.7"
+            };
+            fs::create_dir_all(&config.projects_root).unwrap();
+            write_executable(&executable, version);
+            run_targeted_observation(
+                &config.database_path,
+                collector,
+                &config,
+                "2026-08-19T19:00:00Z",
+            )
+            .unwrap();
+            fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+            run_targeted_observation(
+                &config.database_path,
+                collector,
+                &config,
+                "2026-08-19T19:10:00Z",
+            )
+            .unwrap();
+            let records =
+                crate::storage::list_observed_state_records(&config.database_path).unwrap();
+            let runtime = records
+                .iter()
+                .find(|record| record.state_type == "runtime")
+                .unwrap();
+            assert_eq!(runtime.state["version"], version);
+            assert_eq!(runtime.state["probe_status"], "probe-failed");
+            assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
+            let coverage = list_collector_coverage(&config.database_path)
+                .unwrap()
+                .into_iter()
+                .find(|record| record.collector_id == collector)
+                .unwrap();
+            assert_eq!(coverage.coverage_status, CoverageStatus::Degraded);
+            assert_eq!(coverage.reason_code.as_deref(), Some("probe-failed"));
+            assert_eq!(
+                coverage.last_success_at.as_deref(),
+                Some("2026-08-19T19:00:00Z")
+            );
+        }
+    }
+
+    #[test]
+    fn f06_uncertain_venv_inner_discovery_preserves_periodic_and_targeted_state() {
+        for targeted in [false, true] {
+            let root = tempdir().unwrap();
+            let config = config(root.path());
+            let environment = config.projects_root.join("WorkbenchOS/.venv");
+            write_executable(&environment.join("bin/python"), "Python 3.13.7");
+            let observe = |time| {
+                if targeted {
+                    run_targeted_observation(
+                        &config.database_path,
+                        "project-python-environments",
+                        &config,
+                        time,
+                    )
+                    .unwrap();
+                } else {
+                    crate::scan::run_scan_with_specs(
+                        &config.database_path,
+                        &config,
+                        time,
+                        Some(""),
+                        &[],
+                    )
+                    .unwrap();
+                }
+            };
+            observe("2026-08-19T19:00:00Z");
+            fs::remove_dir_all(environment.join("bin")).unwrap();
+            let unavailable = environment.join("bin");
+            std::os::unix::fs::symlink(&unavailable, &unavailable).unwrap();
+            observe("2026-08-19T19:10:00Z");
+            let records =
+                crate::storage::list_observed_state_records(&config.database_path).unwrap();
+            let runtime = records
+                .iter()
+                .find(|record| record.state_type == "runtime")
+                .expect("uncertain inner discovery must retain prior installation");
+            assert_eq!(runtime.state["version"], "Python 3.13.7");
+            assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
+            let coverage = list_collector_coverage(&config.database_path)
+                .unwrap()
+                .into_iter()
+                .find(|record| record.collector_id == "project-python-environments")
+                .unwrap();
+            assert_eq!(coverage.coverage_status, CoverageStatus::Unavailable);
+            assert_eq!(
+                coverage.reason_code.as_deref(),
+                Some("environment-not-readable")
+            );
+            assert_eq!(
+                coverage.last_success_at.as_deref(),
+                Some("2026-08-19T19:00:00Z")
+            );
+        }
+    }
+
+    #[test]
+    fn f06_review_runtime_lookup_ignores_hidden_or_unrelated_malformed_json() {
+        for (state_type, profile, status) in [
+            ("unrelated", "core", "resolved"),
+            ("runtime", "core", "resolved"),
+            ("runtime", "developer", "unresolved"),
+        ] {
+            let root = tempdir().unwrap();
+            let database = root.path().join("state.db");
+            initialize_database(&database).unwrap();
+            crate::storage::put_observed_state(
+                &database,
+                state_type,
+                "hidden",
+                "2026-08-19T19:00:00Z",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+            let connection = crate::storage::open_database_read_write(&database).unwrap();
+            connection.execute("UPDATE observed_states SET state_json = '{', attribution_profile = ?, attribution_status = ?", rusqlite::params![profile, status]).unwrap();
+            let result = persist_runtime_result(
+                &database,
+                CollectorResult {
+                    collector_id: "nvm".to_owned(),
+                    complete: false,
+                    states: vec![],
+                    status: Some("not-readable".to_owned()),
+                },
+                "2026-08-19T19:10:00Z",
+            );
+            assert!(
+                result.is_ok(),
+                "runtime lookup must not decode hidden or unrelated rows"
+            );
+            let raw: String = connection
+                .query_row("SELECT state_json FROM observed_states", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(raw, "{");
+        }
+    }
+
+    #[test]
+    fn f06_review_runtime_lookup_does_not_promote_misattributed_prior_version() {
+        let root = tempdir().unwrap();
+        let database = root.path().join("state.db");
+        initialize_database(&database).unwrap();
+        let old = serde_json::json!({"kind": "node", "manager": "nvm", "source": "nvm", "install_root": "/synthetic/runtime", "version": "v9.9.9"});
+        let subject = runtime_subject(&old);
+        crate::storage::put_observed_state(
+            &database,
+            "runtime",
+            &subject,
+            "2026-08-19T19:00:00Z",
+            &old,
+        )
+        .unwrap();
+        let connection = crate::storage::open_database_read_write(&database).unwrap();
+        connection
+            .execute(
+                "UPDATE observed_states SET attribution_profile = 'core'",
+                [],
+            )
+            .unwrap();
+        let mut current = old;
+        current["version"] = Value::Null;
+        current["probe_status"] = Value::String("probe-failed".to_owned());
+        persist_runtime_result(
+            &database,
+            CollectorResult {
+                collector_id: "nvm".to_owned(),
+                complete: false,
+                states: vec![current],
+                status: Some("probe-failed".to_owned()),
+            },
+            "2026-08-19T19:10:00Z",
+        )
+        .unwrap();
+        let current = get_observed_state(&database, "runtime", &subject)
+            .unwrap()
+            .unwrap();
+        assert!(current["version"].is_null());
+        let before: Option<String> = connection
+            .query_row(
+                "SELECT before_state FROM events ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            before.is_none(),
+            "misattributed prior state must not enter authorized event evidence"
+        );
     }
 
     #[test]

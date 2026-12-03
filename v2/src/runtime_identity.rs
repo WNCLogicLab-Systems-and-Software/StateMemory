@@ -44,6 +44,102 @@ pub fn runtime_identity_key(state: &Value) -> RuntimeIdentityKey {
     }
 }
 
+/// Keep failed version verification from replacing the last safe version or
+/// advancing the timestamp used by ordinary evidence envelopes.
+pub(crate) fn preserve_runtime_verification(
+    state: &mut Value,
+    previous: Option<&crate::storage::ObservedStateRecord>,
+) -> Option<String> {
+    let previous = previous?;
+    let mut failed = false;
+    for (version_field, status_field) in [
+        ("version", "probe_status"),
+        ("cargo_version", "cargo_probe_status"),
+    ] {
+        if state.get(status_field).and_then(Value::as_str).is_none() {
+            continue;
+        }
+        failed = true;
+        if state.get(version_field).map_or(true, Value::is_null) {
+            if let Some(version) = previous
+                .state
+                .get(version_field)
+                .and_then(Value::as_str)
+                .and_then(crate::collectors::runtime::structural_version)
+            {
+                state[version_field] = Value::String(version);
+            }
+        }
+    }
+    failed.then(|| previous.observed_at.clone())
+}
+
+/// Record the current attempt and preserve stale version freshness atomically.
+pub(crate) fn record_runtime_observation(
+    database_path: &std::path::Path,
+    subject: &str,
+    state: &Value,
+    observed_at: &str,
+    source: &str,
+    previous_time: Option<&str>,
+) -> Result<crate::observation::ObservationResult, crate::storage::StorageError> {
+    let mut connection = crate::storage::open_database_read_write(database_path)?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let untrusted_previous: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM observed_states
+         WHERE state_type = 'runtime' AND subject = ?
+         AND NOT (COALESCE(attribution_profile, '') = 'developer'
+                  AND COALESCE(attribution_status, '') = 'resolved'))",
+        [subject],
+        |row| row.get(0),
+    )?;
+    let outcome = if untrusted_previous {
+        // A newly authorized runtime observation cannot import another profile's
+        // predecessor into its before_state. Historical events stay untouched.
+        let details = serde_json::json!({"changed_fields": state.as_object().map(|object| object.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()});
+        let event_id = crate::storage::record_event_conn(
+            &tx,
+            crate::storage::NewEvent {
+                occurred_at: observed_at,
+                recorded_at: observed_at,
+                event_type: "runtime_discovered",
+                category: "software",
+                subject,
+                source,
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(state),
+                details: Some(&details),
+                event_key: None,
+            },
+        )?;
+        crate::storage::put_observed_state_conn(&tx, "runtime", subject, observed_at, state)?;
+        crate::observation::ObservationResult {
+            changed: true,
+            event_id: Some(event_id),
+        }
+    } else {
+        crate::observation::record_observation_tx(
+            &tx,
+            "runtime",
+            subject,
+            state,
+            observed_at,
+            "software",
+            "runtime_discovered",
+            "runtime_state_changed",
+            source,
+            &["active_on_path"],
+        )?
+    };
+    if let Some(previous_time) = previous_time.filter(|_| !untrusted_previous) {
+        crate::storage::put_observed_state_conn(&tx, "runtime", subject, previous_time, state)?;
+    }
+    tx.commit()?;
+    Ok(outcome)
+}
+
 pub fn runtime_subject(state: &Value) -> String {
     let key = runtime_identity_key(state);
     let mut subject = format!(
@@ -109,14 +205,19 @@ pub fn reconcile_runtime_evidence(
     }
 
     for path_state in path_states {
-        let mut state = path_state.clone();
-        if let Some(object) = state.as_object_mut() {
-            object.insert("active_on_path".to_owned(), Value::Bool(true));
-        }
+        let state = path_state.clone();
         let key = runtime_identity_key(&state);
         if let Some(existing) = reconciled.get_mut(&key) {
             if let Some(object) = existing.as_object_mut() {
-                object.insert("active_on_path".to_owned(), Value::Bool(true));
+                let active = object
+                    .get("active_on_path")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || state
+                        .get("active_on_path")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                object.insert("active_on_path".to_owned(), Value::Bool(active));
                 let existing_version = object
                     .get("version")
                     .and_then(Value::as_str)

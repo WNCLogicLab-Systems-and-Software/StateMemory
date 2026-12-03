@@ -1,6 +1,7 @@
+use crate::bounded_process::{run_bounded, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT};
 use crate::config::{resolved_nvm_root, resolved_rustup_root, resolved_uv_root, ProvenanceConfig};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -96,48 +97,149 @@ pub fn probe_version(executable: &Path, args: &[&str]) -> (Option<String>, Optio
         return (None, Some("probe-missing".to_owned()));
     }
 
-    let output = Command::new("timeout")
-        .arg("4s")
-        .arg(executable)
-        .args(args)
-        .output();
-
-    let output = match output {
+    let mut command = Command::new(executable);
+    command.args(args);
+    let output = match run_bounded(command, DEFAULT_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES) {
         Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            return (None, Some("probe-permission".to_owned()));
+        Err(error) => {
+            return (
+                None,
+                Some(
+                    match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => "probe-permission",
+                        std::io::ErrorKind::NotFound => "probe-missing",
+                        _ => "probe-error",
+                    }
+                    .to_owned(),
+                ),
+            )
         }
-        Err(_) => return (None, Some("probe-error".to_owned())),
     };
-
-    match output.status.code() {
-        Some(124) => return (None, Some("probe-timeout".to_owned())),
-        Some(126) => return (None, Some("probe-permission".to_owned())),
-        _ if !output.status.success() => return (None, Some("probe-failed".to_owned())),
-        _ => {}
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let raw = if stdout.trim().is_empty() {
-        stderr.trim()
+    let failure = if output.overflow {
+        Some("probe-output-limit")
+    } else if output.timed_out {
+        Some("probe-timeout")
+    } else if !output.success {
+        Some("probe-failed")
     } else {
-        stdout.trim()
+        None
     };
-    let Some(first_line) = raw.lines().next() else {
+    if let Some(failure) = failure {
+        return (None, Some(failure.to_owned()));
+    }
+    let raw = if output.stdout.trim().is_empty() {
+        &output.stderr
+    } else {
+        &output.stdout
+    };
+    if raw.trim().is_empty() {
         return (None, Some("probe-empty".to_owned()));
-    };
-    let bounded = first_line
-        .trim()
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(240)
-        .collect::<String>();
-    if bounded.is_empty() {
-        (None, Some("probe-empty".to_owned()))
-    } else {
-        (Some(bounded), None)
     }
+    match structural_version(raw) {
+        Some(version) => (Some(version), None),
+        None => (None, Some("probe-malformed".to_owned())),
+    }
+}
+
+// Keep only a known product label and a structural version. Build annotations,
+// warnings and diagnostic suffixes are never ordinary runtime evidence.
+pub(crate) fn structural_version(raw: &str) -> Option<String> {
+    if !raw.is_ascii()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_control() && !matches!(b, b'\n' | b'\r' | b'\t'))
+    {
+        return None;
+    }
+    let line = raw.lines().next()?.trim();
+    let prefixes = [
+        "git version ",
+        "Python ",
+        "rustc ",
+        "cargo ",
+        "rustup ",
+        "uv ",
+        "gh version ",
+        "ollama version is ",
+        "ollama version ",
+        "Demo ",
+        "Demo-",
+    ];
+    let (prefix, remainder) = prefixes
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix).map(|rest| (*prefix, rest)))
+        .unwrap_or(("", line));
+    let version = remainder.split_whitespace().next()?;
+    if version.len() > 100 || !version_token(version) {
+        return None;
+    }
+    let annotation = remainder.strip_prefix(version)?.trim();
+    let safe_annotation = annotation
+        .strip_prefix('(')
+        .and_then(|value| value.strip_suffix(')'))
+        .is_some_and(|value| {
+            let fields = value.split_whitespace().collect::<Vec<_>>();
+            match fields.as_slice() {
+                [date] => structural_date(date),
+                [hash, date] => {
+                    (7..=40).contains(&hash.len())
+                        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                        && structural_date(date)
+                }
+                _ => false,
+            }
+        });
+    Some(if safe_annotation {
+        format!("{prefix}{version} {annotation}")
+    } else {
+        format!("{prefix}{version}")
+    })
+}
+
+fn structural_date(value: &str) -> bool {
+    value.len() == 10
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
+fn version_token(token: &str) -> bool {
+    let token = token.strip_prefix('v').unwrap_or(token);
+    let token = token.strip_suffix('+').unwrap_or(token);
+    let parts = token.split(['.', '-', '+']).collect::<Vec<_>>();
+    if parts.len() < 2 || !parts[0].bytes().all(|b| b.is_ascii_digit()) || parts[0].is_empty() {
+        return false;
+    }
+    parts.iter().all(|part| {
+        !part.is_empty()
+            && (part.bytes().all(|b| b.is_ascii_digit())
+                || ["a", "b", "rc", "alpha", "beta", "dev"]
+                    .iter()
+                    .any(|prefix| {
+                        part.strip_prefix(prefix).is_some_and(|rest| {
+                            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                        })
+                    })
+                || [
+                    "nightly", "stable", "official", "dev", "windows", "msvc", "gnu",
+                ]
+                .contains(part)
+                || (part.len() >= 7
+                    && part.len() <= 40
+                    && part.bytes().all(|b| b.is_ascii_hexdigit()))
+                || part.find(|c: char| !c.is_ascii_digit()).is_some_and(|at| {
+                    at > 0
+                        && ["a", "b", "rc"].iter().any(|prefix| {
+                            part[at..].strip_prefix(prefix).is_some_and(|rest| {
+                                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                            })
+                        })
+                }))
+    })
 }
 
 pub fn scan_path_runtimes(specs: &[RuntimeSpec], search_path: Option<&str>) -> Vec<Value> {
@@ -147,27 +249,42 @@ pub fn scan_path_runtimes(specs: &[RuntimeSpec], search_path: Option<&str>) -> V
 pub fn scan_path_runtimes_guarded(
     specs: &[RuntimeSpec],
     search_path: Option<&str>,
-    mut guard: impl FnMut() -> Result<(), crate::authorization::AuthorizationError>,
+    guard: impl FnMut() -> Result<(), crate::authorization::AuthorizationError>,
 ) -> Result<Vec<Value>, crate::authorization::AuthorizationError> {
+    scan_path_runtime_collection_guarded(specs, search_path, guard).map(|result| result.states)
+}
+
+pub fn scan_path_runtime_collection_guarded(
+    specs: &[RuntimeSpec],
+    search_path: Option<&str>,
+    mut guard: impl FnMut() -> Result<(), crate::authorization::AuthorizationError>,
+) -> Result<CollectorResult, crate::authorization::AuthorizationError> {
     let path_value = search_path
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| env::var("PATH").unwrap_or_default());
-    let mut states = Vec::new();
-    let mut seen = HashSet::new();
+    let mut states: Vec<Value> = Vec::new();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let mut discovery_complete = true;
 
     for spec in specs {
         for executable in spec.executables {
-            for path in find_executables(executable, &path_value) {
+            let (candidates, complete) = find_executables(executable, &path_value);
+            discovery_complete &= complete;
+            for (index, path) in candidates.into_iter().enumerate() {
                 let real_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 let key = (
                     spec.name.to_owned(),
                     real_path.to_string_lossy().into_owned(),
                 );
-                if !seen.insert(key) {
+                if let Some(existing) = seen.get(&key) {
+                    if index == 0 {
+                        states[*existing]["active_on_path"] = Value::Bool(true);
+                    }
                     continue;
                 }
+                seen.insert(key, states.len());
                 guard()?;
-                states.push(runtime_state(spec, &path, &real_path));
+                states.push(runtime_state(spec, &path, &real_path, index == 0));
             }
         }
     }
@@ -191,7 +308,11 @@ pub fn scan_path_runtimes_guarded(
             .then_with(|| left_path.cmp(right_path))
     });
     guard()?;
-    Ok(states)
+    let mut result = runtime_result("path", states, discovery_complete);
+    if !discovery_complete {
+        result.status = Some("not-readable".to_owned());
+    }
+    Ok(result)
 }
 
 pub fn collect_nvm(config: &ProvenanceConfig) -> CollectorResult {
@@ -207,16 +328,20 @@ pub fn collect_nvm_guarded(
     }
 
     let root = resolved_nvm_root(config);
-    if !root.exists() {
-        return empty_result("nvm", true, "not-installed");
+    match root.try_exists() {
+        Ok(false) => return empty_result("nvm", true, "not-installed"),
+        Err(_) => return empty_result("nvm", false, "not-readable"),
+        Ok(true) => {}
     }
     if !readable_directory(&root) {
         return empty_result("nvm", false, "not-readable");
     }
 
     let versions_root = root.join("versions").join("node");
-    if !versions_root.exists() {
-        return empty_result("nvm", true, "no-node-versions");
+    match versions_root.try_exists() {
+        Ok(false) => return empty_result("nvm", true, "no-node-versions"),
+        Err(_) => return empty_result("nvm", false, "not-readable"),
+        Ok(true) => {}
     }
     let installations = match sorted_directories(&versions_root) {
         Ok(paths) => paths,
@@ -224,12 +349,14 @@ pub fn collect_nvm_guarded(
     };
 
     let mut states = Vec::new();
+    let mut discovery_complete = true;
     for install_root in installations {
         if !guard() {
             return empty_result("managed-runtime", false, "collection-policy-changed");
         }
         let executable = install_root.join("bin").join("node");
         if !executable.is_file() {
+            discovery_complete = false;
             continue;
         }
         let (version, probe_status) = probe_version(&executable, &["--version"]);
@@ -250,12 +377,7 @@ pub fn collect_nvm_guarded(
         }));
     }
 
-    CollectorResult {
-        collector_id: "nvm".to_owned(),
-        complete: true,
-        states,
-        status: None,
-    }
+    runtime_result("nvm", states, discovery_complete)
 }
 
 pub fn collect_uv_pythons(config: &ProvenanceConfig) -> CollectorResult {
@@ -271,8 +393,10 @@ pub fn collect_uv_pythons_guarded(
     }
 
     let root = resolved_uv_root(config);
-    if !root.exists() {
-        return empty_result("uv", true, "not-installed");
+    match root.try_exists() {
+        Ok(false) => return empty_result("uv", true, "not-installed"),
+        Err(_) => return empty_result("uv", false, "not-readable"),
+        Ok(true) => {}
     }
     let installations = match sorted_directories(&root) {
         Ok(paths) => paths,
@@ -280,12 +404,18 @@ pub fn collect_uv_pythons_guarded(
     };
 
     let mut states = Vec::new();
+    let mut discovery_complete = true;
     for install_root in installations {
         if !guard() {
             return empty_result("managed-runtime", false, "collection-policy-changed");
         }
-        let Some(executable) = python_executable(&install_root) else {
-            continue;
+        let executable = match python_executable(&install_root) {
+            Ok(Some(executable)) => executable,
+            Ok(None) => {
+                discovery_complete = false;
+                continue;
+            }
+            Err(_) => return empty_result("uv", false, "not-readable"),
         };
         let (version, probe_status) = probe_version(&executable, &["--version"]);
         states.push(json!({
@@ -305,12 +435,7 @@ pub fn collect_uv_pythons_guarded(
         }));
     }
 
-    CollectorResult {
-        collector_id: "uv".to_owned(),
-        complete: true,
-        states,
-        status: None,
-    }
+    runtime_result("uv", states, discovery_complete)
 }
 
 pub fn collect_rustup_toolchains(config: &ProvenanceConfig) -> CollectorResult {
@@ -326,16 +451,20 @@ pub fn collect_rustup_toolchains_guarded(
     }
 
     let root = resolved_rustup_root(config);
-    if !root.exists() {
-        return empty_result("rustup", true, "not-installed");
+    match root.try_exists() {
+        Ok(false) => return empty_result("rustup", true, "not-installed"),
+        Err(_) => return empty_result("rustup", false, "not-readable"),
+        Ok(true) => {}
     }
     if !readable_directory(&root) {
         return empty_result("rustup", false, "not-readable");
     }
 
     let toolchains_root = root.join("toolchains");
-    if !toolchains_root.exists() {
-        return empty_result("rustup", true, "no-toolchains");
+    match toolchains_root.try_exists() {
+        Ok(false) => return empty_result("rustup", true, "no-toolchains"),
+        Err(_) => return empty_result("rustup", false, "not-readable"),
+        Ok(true) => {}
     }
     let toolchains = match sorted_directories(&toolchains_root) {
         Ok(paths) => paths,
@@ -343,12 +472,14 @@ pub fn collect_rustup_toolchains_guarded(
     };
 
     let mut states = Vec::new();
+    let mut discovery_complete = true;
     for install_root in toolchains {
         if !guard() {
             return empty_result("managed-runtime", false, "collection-policy-changed");
         }
         let rustc = install_root.join("bin").join("rustc");
         if !rustc.is_file() {
+            discovery_complete = false;
             continue;
         }
         let cargo = install_root.join("bin").join("cargo");
@@ -377,12 +508,7 @@ pub fn collect_rustup_toolchains_guarded(
         }));
     }
 
-    CollectorResult {
-        collector_id: "rustup".to_owned(),
-        complete: true,
-        states,
-        status: None,
-    }
+    runtime_result("rustup", states, discovery_complete)
 }
 
 pub fn collect_project_python_environments(
@@ -427,8 +553,14 @@ pub fn collect_project_python_environments_guarded(
 
         for name in names {
             let environment = project_path.join(name);
-            if !environment.exists() {
-                continue;
+            match environment.try_exists() {
+                Ok(false) => continue,
+                Err(_) => {
+                    complete = false;
+                    status = Some("environment-not-readable".to_owned());
+                    continue;
+                }
+                Ok(true) => {}
             }
             if !readable_directory(&environment) {
                 complete = false;
@@ -436,8 +568,27 @@ pub fn collect_project_python_environments_guarded(
                 continue;
             }
 
-            let executable = project_python_executable(&environment);
-            let has_config = environment.join("pyvenv.cfg").is_file();
+            let executable = match project_python_executable(&environment) {
+                Ok(executable) => executable,
+                Err(_) => {
+                    complete = false;
+                    status = Some("environment-not-readable".to_owned());
+                    continue;
+                }
+            };
+            let has_config = if executable.is_none() {
+                match fs::metadata(environment.join("pyvenv.cfg")) {
+                    Ok(metadata) => metadata.is_file(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(_) => {
+                        complete = false;
+                        status = Some("environment-not-readable".to_owned());
+                        continue;
+                    }
+                }
+            } else {
+                false
+            };
             if executable.is_none() && !has_config {
                 continue;
             }
@@ -462,6 +613,10 @@ pub fn collect_project_python_environments_guarded(
                 None => (None, Some("probe-missing".to_owned()), None, None),
             };
 
+            if probe_status.is_some() {
+                complete = false;
+                status = probe_status.clone();
+            }
             states.push(json!({
                 "kind": "python",
                 "name": "python3",
@@ -510,16 +665,25 @@ pub fn collect_project_python_environments_guarded(
     }
 }
 
-fn find_executables(name: &str, search_path: &str) -> Vec<PathBuf> {
-    env::split_paths(search_path)
+fn find_executables(name: &str, search_path: &str) -> (Vec<PathBuf>, bool) {
+    let mut complete = true;
+    let candidates = env::split_paths(search_path)
         .filter(|directory| !directory.as_os_str().is_empty())
         .map(|directory| directory.join(name))
-        .filter(|candidate| executable_file(candidate))
-        .collect()
+        .filter(|candidate| match fs::metadata(candidate) {
+            Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => {
+                complete = false;
+                false
+            }
+        })
+        .collect();
+    (candidates, complete)
 }
 
-fn runtime_state(spec: &RuntimeSpec, path: &Path, real_path: &Path) -> Value {
-    let (version, _) = probe_version(path, spec.version_args);
+fn runtime_state(spec: &RuntimeSpec, path: &Path, real_path: &Path, active: bool) -> Value {
+    let (version, probe_status) = probe_version(path, spec.version_args);
     let provenance_hint = provenance_for_path(path);
     let manager = manager_for_path(&provenance_hint);
     json!({
@@ -533,8 +697,9 @@ fn runtime_state(spec: &RuntimeSpec, path: &Path, real_path: &Path) -> Value {
         "source": "path",
         "install_root": install_root(path, real_path, &manager),
         "project": null,
-        "active_on_path": true,
+        "active_on_path": active,
         "provenance_hint": provenance_hint,
+        "probe_status": probe_status,
     })
 }
 
@@ -615,49 +780,67 @@ fn install_root(path: &Path, real_path: &Path, manager: &str) -> String {
     path.parent().unwrap_or(path).to_string_lossy().into_owned()
 }
 
-fn python_executable(install_root: &Path) -> Option<PathBuf> {
-    let bin_dir = install_root.join("bin");
-    for candidate in [bin_dir.join("python3"), bin_dir.join("python")] {
-        if executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    versioned_python_executable(&bin_dir)
+fn python_executable(install_root: &Path) -> std::io::Result<Option<PathBuf>> {
+    python_executable_candidates(&install_root.join("bin"), &["python3", "python"])
 }
 
-fn project_python_executable(environment: &Path) -> Option<PathBuf> {
-    let bin_dir = environment.join("bin");
-    for candidate in [bin_dir.join("python"), bin_dir.join("python3")] {
-        if executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    versioned_python_executable(&bin_dir)
+fn project_python_executable(environment: &Path) -> std::io::Result<Option<PathBuf>> {
+    python_executable_candidates(&environment.join("bin"), &["python", "python3"])
 }
 
-fn versioned_python_executable(bin_dir: &Path) -> Option<PathBuf> {
-    let mut candidates = fs::read_dir(bin_dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().starts_with("python3."))
-                .unwrap_or(false)
-                && executable_file(path)
-        })
-        .collect::<Vec<_>>();
+fn python_executable_candidates(
+    bin_dir: &Path,
+    aliases: &[&str],
+) -> std::io::Result<Option<PathBuf>> {
+    for alias in aliases {
+        let candidate = bin_dir.join(alias);
+        if executable_file_checked(&candidate)? {
+            return Ok(Some(candidate));
+        }
+    }
+    versioned_python_executable(bin_dir)
+}
+
+fn versioned_python_executable(bin_dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    let entries = match fs::read_dir(bin_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("python3."))
+            && executable_file_checked(&path)?
+        {
+            candidates.push(path);
+        }
+    }
     candidates.sort();
-    candidates.into_iter().next()
+    Ok(candidates.into_iter().next())
+}
+
+fn executable_file_checked(path: &Path) -> std::io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file() && metadata.permissions().mode() & 0o111 != 0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn sorted_directories(root: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
     let mut paths = fs::read_dir(root)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|entry| {
+            let path = entry.path();
+            fs::metadata(&path).map(|metadata| metadata.is_dir().then_some(path))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
         .collect::<Vec<_>>();
     paths.sort_by_key(|path| {
         path.file_name()
@@ -671,18 +854,37 @@ fn readable_directory(path: &Path) -> bool {
     path.is_dir() && fs::read_dir(path).is_ok()
 }
 
-fn executable_file(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-}
-
 fn canonical_text(path: &Path) -> String {
     fs::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
+}
+
+fn runtime_result(
+    collector: &str,
+    states: Vec<Value>,
+    discovery_complete: bool,
+) -> CollectorResult {
+    let status = states
+        .iter()
+        .find_map(|state| {
+            ["probe_status", "cargo_probe_status"]
+                .iter()
+                .find_map(|field| {
+                    state
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+        })
+        .or_else(|| (!discovery_complete).then(|| "probe-missing".to_owned()));
+    CollectorResult {
+        collector_id: collector.to_owned(),
+        complete: status.is_none(),
+        states,
+        status,
+    }
 }
 
 fn empty_result(collector_id: &str, complete: bool, status: &str) -> CollectorResult {
@@ -697,6 +899,7 @@ fn empty_result(collector_id: &str, complete: bool, status: &str) -> CollectorRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::io::Write;
     use tempfile::tempdir;
 
@@ -708,6 +911,212 @@ mod tests {
         writeln!(file, "exit {exit_code}").unwrap();
         drop(file);
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn f06_path_failure_is_reported_and_installed() {
+        let root = tempdir().unwrap();
+        write_executable(&root.path().join("node"), "PRIVATE_RUNTIME_CANARY", 1);
+        let states = scan_path_runtimes(
+            &DEFAULT_RUNTIME_SPECS[2..3],
+            Some(root.path().to_str().unwrap()),
+        );
+        assert_eq!(states.len(), 1);
+        assert!(states[0]["version"].is_null());
+        assert_eq!(states[0]["probe_status"], "probe-failed");
+    }
+
+    #[test]
+    fn f06_only_first_path_candidate_is_active() {
+        let root = tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        write_executable(&first.join("node"), "v22.0.0", 0);
+        write_executable(&second.join("node"), "v24.0.0", 0);
+        let path = env::join_paths([&first, &second]).unwrap();
+        let states = scan_path_runtimes(&DEFAULT_RUNTIME_SPECS[2..3], Some(path.to_str().unwrap()));
+        assert_eq!(states.len(), 2);
+        assert_eq!(
+            states
+                .iter()
+                .filter(|s| s["active_on_path"] == true)
+                .count(),
+            1
+        );
+        assert!(states.iter().any(|s| s["executable_path"]
+            == first.join("node").to_str().unwrap()
+            && s["active_on_path"] == true));
+    }
+
+    #[test]
+    fn f06_failed_manager_probe_is_incomplete() {
+        let root = tempdir().unwrap();
+        write_executable(
+            &root.path().join("versions/node/v22/bin/node"),
+            "PRIVATE_RUNTIME_CANARY",
+            1,
+        );
+        let result = collect_nvm(&ProvenanceConfig {
+            nvm_root: Some(root.path().to_path_buf()),
+            ..ProvenanceConfig::default()
+        });
+        assert_eq!(result.states.len(), 1);
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("probe-failed"));
+    }
+
+    #[test]
+    fn f06_successful_probe_rejects_arbitrary_output_and_keeps_versions() {
+        let root = tempdir().unwrap();
+        let executable = root.path().join("node");
+        write_executable(&executable, "PRIVATE_RUNTIME_CANARY", 0);
+        let (version, status) = probe_version(&executable, &["--version"]);
+        assert!(version.is_none());
+        assert_eq!(status.as_deref(), Some("probe-malformed"));
+        for expected in [
+            "Python 3.14.4",
+            "v22.13.0",
+            "cargo 1.90.0",
+            "rustc 1.90.0",
+            "git version 2.49.0",
+            "3.14.0",
+        ] {
+            write_executable(&executable, expected, 0);
+            assert_eq!(
+                probe_version(&executable, &["--version"]).0.as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn f06_unavailable_manager_root_does_not_report_removal() {
+        let root = tempdir().unwrap();
+        let unavailable = root.path().join("loop");
+        std::os::unix::fs::symlink(&unavailable, &unavailable).unwrap();
+        let config = ProvenanceConfig {
+            nvm_root: Some(unavailable.clone()),
+            uv_root: Some(unavailable.clone()),
+            rustup_root: Some(unavailable),
+            ..ProvenanceConfig::default()
+        };
+        for result in [
+            collect_nvm(&config),
+            collect_uv_pythons(&config),
+            collect_rustup_toolchains(&config),
+        ] {
+            assert!(!result.complete);
+            assert_eq!(result.status.as_deref(), Some("not-readable"));
+        }
+    }
+
+    #[test]
+    fn f06_partial_uv_installation_does_not_authorize_removal() {
+        let root = tempdir().unwrap();
+        let installation = root.path().join("cpython-test");
+        fs::create_dir_all(&installation).unwrap();
+        fs::write(installation.join("bin"), "not a directory").unwrap();
+        let result = collect_uv_pythons(&ProvenanceConfig {
+            uv_root: Some(root.path().to_path_buf()),
+            ..ProvenanceConfig::default()
+        });
+        assert!(!result.complete);
+    }
+
+    #[test]
+    fn f06_path_alias_deduplication_retains_active_resolution() {
+        let root = tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        write_executable(&first.join("godot4"), "4.4.stable.official.4c311cbee", 0);
+        write_executable(&second.join("godot4"), "4.5.stable.official.4c311cbee", 0);
+        std::os::unix::fs::symlink(second.join("godot4"), first.join("godot")).unwrap();
+        let path = env::join_paths([&first, &second]).unwrap();
+        let states =
+            scan_path_runtimes(&DEFAULT_RUNTIME_SPECS[10..11], Some(path.to_str().unwrap()));
+        assert_eq!(states.len(), 2);
+        assert!(states.iter().all(|state| state["active_on_path"] == true));
+    }
+
+    #[test]
+    fn f06_non_utf8_and_oversized_version_output_are_structured_failures() {
+        let root = tempdir().unwrap();
+        let executable = root.path().join("node");
+        fs::write(&executable, "#!/bin/sh\nprintf '\\377'\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            probe_version(&executable, &[]),
+            (None, Some("probe-malformed".to_owned()))
+        );
+        fs::write(
+            &executable,
+            "#!/bin/sh\nwhile :; do printf 'PRIVATE_RUNTIME_CANARY'; done\n",
+        )
+        .unwrap();
+        assert_eq!(
+            probe_version(&executable, &[]),
+            (None, Some("probe-output-limit".to_owned()))
+        );
+    }
+
+    #[test]
+    fn f06_path_discovery_error_is_not_healthy_empty() {
+        let root = tempdir().unwrap();
+        std::os::unix::fs::symlink(root.path().join("node"), root.path().join("node")).unwrap();
+        let result = scan_path_runtime_collection_guarded(
+            &DEFAULT_RUNTIME_SPECS[2..3],
+            root.path().to_str(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("not-readable"));
+    }
+
+    #[test]
+    fn f06_safe_build_annotations_are_compatible() {
+        for expected in [
+            "rustc 1.90.0 (1159e78c4 2025-09-14)",
+            "gh version 2.83.1 (2025-11-13)",
+            "Python 3.14.0+",
+        ] {
+            assert_eq!(structural_version(expected).as_deref(), Some(expected));
+        }
+        assert_eq!(
+            structural_version("rustc 1.90.0 PRIVATE_RUNTIME_CANARY").as_deref(),
+            Some("rustc 1.90.0")
+        );
+    }
+
+    #[test]
+    fn f06_unavailable_venv_does_not_authorize_removal() {
+        let root = tempdir().unwrap();
+        let environment = root.path().join(".venv");
+        std::os::unix::fs::symlink(&environment, &environment).unwrap();
+        let projects = [json!({"name": "demo", "path": root.path().to_str().unwrap()})];
+        let result = collect_project_python_environments(&projects, &[".venv".to_owned()]);
+        assert!(!result.complete);
+        assert_eq!(result.status.as_deref(), Some("environment-not-readable"));
+    }
+
+    #[test]
+    fn f06_venv_inner_discovery_errors_are_not_authoritative_absence() {
+        for failed_component in ["bin", "pyvenv.cfg", "bin/python", "bin/python3.42"] {
+            let root = tempdir().unwrap();
+            let environment = root.path().join(".venv");
+            fs::create_dir_all(&environment).unwrap();
+            let unavailable = environment.join(failed_component);
+            fs::create_dir_all(unavailable.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&unavailable, &unavailable).unwrap();
+            let projects = [json!({"name": "demo", "path": root.path().to_str().unwrap()})];
+            let result = collect_project_python_environments(&projects, &[".venv".to_owned()]);
+            assert!(
+                !result.complete,
+                "discovery error must not authorize removal"
+            );
+            assert_eq!(result.status.as_deref(), Some("environment-not-readable"));
+            assert!(result.states.is_empty());
+        }
     }
 
     #[test]

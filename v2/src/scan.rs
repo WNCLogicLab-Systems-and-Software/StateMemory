@@ -3,8 +3,8 @@ use crate::collectors::descriptor::collect_project_descriptors_rooted;
 use crate::collectors::project::collect_projects_guarded;
 use crate::collectors::runtime::{
     collect_nvm_guarded, collect_project_python_environments_guarded,
-    collect_rustup_toolchains_guarded, collect_uv_pythons_guarded, scan_path_runtimes_guarded,
-    CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
+    collect_rustup_toolchains_guarded, collect_uv_pythons_guarded,
+    scan_path_runtime_collection_guarded, CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
 };
 use crate::config::ObserverConfig;
 use crate::daily_views::render_daily_views;
@@ -17,7 +17,10 @@ use crate::observation::record_observation;
 use crate::obsidian_semantics::render_obsidian_semantic_views_with_profiles;
 use crate::project_metadata::{load_project_metadata, ProjectMetadataError};
 use crate::project_views::{render_project_base_views, render_project_metadata_views};
-use crate::runtime_identity::{reconcile_runtime_evidence, runtime_subject};
+use crate::runtime_identity::{
+    preserve_runtime_verification, reconcile_runtime_evidence, record_runtime_observation,
+    runtime_subject,
+};
 use crate::runtime_views::render_runtime_views_with_cleanup;
 use crate::setup_history_views::render_setup_history_view;
 use crate::snapshot::{
@@ -26,7 +29,7 @@ use crate::snapshot::{
 };
 use crate::storage::{
     delete_observed_state, get_observed_state, initialize_database, list_observed_states,
-    put_observed_state, StorageError,
+    list_runtime_observed_state_records, put_observed_state, StorageError,
 };
 use crate::system_provenance_views::render_system_provenance_view;
 use serde_json::Value;
@@ -174,12 +177,13 @@ pub fn preview_scan_with_specs_authorized(
         authorizer.verify_current().is_ok()
     });
     let projects = project_result.projects.clone();
-    let path_runtimes = match scan_path_runtimes_guarded(runtime_specs, runtime_search_path, || {
-        authorizer.verify_current()
-    }) {
-        Ok(states) => states,
-        Err(_) => return empty_scan_result(true),
-    };
+    let path_result =
+        match scan_path_runtime_collection_guarded(runtime_specs, runtime_search_path, || {
+            authorizer.verify_current()
+        }) {
+            Ok(states) => states,
+            Err(_) => return empty_scan_result(true),
+        };
 
     if authorizer.verify_current().is_err() {
         return empty_scan_result(true);
@@ -229,9 +233,10 @@ pub fn preview_scan_with_specs_authorized(
     }
     let mut managed_for_reconciliation = manager_results.clone();
     managed_for_reconciliation.push(project_environment_result.clone());
-    let runtimes = reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
+    let runtimes = reconcile_runtime_evidence(&path_result.states, &managed_for_reconciliation);
 
     let coverage = build_coverage(
+        &path_result,
         project_result.complete,
         project_result.status,
         &manager_results,
@@ -375,9 +380,10 @@ fn run_scan_with_specs_inner(
         authorizer.verify_current().is_ok()
     });
     let projects = project_result.projects.clone();
-    let path_runtimes = scan_path_runtimes_guarded(runtime_specs, runtime_search_path, || {
-        authorizer.verify_current()
-    })?;
+    let path_result =
+        scan_path_runtime_collection_guarded(runtime_specs, runtime_search_path, || {
+            authorizer.verify_current()
+        })?;
 
     authorizer.verify_current()?;
     let manager_results = vec![
@@ -419,9 +425,10 @@ fn run_scan_with_specs_inner(
     authorizer.verify_current()?;
     let mut managed_for_reconciliation = manager_results.clone();
     managed_for_reconciliation.push(project_environment_result.clone());
-    let mut runtimes = reconcile_runtime_evidence(&path_runtimes, &managed_for_reconciliation);
+    let mut runtimes = reconcile_runtime_evidence(&path_result.states, &managed_for_reconciliation);
 
-    let coverage = build_coverage(
+    let mut coverage = build_coverage(
+        &path_result,
         project_result.complete,
         project_result.status.clone(),
         &manager_results,
@@ -460,20 +467,27 @@ fn run_scan_with_specs_inner(
         changes += if outcome.changed { 1 } else { 0 };
     }
 
-    for runtime in &runtimes {
+    let previous_runtime_records = list_runtime_observed_state_records(database_path)?
+        .into_iter()
+        .filter(|record| record.state_type == "runtime")
+        .map(|record| (record.subject.clone(), record))
+        .collect::<HashMap<_, _>>();
+    let previous_runtime_times = previous_runtime_records
+        .iter()
+        .map(|(subject, record)| (subject.clone(), record.observed_at.clone()))
+        .collect::<HashMap<_, _>>();
+    for runtime in &mut runtimes {
         let subject = runtime_subject(runtime);
+        let previous_time =
+            preserve_runtime_verification(runtime, previous_runtime_records.get(&subject));
         migrate_legacy_runtime_current_state(database_path, runtime, &subject, observed_at)?;
-        let outcome = record_observation(
+        let outcome = record_runtime_observation(
             database_path,
-            "runtime",
             &subject,
             runtime,
             observed_at,
-            "software",
-            "runtime_discovered",
-            "runtime_state_changed",
             SCAN_SOURCE,
-            &["active_on_path"],
+            previous_time.as_deref(),
         )?;
         changes += if outcome.changed { 1 } else { 0 };
     }
@@ -540,9 +554,20 @@ fn run_scan_with_specs_inner(
 
     let mut current_by_source = runtime_subjects_by_source(&runtimes);
     let path_subjects = current_by_source.get("path").cloned().unwrap_or_default();
-    let (path_removals, retained_path_states) =
-        reconcile_path_runtime_absence(database_path, &path_subjects, observed_at)?;
+    let (path_removals, retained_path_states, path_absence_complete) =
+        reconcile_path_runtime_absence(
+            database_path,
+            &path_subjects,
+            observed_at,
+            &previous_runtime_times,
+        )?;
     changes += path_removals;
+    if !path_absence_complete {
+        if let Some(path_coverage) = coverage.get_mut("path") {
+            path_coverage.complete = false;
+            path_coverage.status = Some("not-readable".to_owned());
+        }
+    }
 
     if !retained_path_states.is_empty() {
         let mut existing_subjects = runtimes.iter().map(runtime_subject).collect::<HashSet<_>>();
@@ -626,6 +651,12 @@ fn run_scan_with_specs_inner(
         Some(&config.profiles),
     )?;
 
+    // Retained canonical rows stay raw; generated views receive only screened
+    // ordinary runtime evidence, including inactive PATH installations.
+    let runtimes = runtimes
+        .into_iter()
+        .map(crate::command_failure_projection::project_runtime)
+        .collect::<Vec<_>>();
     authorizer.verify_current()?;
     let mut generated_paths = render_runtime_views_with_cleanup(
         &config.generated_root,
@@ -724,6 +755,7 @@ fn run_scan_with_specs_inner(
 }
 
 fn build_coverage(
+    path_result: &CollectorResult,
     project_complete: bool,
     project_status: Option<String>,
     manager_results: &[CollectorResult],
@@ -741,8 +773,8 @@ fn build_coverage(
     result.insert(
         "path".to_owned(),
         PeriodicCoverageInput {
-            complete: true,
-            status: None,
+            complete: path_result.complete,
+            status: path_result.status.clone(),
         },
     );
 
@@ -820,21 +852,33 @@ fn reconcile_path_runtime_absence(
     database_path: &Path,
     current_subjects: &HashSet<String>,
     observed_at: &str,
-) -> Result<(usize, Vec<Value>), StorageError> {
+    previous_times: &HashMap<String, String>,
+) -> Result<(usize, Vec<Value>, bool), StorageError> {
     let mut removals = 0_usize;
     let mut retained = Vec::new();
+    let mut complete = true;
 
     for (subject, state) in list_observed_states(database_path, "runtime")? {
         if !runtime_owned_by(&state, "path") || current_subjects.contains(&subject) {
             continue;
         }
 
-        if runtime_executable_exists(&state) != Some(false) {
+        let presence = runtime_executable_exists(&state);
+        if presence.is_none() {
+            complete = false;
+            retained.push(state);
+            continue;
+        }
+        if presence == Some(true) {
             let mut inactive = state.clone();
             if let Some(object) = inactive.as_object_mut() {
                 object.insert("active_on_path".to_owned(), Value::Bool(false));
             }
-            put_observed_state(database_path, "runtime", &subject, observed_at, &inactive)?;
+            let previous_time = previous_times
+                .get(&subject)
+                .map(String::as_str)
+                .unwrap_or(observed_at);
+            put_observed_state(database_path, "runtime", &subject, previous_time, &inactive)?;
             retained.push(inactive);
             continue;
         }
@@ -852,7 +896,7 @@ fn reconcile_path_runtime_absence(
         removals += 1;
     }
 
-    Ok((removals, retained))
+    Ok((removals, retained, complete))
 }
 
 fn runtime_executable_exists(state: &Value) -> Option<bool> {
@@ -1061,6 +1105,158 @@ mod tests {
         assert_eq!(result.changes, 2);
         assert!(config.export_root().join("current-v1.json").exists());
         assert!(current_revision(&config.database_path).unwrap() >= 2);
+    }
+
+    #[test]
+    fn f06_failed_probe_preserves_last_good_and_degrades_coverage() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+        let bin = root.path().join("bin");
+        let executable = bin.join("node");
+        write_executable(&executable, "v22.0.0");
+        let specs = [RuntimeSpec {
+            name: "node",
+            executables: &["node"],
+            version_args: &["--version"],
+        }];
+        run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:00:00Z",
+            bin.to_str(),
+            &specs,
+        )
+        .unwrap();
+        fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+        let result = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:10:00Z",
+            bin.to_str(),
+            &specs,
+        )
+        .unwrap();
+        assert!(!result.coverage["path"].complete);
+        assert_eq!(
+            result.coverage["path"].status.as_deref(),
+            Some("probe-failed")
+        );
+        let states = list_observed_states(&config.database_path, "runtime").unwrap();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].1["version"], "v22.0.0");
+        assert_eq!(states[0].1["probe_status"], "probe-failed");
+        let records = crate::storage::list_observed_state_records(&config.database_path).unwrap();
+        let runtime = records
+            .iter()
+            .find(|record| record.state_type == "runtime")
+            .unwrap();
+        assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
+    }
+
+    #[test]
+    fn f06_uncertain_path_absence_preserves_freshness_then_missing_removes() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+        let bin = root.path().join("bin");
+        let executable = bin.join("node");
+        write_executable(&executable, "v22.0.0");
+        let specs = [RuntimeSpec {
+            name: "node",
+            executables: &["node"],
+            version_args: &["--version"],
+        }];
+        run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:00:00Z",
+            bin.to_str(),
+            &specs,
+        )
+        .unwrap();
+        fs::remove_file(&executable).unwrap();
+        std::os::unix::fs::symlink(&executable, &executable).unwrap();
+        let uncertain = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:10:00Z",
+            bin.to_str(),
+            &specs,
+        )
+        .unwrap();
+        assert!(!uncertain.coverage["path"].complete);
+        let records = crate::storage::list_observed_state_records(&config.database_path).unwrap();
+        let runtime = records
+            .iter()
+            .find(|record| record.state_type == "runtime")
+            .unwrap();
+        assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
+        assert_eq!(runtime.state["active_on_path"], true);
+        fs::remove_file(&executable).unwrap();
+        let absent = run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:20:00Z",
+            bin.to_str(),
+            &specs,
+        )
+        .unwrap();
+        assert!(absent.coverage["path"].complete);
+        assert!(list_observed_states(&config.database_path, "runtime")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn f06_review_inactive_retained_runtime_views_screen_legacy_output() {
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        fs::create_dir_all(&config.projects_root).unwrap();
+        let bin = root.path().join("bin");
+        write_executable(&bin.join("node"), "v22.0.0");
+        let specs = [RuntimeSpec {
+            name: "node",
+            executables: &["node"],
+            version_args: &["--version"],
+        }];
+        run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:00:00Z",
+            bin.to_str(),
+            &specs,
+        )
+        .unwrap();
+        let (subject, mut state) = list_observed_states(&config.database_path, "runtime")
+            .unwrap()
+            .remove(0);
+        state["version"] = Value::String("LEGACY_RUNTIME_PRIVATE_CANARY".to_owned());
+        put_observed_state(
+            &config.database_path,
+            "runtime",
+            &subject,
+            "2026-08-19T19:00:00Z",
+            &state,
+        )
+        .unwrap();
+        run_scan_with_specs(
+            &config.database_path,
+            &config,
+            "2026-08-19T19:10:00Z",
+            Some(""),
+            &specs,
+        )
+        .unwrap();
+        let detail =
+            fs::read_to_string(config.generated_root.join("Systems/Runtimes/node.md")).unwrap();
+        assert!(!detail.contains("LEGACY_RUNTIME_PRIVATE_CANARY"));
+        assert_eq!(
+            get_observed_state(&config.database_path, "runtime", &subject)
+                .unwrap()
+                .unwrap()["version"],
+            "LEGACY_RUNTIME_PRIVATE_CANARY"
+        );
     }
 
     #[test]

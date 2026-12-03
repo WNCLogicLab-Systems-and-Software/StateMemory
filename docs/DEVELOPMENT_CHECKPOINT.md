@@ -143,3 +143,74 @@ Historical provenance is not authenticated. This candidate does not assert owner
 or independent acceptance, production qualification or public readiness. No
 production access/modification, deployment, publication, main merge, licensing,
 new inventory features or Allied Memory writes are authorized here.
+
+## Assignment 03B-02 accepted disposition; 03B-03 authorization
+
+The owner and Chief of Staff accepted 03B-02 with documented limitations at commit
+`781e6aa0802f79108ff51b76cf1b823c04465403`, tree
+`78227924128c1c11835f1e88be6c8650952a48c5`. Their supplied acceptance verifies
+63 verifier gates, 500 Rust executions, 156 Python tests plus 5 subtests,
+120 isolated authorization repetitions, 38 named corrective results,
+489 package checksums and 424 screened log hashes. This append-only entry records
+that disposition without changing historical qualification/review records.
+
+03B-03 authorizes F03 safe command failure evidence, F04 bounded probes, F06
+truthful supported runtime discovery and active PATH resolution, diagnostic
+coverage consistency, and the specific two-literal mount fixture sanitization.
+No runtime manager, schema or dependency expansion is authorized. Broader Git
+subprobe-health correction remains 03B-04A; hardware coverage remains 03B-05.
+03B-04A and later remain gated pending corrective review and owner acceptance.
+
+Only local synthetic qualification is authorized. No production StateMemory,
+database, vault or backup access/modification, sudo, unrestricted discovery,
+public publication, deployment, main merge, force-push or licensing change.
+Private remote synchronization is read-only evidence; publication requires
+separate authorization. Historical provenance is not authenticated. Existing
+long-history, backup/restore, external BEAR, DP-17 and public distribution gates
+remain outstanding.
+
+## Assignment 03B-03 implementation and pre-freeze qualification
+
+F03/F04/F06 and diagnostic coverage corrections implemented locally. Shared
+bounded execution retains 4-second /65,536-byte per-stream limits, static command
+failure reasons, concurrent pipe reads and process-group termination/reaping.
+Runtime unavailable discovery cannot authorize removal; failed probes preserve
+last verified values and clocks. Ordinary retained runtime/Git payloads are
+projected without rewriting historical records or provenance hashes. Git local
+filters and signature helpers cannot execute through the affected metadata probes.
+
+Pre-freeze full verifier `20261202T212916Z`:63 PASS/0 FAIL/0 SKIP,
+556 Rust test executions PASS; frozen Python156 plus5 subtests PASS. Formatting,
+locked compilation/build and strict Clippy PASS. The first pre-freeze verifier
+54 PASS/9 FAIL was superseded: formatting corrected, and unchanged parity equality
+assertions now use synthetic single-runtime PATH/HOME instead of comparing the
+frozen Python active-PATH behavior against corrected native live discovery. A
+second63-gate pass predates independent review corrections and is also superseded.
+Worker review RED/GREEN evidence and scoped re-review dispositions accompany
+the review package. Exact post-commit results and original authorization
+repetitions will be bound to the committed candidate in the external qualification
+record; this pre-freeze entry does not claim those future results.
+
+Separate fixture sanitization commit `796354d87e939c2af80f3ab25a2094aa7924ff3b` replaces
+exactly two mount fixture identifiers without weakening assertions or expanding
+the allowlist. Additional source scans disclose17 pre-existing synthetic home-path
+heuristic findings in runtime_identity.rs and snapshot.rs,0 exact private-value
+findings. No additional historical cleanup authorized. The screened package
+withholds those full source copies and the raw removed-literal sanitization diff,
+retains hashes/line identities, and includes the exact functional patch from the
+sanitized intermediate base plus byte-exact current core.rs. Full repository/demo
+public distribution is not qualified.
+
+Remaining limits: Git pinned metadata/preflight checks are not a filesystem
+sandbox; configuration/object/submodule indirection and mutation races require
+separate architectural authorization. Escaped process groups, synchronous spawn
+and reap timing, non-Linux unsupported execution and allocator/child RSS are
+outside the helper guarantee. Runtime vendor-format parsing is conservative;
+existing shim identity heuristics remain. The pre-existing general snapshot
+decode path remains outside the new attribution-filtered runtime lookup fix.
+Finite passing authorization repetitions do not prove absence of intermittent
+failures. Shared policy/authorization gates and original resident assertions are
+unchanged. Chief of Staff review and owner acceptance remain pending;03B-04A and
+later stay gated. Private remote synchronization remains outstanding; no push or
+publication performed. All prior production, provenance and later-assignment
+limitations remain in force.

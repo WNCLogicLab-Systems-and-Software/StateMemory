@@ -1280,8 +1280,24 @@ assert 'name: "Daily"' in base_text
 print("semantic frontmatter and StateMemory.base verified")
 PY
 
+  # Frozen Python intentionally retains the pre-03B-03 active-PATH semantics.
+  # Compare unchanged presentation/protocol contracts on one synthetic runtime,
+  # rather than comparing corrected native discovery against live owner PATH.
+  # All equality assertions below remain unchanged; F06 tests cover the changed
+  # native inactive/failure behavior separately.
+  mkdir -p "$TMP/parity-home" "$TMP/parity-bin"
+  printf '#!/bin/sh\nprintf "Python 3.12.0\\n"\n' >"$TMP/parity-bin/python3"
+  chmod 700 "$TMP/parity-bin/python3"
+  ln -s "$(command -v git)" "$TMP/parity-bin/git"
+  parity_env() {
+    local executable
+    executable="$(command -v "$1")"
+    shift
+    env HOME="$TMP/parity-home" PATH="$TMP/parity-bin" "$executable" "$@"
+  }
+
   run_step "Python V1 Rust V2 presentation parity" \
-    env PYTHONPATH="$ROOT/src" python3 "$ROOT/v2/tools/presentation_compare.py" \
+    parity_env env PYTHONPATH="$ROOT/src" "$(command -v python3)" "$ROOT/v2/tools/presentation_compare.py" \
       --v2-binary "$BIN" \
       --workspace "$TMP/presentation-parity"
 
@@ -2219,7 +2235,7 @@ EOF
   git -C "$TMP/shadow-projects/demo" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Synthetic -c user.email=synthetic@example.invalid commit -qm fixture
 
   run_step "V1 V2 shadow snapshot and presentation parity" \
-    python3 - "$V2/tools/shadow_compare.py" "$BIN" "$TMP/shadow-projects" "$TMP/shadow" <<'PY'
+    parity_env python3 - "$V2/tools/shadow_compare.py" "$BIN" "$TMP/shadow-projects" "$TMP/shadow" <<'PY'
 import json
 from pathlib import Path
 import subprocess
@@ -2258,7 +2274,7 @@ print("concurrent shadow parity", payload["timing"]["elapsed_seconds"], "seconds
 PY
 
   run_step "Shadow campaign evidence accumulation" \
-    python3 "$V2/tools/shadow_campaign.py" \
+    parity_env python3 "$V2/tools/shadow_campaign.py" \
     --v2-binary "$BIN" \
     --projects-root "$TMP/shadow-projects" \
     --workspace "$TMP/shadow-campaign" \
@@ -2266,13 +2282,13 @@ PY
     --interval-seconds 0 || true
 
   run_step "Shadow readiness explicit criteria" \
-    python3 "$V2/tools/shadow_readiness.py" \
+    parity_env python3 "$V2/tools/shadow_readiness.py" \
     --campaign-workspace "$TMP/shadow-campaign" \
     --min-runs 2 \
     --min-span-seconds 0 || true
 
   run_step "Shadow readiness rejects unmet criteria" \
-    python3 - "$V2/tools/shadow_readiness.py" "$TMP/shadow-campaign" <<'PY'
+    parity_env python3 - "$V2/tools/shadow_readiness.py" "$TMP/shadow-campaign" <<'PY'
 import json
 import subprocess
 import sys
@@ -2304,7 +2320,7 @@ print("unmet criteria correctly rejected")
 PY
 
   run_step "Shadow campaign resume preserves ledger" \
-    python3 - "$V2/tools/shadow_campaign.py" "$TMP/shadow-campaign" "$BIN" "$TMP/shadow-projects" <<'PY'
+    parity_env python3 - "$V2/tools/shadow_campaign.py" "$TMP/shadow-campaign" "$BIN" "$TMP/shadow-projects" <<'PY'
 import json
 from pathlib import Path
 import subprocess
@@ -2352,7 +2368,7 @@ print("resumed campaign to", summary["completed_runs"], "runs")
 PY
 
   run_step "Promotion preflight is read-only" \
-    python3 - "$BIN" "$V2/tools/promotion_preflight.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/scan/state/statememory.db" "$TMP/scan/state/export/current-v1.json" <<'PY'
+    parity_env python3 - "$BIN" "$V2/tools/promotion_preflight.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/scan/state/statememory.db" "$TMP/scan/state/export/current-v1.json" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -2464,7 +2480,7 @@ print("preflight passed read-only with", len(commands), "systemctl queries")
 PY
 
   run_step "Promotion bundle stages without activation" \
-    python3 - "$BIN" "$V2/tools/promotion_bundle.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/promotion-bundle" <<'PY'
+    parity_env python3 - "$BIN" "$V2/tools/promotion_bundle.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/promotion-bundle" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -2589,7 +2605,7 @@ print("bundle staged", len(manifest["proposed_units"]), "units; live units uncha
 PY
 
   run_step "Promotion bundle refuses insufficient shadow evidence" \
-    python3 - "$BIN" "$V2/tools/promotion_bundle.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/promotion-bundle-rejected" <<'PY'
+    parity_env python3 - "$BIN" "$V2/tools/promotion_bundle.py" "$TMP/shadow-campaign" "$TMP/promotion-preflight" "$TMP/promotion-bundle-rejected" <<'PY'
 from pathlib import Path
 import subprocess
 import sys

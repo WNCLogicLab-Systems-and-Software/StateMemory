@@ -89,7 +89,13 @@ pub fn build_current_snapshot_with_profiles(
                 .map(|profs| attribution.is_visible_in_ordinary_view(profs))
                 .unwrap_or(true)
         })
-        .map(|(record, _)| record)
+        .map(|(mut record, _)| {
+            record.reason_code = crate::command_failure_projection::project_coverage_reason(
+                &record.collector_id,
+                record.reason_code,
+            );
+            record
+        })
         .collect();
     let coverage_by_id: HashMap<String, CoverageRecord> = coverage_records
         .iter()
@@ -135,7 +141,9 @@ pub fn build_current_snapshot_with_profiles(
         .map(|p| p.contains(&crate::profile::Profile::Developer))
         .unwrap_or(true);
 
-    for record in list_observed_state_records(database_path)? {
+    for mut record in list_observed_state_records(database_path)? {
+        record.state =
+            crate::command_failure_projection::project_state(&record.state_type, record.state);
         if let Some(profs) = profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs) {
                 continue;
