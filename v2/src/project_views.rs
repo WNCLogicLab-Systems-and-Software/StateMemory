@@ -5,6 +5,34 @@ use crate::runtime_identity::runtime_detail_filename;
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+fn git_worktree_label(git: Option<&serde_json::Map<String, Value>>) -> &'static str {
+    let Some(git) = git else {
+        return "unknown";
+    };
+    let incomplete = git
+        .get("probe_status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !matches!(s, "healthy" | "not_a_repo"));
+    match (git.get("dirty").and_then(Value::as_bool), incomplete) {
+        (Some(true), false) => "dirty",
+        (Some(false), false) => "clean",
+        (Some(true), true) => "dirty (unverified observation)",
+        (Some(false), true) => "clean (unverified observation)",
+        (None, _) => "unknown",
+    }
+}
+fn git_repository_label(git: Option<&serde_json::Map<String, Value>>) -> &'static str {
+    match git
+        .and_then(|git| git.get("is_repo"))
+        .and_then(Value::as_bool)
+    {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    }
+}
+
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -118,10 +146,7 @@ fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
                     .join(", ")
             })
             .unwrap_or_else(|| "—".to_owned());
-        let is_repo = git
-            .and_then(|git| git.get("is_repo"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let repository = git_repository_label(git);
         let branch = git
             .and_then(|git| git.get("branch"))
             .and_then(Value::as_str)
@@ -135,10 +160,7 @@ fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
         } else {
             &commit[..commit.len().min(10)]
         };
-        let dirty = git
-            .and_then(|git| git.get("dirty"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let worktree = git_worktree_label(git);
         let link = wikilink(
             &format!("Generated/Projects/Details/{name}"),
             Some(name),
@@ -146,8 +168,7 @@ fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
         );
         lines.push(format!(
             "| {link} | {types} | {} | {branch} | {commit} | {} |",
-            if is_repo { "yes" } else { "no" },
-            if dirty { "dirty" } else { "clean" }
+            repository, worktree
         ));
     }
 
@@ -183,15 +204,8 @@ fn base_project_detail_markdown(
     } else {
         &commit[..commit.len().min(10)]
     };
-    let dirty = git
-        .and_then(|git| git.get("dirty"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let worktree = if dirty { "dirty" } else { "clean" };
-    let is_repo = git
-        .and_then(|git| git.get("is_repo"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let worktree = git_worktree_label(git);
+    let repository = git_repository_label(git);
     let last_commit_at = git
         .and_then(|git| git.get("last_commit_at"))
         .and_then(Value::as_str)
@@ -219,7 +233,7 @@ fn base_project_detail_markdown(
         String::new(),
         "## Git".to_owned(),
         String::new(),
-        format!("- Repository: **{}**", if is_repo { "yes" } else { "no" }),
+        format!("- Repository: **{}**", repository),
         format!("- Branch: `{branch}`"),
         format!("- Commit: `{commit}`"),
         format!("- Last commit: `{last_commit_at}`"),
@@ -281,21 +295,20 @@ fn base_project_event_summary(event: &HistoryEvent) -> String {
             .and_then(Value::as_object)
             .filter(|git| git.get("is_repo").and_then(Value::as_bool).unwrap_or(false))
             .map(|git| {
-                let branch = git
-                    .get("branch")
-                    .and_then(Value::as_str)
-                    .unwrap_or("detached");
+                let branch = git.get("branch").and_then(Value::as_str).unwrap_or(
+                    if git.get("detached").and_then(Value::as_bool) == Some(true) {
+                        "detached"
+                    } else {
+                        "unknown"
+                    },
+                );
                 let commit = git.get("head").and_then(Value::as_str).unwrap_or("—");
                 let commit = if commit == "—" {
                     commit
                 } else {
                     &commit[..commit.len().min(10)]
                 };
-                let worktree = if git.get("dirty").and_then(Value::as_bool).unwrap_or(false) {
-                    "dirty"
-                } else {
-                    "clean"
-                };
+                let worktree = git_worktree_label(Some(git));
                 format!("`{branch}` @ `{commit}`, {worktree}")
             })
             .unwrap_or_else(|| "project metadata observed".to_owned())
@@ -606,15 +619,8 @@ fn project_detail_markdown(
     } else {
         &commit[..commit.len().min(10)]
     };
-    let dirty = git
-        .and_then(|git| git.get("dirty"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let worktree = if dirty { "dirty" } else { "clean" };
-    let is_repo = git
-        .and_then(|git| git.get("is_repo"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let worktree = git_worktree_label(git);
+    let repository = git_repository_label(git);
     let last_commit_at = git
         .and_then(|git| git.get("last_commit_at"))
         .and_then(Value::as_str)
@@ -658,7 +664,7 @@ fn project_detail_markdown(
         String::new(),
         "## Git".to_owned(),
         String::new(),
-        format!("- Repository: **{}**", if is_repo { "yes" } else { "no" }),
+        format!("- Repository: **{}**", repository),
         format!("- Branch: `{branch}`"),
         format!("- Commit: `{commit}`"),
         format!("- Last commit: `{last_commit_at}`"),
@@ -805,11 +811,7 @@ fn project_table_row(project: &Value, status: &str) -> String {
     } else {
         &commit[..commit.len().min(10)]
     };
-    let dirty = git
-        .and_then(|git| git.get("dirty"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let worktree = if dirty { "dirty" } else { "clean" };
+    let worktree = git_worktree_label(git);
     let link = wikilink(
         &format!("Generated/Projects/Details/{name}"),
         Some(name),
@@ -839,21 +841,20 @@ fn project_event_summary(event: &HistoryEvent) -> String {
         .and_then(Value::as_object)
         .filter(|git| git.get("is_repo").and_then(Value::as_bool).unwrap_or(false))
         .map(|git| {
-            let branch = git
-                .get("branch")
-                .and_then(Value::as_str)
-                .unwrap_or("detached");
+            let branch = git.get("branch").and_then(Value::as_str).unwrap_or(
+                if git.get("detached").and_then(Value::as_bool) == Some(true) {
+                    "detached"
+                } else {
+                    "unknown"
+                },
+            );
             let commit = git.get("head").and_then(Value::as_str).unwrap_or("—");
             let commit = if commit == "—" {
                 commit
             } else {
                 &commit[..commit.len().min(10)]
             };
-            let worktree = if git.get("dirty").and_then(Value::as_bool).unwrap_or(false) {
-                "dirty"
-            } else {
-                "clean"
-            };
+            let worktree = git_worktree_label(Some(git));
             format!(" — `{branch}` @ `{commit}`, {worktree}")
         })
         .unwrap_or_default();
@@ -1030,6 +1031,22 @@ mod tests {
             details: None,
             attribution: crate::attribution::Attribution::default(),
         }
+    }
+
+    #[test]
+    fn f05_markdown_never_renders_failed_status_as_clean_or_detached() {
+        let mut value = project("demo", "main");
+        value["git"]["dirty"] = Value::Null;
+        value["git"]["branch"] = Value::Null;
+        value["git"]["probe_status"] = json!("partial_status_failed");
+        let dashboard = base_dashboard_markdown("2026-01-01T00:00:00Z", &[value.clone()]);
+        assert!(dashboard.contains("unknown"));
+        assert!(!dashboard.contains("| clean |"));
+        let mut history = event("demo");
+        history.after_state = Some(value);
+        let text = base_project_event_summary(&history);
+        assert!(!text.contains("detached"));
+        assert!(text.contains("unknown"));
     }
 
     #[test]

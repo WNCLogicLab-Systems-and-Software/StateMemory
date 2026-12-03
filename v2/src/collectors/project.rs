@@ -68,6 +68,9 @@ pub fn collect_projects_guarded(
                 let path = entry.path();
                 // Safe symlink check: do not follow symlinks pointing outside projects_root
                 if let Ok(meta) = entry.metadata() {
+                    if meta.file_type().is_symlink() && path.canonicalize().is_err() {
+                        had_read_error = true;
+                    }
                     if meta.is_dir() {
                         if let Ok(symlink_meta) = entry.path().symlink_metadata() {
                             if symlink_meta.file_type().is_symlink() {
@@ -83,6 +86,8 @@ pub fn collect_projects_guarded(
                         }
                         valid_paths.push(path);
                     }
+                } else {
+                    had_read_error = true;
                 }
             }
             Err(_) => {
@@ -116,11 +121,14 @@ pub fn collect_projects_guarded(
     if !guard() {
         had_read_error = true;
     }
+    let git_complete = projects.iter().all(git_observation_complete);
     ProjectScanResult {
-        complete: !had_read_error,
+        complete: !had_read_error && git_complete,
         projects,
         status: if had_read_error {
             Some("partial-read-error".to_owned())
+        } else if !git_complete {
+            Some("git-probe-incomplete".to_owned())
         } else {
             None
         },
@@ -581,6 +589,9 @@ fn git_state_authorized_guarded(
 
     let probe = probe_current(path, &["rev-parse", "--is-inside-work-tree"]);
     match probe {
+        GitProbeOutcome::NotARepository if !metadata_absent(path, roots) => {
+            json!({"is_repo":null,"probe_status":"failed","probe_error":"git-indirect-metadata-unavailable","branch":null,"head":null,"last_commit_at":null,"remote":null,"dirty":null,"detached":null,"is_worktree":is_worktree})
+        }
         GitProbeOutcome::NotARepository => {
             let mut state = json!({
                 "is_repo": false,
@@ -659,44 +670,87 @@ fn git_state_authorized_guarded(
             })
         }
         GitProbeOutcome::Success(ref val) if val == "true" => {
-            let head = match probe_current(path, &["rev-parse", "HEAD"]) {
-                GitProbeOutcome::Success(h) if valid_head(&h) => Some(h),
-                _ => None,
-            };
-            let (branch, detached) =
-                match probe_current(path, &["symbolic-ref", "--short", "-q", "HEAD"]) {
-                    GitProbeOutcome::Success(b) if valid_branch(&b) => (Some(b), false),
-                    _ => {
-                        if head.is_some() {
-                            (None, true)
-                        } else {
-                            (None, false)
+            let head_probe = probe_current(path, &["rev-parse", "--verify", "HEAD"]);
+            let branch_probe = probe_current(path, &["symbolic-ref", "--short", "-q", "HEAD"]);
+            let mut results = serde_json::Map::new();
+            let mut head = verified_text(&head_probe, valid_head, "head", &mut results);
+            let branch = verified_text(&branch_probe, valid_branch, "branch", &mut results);
+            let mut detached = branch.as_ref().map(|_| false);
+            if matches!(branch_probe, GitProbeOutcome::Failed { code: Some(1), .. })
+                && head.is_some()
+            {
+                detached = Some(true);
+                results.insert("branch".into(), json!("detached"));
+            }
+            // A missing branch ref is authoritative unborn evidence only after
+            // symbolic HEAD succeeded; arbitrary HEAD errors never mean unborn.
+            let mut unborn = false;
+            if head.is_none() {
+                if let Some(branch) = &branch {
+                    if matches!(
+                        head_probe,
+                        GitProbeOutcome::Failed {
+                            code: Some(128),
+                            ..
                         }
+                    ) && matches!(
+                        probe_current(
+                            path,
+                            &[
+                                "show-ref",
+                                "--verify",
+                                "--quiet",
+                                &format!("refs/heads/{branch}")
+                            ]
+                        ),
+                        GitProbeOutcome::Failed { code: Some(1), .. }
+                    ) {
+                        unborn = true;
+                        head = None;
+                        results.insert("head".into(), json!("unborn"));
                     }
-                };
-            let last_commit_at =
-                match probe_current(path, &["log", "--no-show-signature", "-1", "--format=%cI"]) {
-                    GitProbeOutcome::Success(c)
-                        if chrono::DateTime::parse_from_rfc3339(&c).is_ok() =>
-                    {
-                        Some(c)
-                    }
-                    _ => None,
-                };
-            let remote = match probe_current(path, &["remote", "get-url", "origin"]) {
-                GitProbeOutcome::Success(r) => sanitize_remote(&r),
-                _ => None,
+                }
+            }
+            let last_commit_at = if unborn {
+                results.insert("commit_time".into(), json!("not_applicable"));
+                None
+            } else {
+                verified_text(
+                    &probe_current(path, &["log", "--no-show-signature", "-1", "--format=%cI"]),
+                    |value| chrono::DateTime::parse_from_rfc3339(value).is_ok(),
+                    "commit_time",
+                    &mut results,
+                )
             };
-            let (dirty, status_ok) =
-                match probe_current(path, &["status", "--porcelain", "--untracked-files=normal"]) {
-                    GitProbeOutcome::Success(s) if valid_porcelain(&s) => {
-                        (Some(!s.is_empty()), true)
-                    }
-                    _ => (None, false),
-                };
+            // config --get has a documented distinct exit1 for a missing key.
+            // remote get-url's failure cannot establish absence of origin.
+            let remote_probe = probe_current(path, &["config", "--get", "remote.origin.url"]);
+            let remote = if matches!(remote_probe, GitProbeOutcome::Failed { code: Some(1), .. }) {
+                results.insert("remote".into(), json!("not_configured"));
+                None
+            } else {
+                let value = verified_text(
+                    &remote_probe,
+                    |v| sanitize_remote(v).is_some(),
+                    "remote",
+                    &mut results,
+                );
+                value.as_deref().and_then(sanitize_remote)
+            };
+            let status_probe =
+                probe_current(path, &["status", "--porcelain", "--untracked-files=normal"]);
+            let dirty = verified_text(&status_probe, valid_porcelain, "status", &mut results)
+                .map(|s| !s.is_empty());
+            let complete = results.values().all(|value| {
+                matches!(
+                    value.as_str(),
+                    Some("verified" | "detached" | "unborn" | "not_applicable" | "not_configured")
+                )
+            });
             let mut state = json!({
                 "is_repo": true,
-                "probe_status": if status_ok { "healthy" } else { "partial_status_failed" },
+                "probe_status": if complete { "healthy" } else if dirty.is_none() { "partial_status_failed" } else { "partial_probe_failed" },
+                "probe_results": results,
                 "branch": branch,
                 "head": head,
                 "last_commit_at": last_commit_at,
@@ -719,51 +773,94 @@ fn git_state_authorized_guarded(
     }
 }
 
+fn metadata_absent(path: &Path, roots: &[&Path]) -> bool {
+    let Some(root) = roots
+        .iter()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
+    else {
+        return false;
+    };
+    path.ancestors().take_while(|p| p.starts_with(root)).all(|p| matches!(p.join(".git").symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound))
+}
+
+fn verified_text(
+    probe: &GitProbeOutcome,
+    valid: impl Fn(&str) -> bool,
+    name: &str,
+    results: &mut serde_json::Map<String, Value>,
+) -> Option<String> {
+    let status = match probe {
+        GitProbeOutcome::Success(value) if valid(value) => {
+            results.insert(name.into(), json!("verified"));
+            return Some(value.clone());
+        }
+        GitProbeOutcome::Success(_) => "malformed_output",
+        GitProbeOutcome::Timeout => "timeout",
+        GitProbeOutcome::OutputLimit => "output_limit",
+        GitProbeOutcome::PermissionDenied => "permission_denied",
+        GitProbeOutcome::ExecutableNotFound => "missing_executable",
+        GitProbeOutcome::NotARepository | GitProbeOutcome::Failed { .. } => "failed",
+    };
+    results.insert(name.into(), json!(status));
+    None
+}
+
+pub fn git_observation_complete(project: &Value) -> bool {
+    matches!(
+        project["git"]["probe_status"].as_str(),
+        Some("healthy" | "not_a_repo")
+    )
+}
+
 pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: &Value) {
+    if git_observation_complete(current_project) {
+        return;
+    }
     let Some(current_git) = current_project.get_mut("git") else {
         return;
     };
-    let probe_status = current_git
-        .get("probe_status")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if probe_status == "output_limit"
-        || probe_status == "malformed_output"
-        || probe_status == "timeout"
-        || probe_status == "permission_denied"
-        || probe_status == "failed"
-        || probe_status == "missing_executable"
-        || probe_status == "partial_status_failed"
-    {
-        if let Some(prev_git) = previous_project.get("git") {
-            if prev_git.get("is_repo") == Some(&Value::Bool(true)) {
-                if current_git.get("branch").is_none() || current_git["branch"].is_null() {
-                    current_git["branch"] = prev_git["branch"].clone();
-                }
-                if current_git.get("head").is_none() || current_git["head"].is_null() {
-                    current_git["head"] = prev_git["head"].clone();
-                }
-                if current_git.get("last_commit_at").is_none()
-                    || current_git["last_commit_at"].is_null()
-                {
-                    current_git["last_commit_at"] = prev_git["last_commit_at"].clone();
-                }
-                if current_git.get("remote").is_none() || current_git["remote"].is_null() {
-                    current_git["remote"] = prev_git["remote"].clone();
-                }
-                if current_git.get("git_dir").is_none() || current_git["git_dir"].is_null() {
-                    if let Some(gd) = prev_git.get("git_dir") {
-                        current_git["git_dir"] = gd.clone();
-                    }
-                }
-                if current_git.get("common_dir").is_none() || current_git["common_dir"].is_null() {
-                    if let Some(cd) = prev_git.get("common_dir") {
-                        current_git["common_dir"] = cd.clone();
-                    }
-                }
-                current_git["is_repo"] = json!(true);
-                current_git["last_known_good_preserved"] = json!(true);
+    let Some(previous) = previous_project
+        .get("git")
+        .filter(|git| git["is_repo"].is_boolean())
+    else {
+        return;
+    };
+    let results = current_git
+        .get("probe_results")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let fields = [
+        ("branch", "branch"),
+        ("detached", "branch"),
+        ("head", "head"),
+        ("last_commit_at", "commit_time"),
+        ("remote", "remote"),
+        ("dirty", "status"),
+        ("git_dir", "metadata"),
+        ("common_dir", "metadata"),
+    ];
+    for (field, probe) in fields {
+        let verified = matches!(
+            results[probe].as_str(),
+            Some("verified" | "detached" | "unborn" | "not_applicable" | "not_configured")
+        );
+        if !verified
+            && (current_git.get(field).map_or(true, Value::is_null)
+                || (field == "detached" && results.is_null()))
+        {
+            if let Some(value) = previous.get(field) {
+                current_git[field] = value.clone();
             }
+        }
+    }
+    if current_git["is_repo"].is_null() {
+        current_git["is_repo"] = previous["is_repo"].clone();
+    }
+    current_git["last_known_good_preserved"] = json!(true);
+    if current_git["probe_results"].is_null() {
+        if let Some(classification) = previous_project.get("classification") {
+            current_project["classification"] = classification.clone();
         }
     }
 }

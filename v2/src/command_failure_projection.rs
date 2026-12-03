@@ -62,6 +62,7 @@ pub fn project_coverage_reason(collector_id: &str, reason: Option<String>) -> Op
                 | "coverage-unavailable"
                 | "root-unavailable"
                 | "partial-read-error"
+                | "git-probe-incomplete"
                 | "collection-policy-changed"
                 | "not-installed"
                 | "not-readable"
@@ -189,4 +190,44 @@ pub fn project_history_payload(
     } else {
         project_value(value)
     }
+}
+
+/// Existing Git wire fields preserve nullable uncertainty. Diagnostics use only
+/// collector-owned static status codes; legacy raw errors remain suppressed.
+pub(crate) fn git_wire_state(git: &serde_json::Map<String, Value>) -> Value {
+    let mut value = serde_json::json!({
+        "is_repo":git.get("is_repo").and_then(Value::as_bool),
+        "branch":git.get("branch").and_then(Value::as_str),
+        "head":git.get("head").and_then(Value::as_str),
+        "last_commit_at":git.get("last_commit_at").and_then(Value::as_str),
+        "remote":git.get("remote").and_then(Value::as_str),
+        "dirty":git.get("dirty").and_then(Value::as_bool),
+    });
+    if let Some(status) = git
+        .get("probe_status")
+        .and_then(Value::as_str)
+        .filter(|status| !matches!(*status, "healthy" | "not_a_repo"))
+    {
+        value["probe_status"] = Value::String(
+            if matches!(
+                status,
+                "healthy"
+                    | "not_a_repo"
+                    | "partial_status_failed"
+                    | "partial_probe_failed"
+                    | "timeout"
+                    | "permission_denied"
+                    | "missing_executable"
+                    | "output_limit"
+                    | "failed"
+                    | "malformed_output"
+            ) {
+                status
+            } else {
+                "unavailable"
+            }
+            .into(),
+        );
+    }
+    value
 }

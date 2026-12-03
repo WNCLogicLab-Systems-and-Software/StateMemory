@@ -44,6 +44,7 @@ pub mod observation;
 pub mod obsidian_semantics;
 pub mod profile;
 pub mod project_metadata;
+mod project_observation;
 pub mod project_outcome;
 pub mod project_views;
 pub mod protocol;

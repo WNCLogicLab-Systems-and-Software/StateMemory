@@ -14,8 +14,8 @@ use crate::runtime_identity::{
 };
 use crate::snapshot::publish_current_snapshot_with_profiles;
 use crate::storage::{
-    get_observed_state, initialize_database, list_collector_coverage,
-    list_runtime_observed_state_records, put_collector_coverage, StorageError,
+    initialize_database, list_collector_coverage, list_runtime_observed_state_records,
+    put_collector_coverage, StorageError,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -195,38 +195,24 @@ fn persist_project_result(
         }
         subjects.insert(subject.clone());
 
-        let mut project_record = project.clone();
-        if let Ok(Some(prev)) = get_observed_state(database_path, "project", &subject) {
-            crate::collectors::project::merge_last_known_good_git(&mut project_record, &prev);
-        }
-
-        let outcome = record_observation(
+        let outcome = crate::project_observation::record_project_observation(
             database_path,
-            "project",
             &subject,
-            &project_record,
+            project,
             observed_at,
-            "project",
-            "project_discovered",
-            "project_state_changed",
             LIVE_SOURCE,
-            &[],
         )?;
         if let Some(event_id) = outcome.event_id {
             event_ids.push(event_id);
         }
     }
 
-    let removals = reconcile_removals(
+    let removals = crate::project_observation::reconcile_project_removals(
         database_path,
-        "project",
         &subjects,
         result.complete,
         observed_at,
-        "project",
-        "project_removed",
         LIVE_SOURCE,
-        None::<fn(&str, &Value) -> bool>,
     )?;
     event_ids.extend(removals.into_iter().filter_map(|result| result.event_id));
 
@@ -876,5 +862,225 @@ mod tests {
             .collect::<HashMap<_, _>>();
         assert_eq!(coverage["nvm"].delivery_mode, DeliveryMode::LiveWatched);
         assert_eq!(coverage["nvm"].coverage_status, CoverageStatus::Healthy);
+    }
+}
+
+#[cfg(test)]
+mod git_reliability_04a_tests {
+    use super::*;
+    use crate::storage::{
+        get_observed_state, initialize_database, list_observed_state_records, put_observed_state,
+    };
+    use serde_json::json;
+    use tempfile::tempdir;
+    fn project(head: &str, status: &str, dirty: Value) -> Value {
+        json!({"name":"fixture", "path":"/synthetic/fixture", "classification":"git_repository", "types":[],
+        "git":{"is_repo":true,"branch":"main","head":head,"last_commit_at":"2026-01-01T00:00:00Z","remote":"https://example.invalid/repo","dirty":dirty,"detached":false,"is_worktree":false,"probe_status":status,
+        "probe_results":{"head":"verified","branch":"verified","commit_time":"verified","remote":"verified","status": if status=="healthy" {"verified"}else{"failed"}}}})
+    }
+    fn persist(db: &Path, value: Value, at: &str) -> Vec<i64> {
+        persist_project_result(
+            db,
+            ProjectScanResult {
+                complete: false,
+                projects: vec![value],
+                status: Some("git-probe-incomplete".into()),
+            },
+            at,
+        )
+        .unwrap()
+        .0
+    }
+    #[test]
+    fn f05_partial_failure_retains_dirty_without_false_event_or_freshness() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        persist(
+            &db,
+            project("first", "healthy", json!(true)),
+            "2026-01-01T00:00:00Z",
+        );
+        assert!(persist(
+            &db,
+            project("first", "partial_status_failed", Value::Null),
+            "2026-01-02T00:00:00Z"
+        )
+        .is_empty());
+        let state = get_observed_state(&db, "project", "fixture")
+            .unwrap()
+            .unwrap();
+        assert_eq!(state["git"]["dirty"], true);
+        let records = list_observed_state_records(&db).unwrap();
+        assert_eq!(records[0].observed_at, "2026-01-01T00:00:00Z");
+        assert!(persist(
+            &db,
+            project("first", "healthy", json!(true)),
+            "2026-01-03T00:00:00Z"
+        )
+        .is_empty());
+        assert_eq!(
+            list_observed_state_records(&db).unwrap()[0].observed_at,
+            "2026-01-03T00:00:00Z"
+        );
+    }
+    #[test]
+    fn f05_partial_success_records_real_head_change_and_preserves_stale_clock() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        persist(
+            &db,
+            project("first", "healthy", json!(true)),
+            "2026-01-01T00:00:00Z",
+        );
+        assert_eq!(
+            persist(
+                &db,
+                project("second", "partial_status_failed", Value::Null),
+                "2026-01-02T00:00:00Z"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            get_observed_state(&db, "project", "fixture")
+                .unwrap()
+                .unwrap()["git"]["head"],
+            "second"
+        );
+        assert_eq!(
+            list_observed_state_records(&db).unwrap()[0].observed_at,
+            "2026-01-01T00:00:00Z"
+        );
+    }
+    #[test]
+    fn f05_hidden_predecessor_does_not_enter_visible_event_or_merge() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        let previous = project("hidden-private-canary", "healthy", json!(true));
+        put_observed_state(&db, "project", "fixture", "2026-01-01T00:00:00Z", &previous).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("UPDATE observed_states SET attribution_profile='ai', attribution_status='resolved', state_json='malformed-hidden-private-canary'",[]).unwrap();
+        assert_eq!(
+            persist(
+                &db,
+                project("current", "partial_status_failed", Value::Null),
+                "2026-01-02T00:00:00Z"
+            )
+            .len(),
+            1
+        );
+        let text:String=conn.query_row("SELECT COALESCE(before_state,'') || after_state FROM events ORDER BY id DESC LIMIT 1",[],|r|r.get(0)).unwrap();
+        assert!(!text.contains("hidden-private-canary"));
+    }
+    #[test]
+    fn f05_remote_retention_and_authoritative_empty_are_distinct() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        persist(
+            &db,
+            project("first", "healthy", json!(true)),
+            "2026-01-01T00:00:00Z",
+        );
+        let mut partial = project("first", "partial_probe_failed", json!(true));
+        partial["git"]["remote"] = Value::Null;
+        partial["git"]["probe_results"]["remote"] = json!("failed");
+        assert!(persist(&db, partial.clone(), "2026-01-02T00:00:00Z").is_empty());
+        assert_eq!(
+            get_observed_state(&db, "project", "fixture")
+                .unwrap()
+                .unwrap()["git"]["remote"],
+            "https://example.invalid/repo"
+        );
+        partial["git"]["probe_results"]["remote"] = json!("not_configured");
+        assert_eq!(persist(&db, partial, "2026-01-03T00:00:00Z").len(), 1);
+        assert!(get_observed_state(&db, "project", "fixture")
+            .unwrap()
+            .unwrap()["git"]["remote"]
+            .is_null());
+    }
+    #[test]
+    fn f05_removal_requires_authoritative_discovery_and_skips_hidden_records() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        persist(
+            &db,
+            project("first", "healthy", json!(false)),
+            "2026-01-01T00:00:00Z",
+        );
+        put_observed_state(&db, "project", "hidden", "2026-01-01T00:00:00Z", &json!({})).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("UPDATE observed_states SET attribution_profile='ai',state_json='malformed-private-canary' WHERE subject='hidden'",[]).unwrap();
+        let empty = |complete| ProjectScanResult {
+            complete,
+            projects: vec![],
+            status: None,
+        };
+        assert!(
+            persist_project_result(&db, empty(false), "2026-01-02T00:00:00Z")
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert!(get_observed_state(&db, "project", "fixture")
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            persist_project_result(&db, empty(true), "2026-01-03T00:00:00Z")
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
+        assert!(get_observed_state(&db, "project", "fixture")
+            .unwrap()
+            .is_none());
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM observed_states WHERE subject='hidden'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 1);
+    }
+    #[test]
+    fn f05_verified_nonrepository_survives_failed_detection_and_recovers_silently() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        let plain = json!({"name":"fixture","path":"/synthetic/fixture","classification":"project_directory","types":[],"git":{"is_repo":false,"probe_status":"not_a_repo","branch":null,"head":null,"last_commit_at":null,"remote":null,"dirty":false,"detached":false,"is_worktree":false}});
+        persist(&db, plain.clone(), "2026-01-01T00:00:00Z");
+        let mut failed = plain.clone();
+        failed["git"]["is_repo"] = Value::Null;
+        failed["git"]["dirty"] = Value::Null;
+        failed["git"]["probe_status"] = json!("missing_executable");
+        assert!(persist(&db, failed, "2026-01-02T00:00:00Z").is_empty());
+        assert_eq!(
+            get_observed_state(&db, "project", "fixture")
+                .unwrap()
+                .unwrap()["git"]["is_repo"],
+            false
+        );
+        assert!(persist(&db, plain, "2026-01-03T00:00:00Z").is_empty());
+        assert_eq!(
+            persist(
+                &db,
+                project("new-head", "partial_status_failed", Value::Null),
+                "2026-01-04T00:00:00Z"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            get_observed_state(&db, "project", "fixture")
+                .unwrap()
+                .unwrap()["git"]["is_repo"],
+            true
+        );
     }
 }

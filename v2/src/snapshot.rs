@@ -351,14 +351,7 @@ fn append_project(
         .push(envelope(record, delivery_mode, project_state));
 
     if let Some(git) = state.get("git").and_then(Value::as_object) {
-        let git_state = json!({
-            "is_repo": git.get("is_repo").and_then(Value::as_bool).unwrap_or(false),
-            "branch": optional_string(git.get("branch")),
-            "head": optional_string(git.get("head")),
-            "last_commit_at": optional_string(git.get("last_commit_at")),
-            "remote": optional_string(git.get("remote")),
-            "dirty": git.get("dirty").and_then(Value::as_bool).unwrap_or(false),
-        });
+        let git_state = crate::command_failure_projection::git_wire_state(git);
         states
             .get_mut("git")
             .expect("git state bucket")
@@ -633,5 +626,26 @@ mod tests {
 
         let payload: Value = serde_json::from_reader(fs::File::open(export).unwrap()).unwrap();
         validate_snapshot(&payload).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod git_04a_projection_tests {
+    use super::*;
+    #[test]
+    fn f05_snapshot_preserves_unknown_and_degraded_git() {
+        let record = ObservedStateRecord {
+            state_type: "project".into(),
+            subject: "fixture".into(),
+            observed_at: "2026-01-01T00:00:00Z".into(),
+            attribution: crate::attribution::classify_v1_state("project"),
+            state: json!({"name":"fixture","path":"/synthetic/fixture","types":[],"git":{"is_repo":null,"dirty":null,"probe_status":"failed"}}),
+        };
+        let mut states = BTreeMap::from([("projects", Vec::new()), ("git", Vec::new())]);
+        append_project(&mut states, &record, &HashMap::new());
+        let value = &states["git"][0]["state"];
+        assert!(value["is_repo"].is_null());
+        assert!(value["dirty"].is_null());
+        assert_eq!(value["probe_status"], "failed");
     }
 }

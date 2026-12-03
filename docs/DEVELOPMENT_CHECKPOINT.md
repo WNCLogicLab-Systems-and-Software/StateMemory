@@ -257,3 +257,70 @@ includes all6 descriptor tests (the narrow descriptor filter selected2; the othe
 review SPEC/CODEQUALITY PASS, no Critical/Important; Chief/owner acceptance
 remains separate. Exact post-commit qualification is recorded externally against
 the frozen corrective commit/tree; this checkpoint does not claim future results.
+
+
+## Assignment 03B-04A — Git collection correctness candidate
+
+Owner and Chief of Staff accepted03B-03 and03B-03-C1 at
+`a5ef11a858f487eeb93a42fdd022c5f3af503b1e`, tree
+`75f5cf4ec8307d8add90b524ea667c9e936ad728`, with documented limitations.
+Accepted historical qualification:63 gates,560 primary Rust executions,
+156 Python tests plus5 subtests,24 blocked configuration execution cases and
+24 positive controls; focused review accepted;160 package checksums and143
+screened evidence hashes independently verified. This append records that
+acceptance without rewriting the earlier pending-review records.
+
+Owner authorized03B-04A only. F05 corrective source now attributes existing Git
+subprobes individually; only verified detection, branch/detached, HEAD/date or
+explicit unborn, origin URL or explicit missing key, and status constitute healthy
+collection. Incomplete directory discovery or Git observations degrade coverage
+and cannot authorize removals. Failed fields retain prior authorized evidence;
+independent successful changes still create real events. Project reconciliation
+and removals use existing transactions and filter predecessor attribution before
+JSON decoding. No schema, protocol version, identity or provenance change.
+
+Existing whole-row verification time remains conservatively stale during partial
+Git failure; no per-field freshness is claimed. Diagnostic-only failure/recovery
+transitions do not create project-change events. Nullable Git uncertainty is
+preserved in native snapshot/live output; Markdown labels unknown/unverified
+observations. Healthy wire retains the original six fields. Existing Rust
+validators support nullable booleans and probe_status on degraded output; frozen
+Python rejects that corrected degraded shape. This is an explicit native
+correctness difference, not a claim of degraded interoperability with frozen V1.
+Frozen Python and the original controlled parity equality assertions are unchanged.
+
+RED evidence includes5 collector failures,3 persistence failures,3 projection
+failures, incomplete-discovery failure, an intermediate removal-lock failure and
+independently reproduced negative-evidence failure/recovery events. Intermediate
+verifier20261203T160127Z returned55 PASS/8 FAIL due the extra healthy wire field;
+that source was superseded. A projection harness function-name compilation error
+is retained separately from genuine RED assertion evidence. Independent scoped
+review found no Critical and2 Important findings (negative predecessor retention;
+healthy wire compatibility). Both received narrow corrections with RED-to-GREEN
+checks; Chief review of the corrected candidate remains pending. No independent
+passing disposition for unreviewed final corrections is claimed.
+
+Changed-source scanning includes6 pre-existing synthetic-home heuristic lines:
+3 in snapshot and3 in newly scoped project_views. Cumulative scope includes the
+17 carried-forward findings plus those3 newly scoped pre-existing lines,20 total.
+All20 match accepted-baseline lines;0 newly introduced,0 exact findings,
+0 allowlisting and0 unscanned artifacts. No further sanitization or allowlist
+expansion. Source exclusions and exact identities accompany screened review
+artifacts. A clean package does not establish public-distribution readiness.
+
+Exact final commit/tree, full pre/postcommit verifier logs and individual test
+counts,40 original-assertion authorization repetitions, source hashes, focused
+review/corrective dispositions, scans, archive manifest and separate final
+validation receipt are bound externally after freeze; no future result is claimed
+here. Shared authorization source remains unchanged, so120-run escalation is not
+triggered. A finite passing streak cannot exclude intermittent authorization faults.
+
+All accepted bounded-process/config/descriptor/privacy/chronology protections
+remain. Static preflight and bounded execution are not a complete filesystem
+sandbox or complete containment of escaped descendants. Long history06, backup04,
+external BEAR, DP17 visual qualification, public sanitization and unauthenticated
+historical provenance limitations remain. No upstream/identity/inventory feature,
+production access, network Git operation, deployment, remote publication, main
+merge, licensing or dependency change. Remote synchronization is reported from
+cached/previously observed refs only.03B-04B remains gated pending Chief review
+and owner acceptance.

@@ -497,14 +497,7 @@ fn git_state(state: Option<&Value>) -> Option<Value> {
         return None;
     }
 
-    Some(json!({
-        "is_repo": git.get("is_repo").and_then(Value::as_bool).unwrap_or(false),
-        "branch": optional_string(git, "branch"),
-        "head": optional_string(git, "head"),
-        "last_commit_at": optional_string(git, "last_commit_at"),
-        "remote": optional_string(git, "remote"),
-        "dirty": git.get("dirty").and_then(Value::as_bool).unwrap_or(false),
-    }))
+    Some(crate::command_failure_projection::git_wire_state(git))
 }
 
 fn project_state(state: Option<&Value>) -> Option<Value> {
@@ -921,5 +914,19 @@ mod tests {
 
         server.publish(&event).unwrap();
         assert_eq!(server.client_count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod git_04a_projection_tests {
+    use super::*;
+    #[test]
+    fn f05_live_preserves_unknown_and_degraded_git() {
+        let state =
+            serde_json::json!({"git":{"is_repo":null,"dirty":null,"probe_status":"failed"}});
+        let value = git_state(Some(&state)).unwrap();
+        assert!(value["is_repo"].is_null());
+        assert!(value["dirty"].is_null());
+        assert_eq!(value["probe_status"], "failed");
     }
 }

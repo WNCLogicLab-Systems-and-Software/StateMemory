@@ -440,7 +440,7 @@ fn run_scan_with_specs_inner(
     let mut changes = 0_usize;
 
     for project in &projects {
-        let mut project = project.clone();
+        let project = project.clone();
         let subject = project
             .get("name")
             .and_then(Value::as_str)
@@ -449,20 +449,12 @@ fn run_scan_with_specs_inner(
         if subject.is_empty() {
             continue;
         }
-        if let Ok(Some(prev)) = get_observed_state(database_path, "project", &subject) {
-            crate::collectors::project::merge_last_known_good_git(&mut project, &prev);
-        }
-        let outcome = record_observation(
+        let outcome = crate::project_observation::record_project_observation(
             database_path,
-            "project",
             &subject,
             &project,
             observed_at,
-            "project",
-            "project_discovered",
-            "project_state_changed",
             SCAN_SOURCE,
-            &[],
         )?;
         changes += if outcome.changed { 1 } else { 0 };
     }
@@ -522,16 +514,12 @@ fn run_scan_with_specs_inner(
         .filter_map(|project| project.get("name").and_then(Value::as_str))
         .map(ToOwned::to_owned)
         .collect::<HashSet<_>>();
-    changes += reconcile_removals(
+    changes += crate::project_observation::reconcile_project_removals(
         database_path,
-        "project",
         &project_subjects,
         project_result.complete,
         observed_at,
-        "project",
-        "project_removed",
         SCAN_SOURCE,
-        None::<fn(&str, &Value) -> bool>,
     )?
     .len();
 
