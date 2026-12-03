@@ -405,7 +405,7 @@ fn state_event_to_wire(
 ) -> Result<Value, LiveServerError> {
     let (category, event_type, before, after) = wire_change(event)?;
 
-    let wire = json!({
+    let mut wire = json!({
         "protocol": "logiclab-statememory-event",
         "schema_version": LIVE_SCHEMA_VERSION,
         "event_id": format!("sm-visible-{visible_revision}"),
@@ -420,6 +420,17 @@ fn state_event_to_wire(
         "before": before,
         "after": after,
     });
+    if event.category == "project" {
+        let before = event.before_state.as_ref().and_then(|s| {
+            crate::collectors::git_relationships::project(&s["git"]["relationships"])
+        });
+        let after = event.after_state.as_ref().and_then(|s| {
+            crate::collectors::git_relationships::project(&s["git"]["relationships"])
+        });
+        if before.is_some() || after.is_some() {
+            wire["project_relationships"] = json!({"before":before,"after":after});
+        }
+    }
     validate_live_event(&wire)?;
     Ok(wire)
 }
@@ -928,5 +939,46 @@ mod git_04a_projection_tests {
         assert!(value["is_repo"].is_null());
         assert!(value["dirty"].is_null());
         assert_eq!(value["probe_status"], "failed");
+    }
+}
+
+#[cfg(test)]
+mod relationships_04b_tests {
+    use super::*;
+    #[test]
+    fn b04_live_extensions_are_sanitized_without_changing_six_git_fields() {
+        let t = tempfile::tempdir().unwrap();
+        let db = t.path().join("state.db");
+        crate::storage::initialize_database(&db).unwrap();
+        let rel = json!({"identity_status":"verified","repository_ref":format!("repo:{}","a".repeat(64)),"worktree_ref":format!("worktree:{}","b".repeat(64)),"private_field":"private-live-relation-canary","upstream":{"status":"not_configured","probe_status":"verified"}});
+        let state = json!({"name":"repo","path":"/synthetic/repo","types":[],"git":{"is_repo":true,"branch":"main","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","last_commit_at":"2026-01-01T00:00:00Z","remote":null,"dirty":false,"probe_status":"healthy","relationships":rel}});
+        let id = crate::storage::record_event(
+            &db,
+            crate::storage::NewEvent {
+                occurred_at: "2026-01-01T00:00:00Z",
+                recorded_at: "2026-01-01T00:00:00Z",
+                event_type: "project_discovered",
+                category: "project",
+                subject: "repo",
+                source: "fixture",
+                observation_type: "observed",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&state),
+                details: None,
+                event_key: None,
+            },
+        )
+        .unwrap();
+        let e = crate::storage::get_event_by_id(&db, id).unwrap();
+        let wire = state_event_to_wire(&e, 1).unwrap();
+        assert_eq!(
+            wire["project_relationships"]["after"]["repository_ref"],
+            state["git"]["relationships"]["repository_ref"]
+        );
+        assert!(!wire.to_string().contains("private-live-relation-canary"));
+        validate_live_event(&wire).unwrap();
+        let git = git_state(Some(&state)).unwrap();
+        assert_eq!(git.as_object().unwrap().len(), 6);
     }
 }

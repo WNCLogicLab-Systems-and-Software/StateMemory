@@ -7,6 +7,10 @@ use serde_json::Value;
 pub fn project_value(mut value: Value) -> Value {
     match &mut value {
         Value::Object(object) => {
+            if let Some(relationships) = object.get_mut("relationships") {
+                *relationships = crate::collectors::git_relationships::project(relationships)
+                    .unwrap_or(Value::Null);
+            }
             if let Some(error) = object.get_mut("probe_error") {
                 if !error.as_str().is_some_and(|reason| {
                     matches!(

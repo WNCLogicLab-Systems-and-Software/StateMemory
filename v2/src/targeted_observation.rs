@@ -1,6 +1,6 @@
 use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
 use crate::collectors::descriptor::collect_project_descriptors_rooted;
-use crate::collectors::project::{collect_projects_guarded, ProjectScanResult};
+use crate::collectors::project::{collect_projects_configured_guarded, ProjectScanResult};
 use crate::collectors::runtime::{
     collect_nvm_guarded, collect_project_python_environments_guarded,
     collect_rustup_toolchains_guarded, collect_uv_pythons_guarded, CollectorResult,
@@ -170,9 +170,11 @@ fn observe_projects(
     observed_at: &str,
     authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
-    let result = collect_projects_guarded(&config.projects_root, || {
-        authorizer.verify_current().is_ok()
-    });
+    let result = collect_projects_configured_guarded(
+        &config.projects_root,
+        config.provenance.repository_relationships,
+        || authorizer.verify_current().is_ok(),
+    );
     persist_project_result(database_path, result, observed_at)
 }
 
@@ -225,9 +227,11 @@ fn observe_descriptors(
     observed_at: &str,
     authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
-    let projects = collect_projects_guarded(&config.projects_root, || {
-        authorizer.verify_current().is_ok()
-    });
+    let projects = collect_projects_configured_guarded(
+        &config.projects_root,
+        config.provenance.repository_relationships,
+        || authorizer.verify_current().is_ok(),
+    );
     if !projects.complete {
         return Ok((Vec::new(), false, projects.status));
     }
@@ -294,9 +298,11 @@ fn observe_project_environments(
     observed_at: &str,
     authorizer: &CollectionAuthorizer,
 ) -> Result<(Vec<i64>, bool, Option<String>), StorageError> {
-    let projects = collect_projects_guarded(&config.projects_root, || {
-        authorizer.verify_current().is_ok()
-    });
+    let projects = collect_projects_configured_guarded(
+        &config.projects_root,
+        config.provenance.repository_relationships,
+        || authorizer.verify_current().is_ok(),
+    );
     if !projects.complete {
         return Ok((Vec::new(), false, projects.status));
     }

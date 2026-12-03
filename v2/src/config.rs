@@ -34,6 +34,8 @@ pub struct ProvenanceConfig {
     pub project_environments_enabled: bool,
     pub project_environment_names: Vec<String>,
     pub project_descriptors: bool,
+    /// Optional Developer relationship evidence; legacy presentation stays exact.
+    pub repository_relationships: bool,
 }
 
 impl Default for ProvenanceConfig {
@@ -48,6 +50,7 @@ impl Default for ProvenanceConfig {
             project_environments_enabled: true,
             project_environment_names: vec![".venv".to_owned(), "venv".to_owned()],
             project_descriptors: true,
+            repository_relationships: false,
         }
     }
 }
@@ -159,6 +162,9 @@ impl ObserverConfig {
         } else {
             b"pdesc=0"
         });
+        if self.provenance.repository_relationships {
+            feed(b"repo-rel=1");
+        }
         if let Some(bytes) = raw_bytes {
             feed(bytes);
         }
@@ -735,6 +741,7 @@ pub fn observer_config_to_json(config: &ObserverConfig) -> serde_json::Value {
                 "names": config.provenance.project_environment_names,
             },
             "project_descriptors": config.provenance.project_descriptors,
+            "repository_relationships": config.provenance.repository_relationships,
         }),
     );
 
@@ -827,6 +834,11 @@ fn provenance_config_from_json(
         .transpose()?;
 
     let mut config = ProvenanceConfig::default();
+    if let Some(value) = object.get("repository_relationships") {
+        config.repository_relationships = value.as_bool().ok_or(ConfigError::Invalid(
+            "provenance.repository_relationships must be a boolean",
+        ))?;
+    }
     if let Some(managers) = managers {
         apply_manager_json(
             managers.get("nvm"),

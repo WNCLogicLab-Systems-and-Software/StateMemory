@@ -141,12 +141,20 @@ pub fn build_current_snapshot_with_profiles(
         .map(|p| p.contains(&crate::profile::Profile::Developer))
         .unwrap_or(true);
 
+    let mut project_relationships = Vec::new();
     for mut record in list_observed_state_records(database_path)? {
         record.state =
             crate::command_failure_projection::project_state(&record.state_type, record.state);
         if let Some(profs) = profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs) {
                 continue;
+            }
+        }
+        if record.state_type == "project" && dev_enabled {
+            if let Some(rel) =
+                crate::collectors::git_relationships::project(&record.state["git"]["relationships"])
+            {
+                project_relationships.push(json!({"subject":record.subject,"observed_at":record.observed_at,"relationships":rel}));
             }
         }
         match record.state_type.as_str() {
@@ -179,7 +187,7 @@ pub fn build_current_snapshot_with_profiles(
         Some(profs) => visible_v1_revision(database_path, profs)?,
         None => current_revision(database_path)?,
     };
-    let snapshot = json!({
+    let mut snapshot = json!({
         "protocol": "logiclab-statememory",
         "schema_version": 1,
         "snapshot_id": format!("snap-{revision}"),
@@ -189,6 +197,9 @@ pub fn build_current_snapshot_with_profiles(
         "states": states,
     });
 
+    if !project_relationships.is_empty() {
+        snapshot["project_relationships"] = json!(project_relationships);
+    }
     validate_snapshot(&snapshot)?;
     Ok(snapshot)
 }

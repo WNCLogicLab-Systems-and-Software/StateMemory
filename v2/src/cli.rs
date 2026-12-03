@@ -386,11 +386,32 @@ fn execute_evidence_preview(args: &[String]) -> Result<CommandOutput, CliError> 
     let authorizer = CollectionAuthorizer::from_config(&config, false)
         .map_err(|_| CliError::Usage("evidence-preview policy admission denied".to_owned()))?;
     authorizer.verify_current()?;
-    let records = crate::v2_storage::read_scoped_v2_evidence(
+    let mut records = crate::v2_storage::read_scoped_v2_evidence(
         &config.database_path,
         authorizer.authorized_profiles(),
     )
     .map_err(|_| CliError::Usage("evidence-preview database read rejected".to_owned()))?;
+    // Existing evidence schema admits typed Developer structural state payloads,
+    // but its root is exact. Project V1 relationships into that existing record
+    // envelope without adding a new root field or persisting a second authority.
+    for relationship in crate::collectors::git_relationships::scoped_records(
+        &config.database_path,
+        authorizer.authorized_profiles(),
+    )? {
+        records.states.push(crate::v2_storage::V2StateRecord {
+            state_type: "developer-project-relationships".into(),
+            subject: relationship["subject"].as_str().unwrap_or_default().into(),
+            observed_at: relationship["observed_at"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            state: relationship["relationships"].clone(),
+            first_observed_at: None,
+            last_changed_at: None,
+            last_verified_at: None,
+            attribution: crate::attribution::classify_v2_state("developer-project-relationships"),
+        });
+    }
     let now: DateTime<Utc> = SystemTime::now().into();
     let generated_at = now.to_rfc3339_opts(SecondsFormat::AutoSi, true);
     let value = crate::evidence_protocol::build_evidence_preview(
@@ -398,7 +419,7 @@ fn execute_evidence_preview(args: &[String]) -> Result<CommandOutput, CliError> 
         authorizer.authorized_profiles(),
         &generated_at,
     )
-    .map_err(|_| CliError::Usage("evidence-preview evidence validation rejected".to_owned()))?;
+    .map_err(|_| CliError::Usage("evidence-preview evidence validation rejected".into()))?;
     finalize_evidence_preview(value, &authorizer)
 }
 
@@ -611,6 +632,7 @@ fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError>
             "persisted": false,
             "profile": "developer",
             "collector": crate::collectors::developer::developer_preview_to_json(&result),
+            "project_relationships": crate::collectors::git_relationships::scoped_records(&config.database_path, authorizer.authorized_profiles())?,
         }),
     )
 }
@@ -1165,6 +1187,11 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
             &cfg.profiles,
         )?,
     };
+    let relationships =
+        crate::collectors::git_relationships::scoped_records(&database, &cfg.profiles)?
+            .into_iter()
+            .filter(|r| r["subject"] == project_id)
+            .collect::<Vec<_>>();
     let diagnostic = report
         .as_ref()
         .map(|report| diagnostic_report_to_json(report, &database, &cfg.profiles))
@@ -1174,6 +1201,7 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         value: json!({
             "project": project_id,
             "diagnostic": diagnostic,
+            "project_relationships": relationships,
         }),
     })
 }

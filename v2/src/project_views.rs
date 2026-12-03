@@ -242,6 +242,7 @@ fn base_project_detail_markdown(
         String::new(),
     ];
 
+    lines.extend(crate::collectors::git_relationships::markdown(project));
     lines.extend(project_provenance_lines(
         name,
         descriptor_state,
@@ -673,6 +674,7 @@ fn project_detail_markdown(
         String::new(),
     ];
 
+    lines.extend(crate::collectors::git_relationships::markdown(project));
     lines.extend(project_provenance_lines(
         name,
         descriptor_state,

@@ -1,6 +1,6 @@
 use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId};
 use crate::collectors::descriptor::collect_project_descriptors_rooted;
-use crate::collectors::project::collect_projects_guarded;
+use crate::collectors::project::collect_projects_configured_guarded;
 use crate::collectors::runtime::{
     collect_nvm_guarded, collect_project_python_environments_guarded,
     collect_rustup_toolchains_guarded, collect_uv_pythons_guarded,
@@ -173,9 +173,11 @@ pub fn preview_scan_with_specs_authorized(
         return empty_scan_result(true);
     }
 
-    let project_result = collect_projects_guarded(&config.projects_root, || {
-        authorizer.verify_current().is_ok()
-    });
+    let project_result = collect_projects_configured_guarded(
+        &config.projects_root,
+        config.provenance.repository_relationships,
+        || authorizer.verify_current().is_ok(),
+    );
     let projects = project_result.projects.clone();
     let path_result =
         match scan_path_runtime_collection_guarded(runtime_specs, runtime_search_path, || {
@@ -376,9 +378,11 @@ fn run_scan_with_specs_inner(
         None
     };
 
-    let project_result = collect_projects_guarded(&config.projects_root, || {
-        authorizer.verify_current().is_ok()
-    });
+    let project_result = collect_projects_configured_guarded(
+        &config.projects_root,
+        config.provenance.repository_relationships,
+        || authorizer.verify_current().is_ok(),
+    );
     let projects = project_result.projects.clone();
     let path_result =
         scan_path_runtime_collection_guarded(runtime_specs, runtime_search_path, || {

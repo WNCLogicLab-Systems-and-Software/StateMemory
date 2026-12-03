@@ -39,6 +39,14 @@ pub fn collect_projects(projects_root: &Path) -> ProjectScanResult {
 
 pub fn collect_projects_guarded(
     projects_root: &Path,
+    guard: impl FnMut() -> bool,
+) -> ProjectScanResult {
+    collect_projects_configured_guarded(projects_root, true, guard)
+}
+
+pub fn collect_projects_configured_guarded(
+    projects_root: &Path,
+    relationships_enabled: bool,
     mut guard: impl FnMut() -> bool,
 ) -> ProjectScanResult {
     if !projects_root.is_dir() {
@@ -67,7 +75,11 @@ pub fn collect_projects_guarded(
             Ok(entry) => {
                 let path = entry.path();
                 // Safe symlink check: do not follow symlinks pointing outside projects_root
-                if let Ok(meta) = entry.metadata() {
+                if let Ok(meta) = if relationships_enabled {
+                    fs::metadata(&path)
+                } else {
+                    entry.metadata()
+                } {
                     if meta.file_type().is_symlink() && path.canonicalize().is_err() {
                         had_read_error = true;
                     }
@@ -76,8 +88,17 @@ pub fn collect_projects_guarded(
                             if symlink_meta.file_type().is_symlink() {
                                 // Symlink to directory: verify target containment
                                 if let Ok(canonical) = path.canonicalize() {
-                                    if !canonical.starts_with(projects_root) {
-                                        continue; // Scope containment: skip escaping symlinks
+                                    let approved = if relationships_enabled {
+                                        super::git_relationships::approved_path(
+                                            &path,
+                                            &[projects_root],
+                                        )
+                                        .is_some()
+                                    } else {
+                                        canonical.starts_with(projects_root)
+                                    };
+                                    if !approved {
+                                        continue;
                                     }
                                 } else {
                                     continue;
@@ -108,13 +129,30 @@ pub fn collect_projects_guarded(
             had_read_error = true;
             break;
         }
-        let classification = classify_project_directory(path);
+        let source_path = if relationships_enabled {
+            match super::git_relationships::approved_path(path, &[projects_root]) {
+                Some(path) => path,
+                None if !path
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_symlink()) =>
+                {
+                    path.clone()
+                }
+                None => {
+                    had_read_error = true;
+                    continue;
+                }
+            }
+        } else {
+            path.clone()
+        };
+        let classification = classify_project_directory(&source_path);
         projects.push(json!({
                 "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
                 "path": path.to_string_lossy(),
                 "classification": classification,
-                "types": detect_types(path),
-                "git": git_state_authorized_guarded(path, &[projects_root], &mut guard),
+                "types": detect_types(&source_path),
+                "git": if relationships_enabled {git_state_authorized_guarded(path, &[projects_root], &mut guard)}else{git_state_base_guarded(path, &[projects_root], &mut guard)},
             }));
     }
 
@@ -435,7 +473,7 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
     }
 }
 
-fn indirect_metadata_safe(directory: &std::fs::File) -> bool {
+pub(super) fn indirect_metadata_safe(directory: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
     let root = PathBuf::from(format!(
         "/proc/{}/fd/{}",
@@ -493,7 +531,7 @@ fn indirect_metadata_safe(directory: &std::fs::File) -> bool {
     true
 }
 
-fn normalized(path: &Path) -> Option<PathBuf> {
+pub(super) fn normalized(path: &Path) -> Option<PathBuf> {
     let mut result = PathBuf::new();
     for part in path.components() {
         match part {
@@ -508,7 +546,7 @@ fn normalized(path: &Path) -> Option<PathBuf> {
     }
     Some(result)
 }
-fn authorized_directory(path: &Path, roots: &[&Path]) -> Option<std::fs::File> {
+pub(super) fn authorized_directory(path: &Path, roots: &[&Path]) -> Option<std::fs::File> {
     let path = normalized(path)?;
     roots.iter().find_map(|root| {
         path.strip_prefix(root)
@@ -516,7 +554,7 @@ fn authorized_directory(path: &Path, roots: &[&Path]) -> Option<std::fs::File> {
             .and_then(|relative| crate::source_capture::open_directory(root, relative).ok())
     })
 }
-fn pointer_bytes(path: &Path, roots: &[&Path]) -> Option<Vec<u8>> {
+pub(super) fn pointer_bytes(path: &Path, roots: &[&Path]) -> Option<Vec<u8>> {
     let path = normalized(path)?;
     roots.iter().find_map(|root| {
         path.strip_prefix(root)
@@ -574,6 +612,52 @@ fn git_state_authorized_guarded(
     roots: &[&Path],
     guard: &mut impl FnMut() -> bool,
 ) -> Value {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let absolute_roots: Vec<_> = roots
+        .iter()
+        .filter_map(|r| {
+            normalized(&if r.is_absolute() {
+                r.to_path_buf()
+            } else {
+                cwd.join(r)
+            })
+        })
+        .collect();
+    let roots: Vec<_> = absolute_roots.iter().map(PathBuf::as_path).collect();
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let Some(source_path) = super::git_relationships::approved_path(&path, &roots) else {
+        return json!({"is_repo":null,"probe_status":"failed","branch":null,"head":null,"remote":null,"dirty":null,"detached":null});
+    };
+    let mut state = git_state_base_guarded(&source_path, &roots, guard);
+    let relationships =
+        super::git_relationships::observe(&source_path, &roots, &state, &mut |path, args| {
+            if guard() {
+                git_probe_authorized(path, args, &roots)
+            } else {
+                GitProbeOutcome::Failed {
+                    code: None,
+                    reason: "collection-policy-changed",
+                }
+            }
+        });
+    if state["is_repo"] == true
+        && (relationships["identity_status"] != "verified"
+            || relationships["upstream"]["probe_status"] != "verified")
+        && state["probe_status"] == "healthy"
+    {
+        state["probe_status"] = json!("partial_probe_failed");
+    }
+    if state["is_repo"] != false {
+        state["relationships"] = relationships;
+    }
+    state
+}
+
+fn git_state_base_guarded(path: &Path, roots: &[&Path], guard: &mut impl FnMut() -> bool) -> Value {
     let mut probe_current = |path: &Path, args: &[&str]| {
         if guard() {
             git_probe_authorized(path, args, roots)
@@ -831,6 +915,14 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
     if current_git["is_repo"] == true && previous["is_repo"] != true {
         return;
     }
+    let current_rel = &current_git["relationships"];
+    let previous_rel = &previous["relationships"];
+    if current_rel["identity_status"] == "verified"
+        && previous_rel["identity_status"] == "verified"
+        && !super::git_relationships::same_identity(current_rel, previous_rel)
+    {
+        return;
+    }
     let mut preserved = false;
     let results = current_git
         .get("probe_results")
@@ -864,6 +956,13 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
     if current_git["is_repo"].is_null() {
         current_git["is_repo"] = previous["is_repo"].clone();
         preserved = true;
+    }
+    // Base HEAD retention must precede relationship comparison retention. The
+    // relationship marker and failed probe status expose the stale comparison.
+    if current_git["head"] == previous["head"] {
+        if let Some(current) = current_git.get_mut("relationships") {
+            preserved |= super::git_relationships::retain(current, previous_rel);
+        }
     }
     current_git["last_known_good_preserved"] = json!(preserved);
     if current_git["probe_results"].is_null() {
