@@ -1082,5 +1082,104 @@ mod git_reliability_04a_tests {
                 .unwrap()["git"]["is_repo"],
             true
         );
+        let state = get_observed_state(&db, "project", "fixture")
+            .unwrap()
+            .unwrap();
+        assert!(
+            state["git"]["dirty"].is_null(),
+            "nonrepository clean placeholder is inapplicable"
+        );
+        assert_ne!(state["git"]["last_known_good_preserved"], true);
+        assert!(
+            persist(
+                &db,
+                project("new-head", "healthy", json!(true)),
+                "2026-01-05T00:00:00Z"
+            )
+            .len()
+                == 1
+        );
+        assert_eq!(
+            get_observed_state(&db, "project", "fixture")
+                .unwrap()
+                .unwrap()["git"]["dirty"],
+            true
+        );
+    }
+
+    #[test]
+    fn c1_nonrepository_does_not_supply_failed_repository_subprobes() {
+        for probe in [
+            "branch",
+            "head",
+            "commit_time",
+            "remote",
+            "status",
+            "metadata",
+        ] {
+            let root = tempdir().unwrap();
+            let db = root.path().join("state.db");
+            initialize_database(&db).unwrap();
+            // Structural worktree metadata can exist even with negative Git detection.
+            let plain = json!({"name":"fixture","path":"/synthetic/fixture","classification":"project_directory","types":[],"git":{"is_repo":false,"probe_status":"not_a_repo","branch":null,"head":null,"last_commit_at":null,"remote":null,"dirty":false,"detached":false,"is_worktree":true,"git_dir":"/synthetic/old-git","common_dir":"/synthetic/old-common"}});
+            persist(&db, plain, "2026-01-01T00:00:00Z");
+            let mut current = project("new-head", "partial_probe_failed", json!(true));
+            current["git"]["probe_results"]["status"] = json!("verified");
+            current["git"]["probe_results"][probe] = json!("failed");
+            let fields: &[&str] = match probe {
+                "branch" => &["branch", "detached"],
+                "head" => &["head"],
+                "commit_time" => &["last_commit_at"],
+                "remote" => &["remote"],
+                "status" => &["dirty"],
+                "metadata" => &["git_dir", "common_dir"],
+                _ => unreachable!(),
+            };
+            for field in fields {
+                current["git"][*field] = Value::Null;
+            }
+            let expected = current.clone();
+            assert_eq!(persist(&db, current, "2026-01-02T00:00:00Z").len(), 1);
+            let state = get_observed_state(&db, "project", "fixture")
+                .unwrap()
+                .unwrap();
+            for field in fields {
+                assert!(state["git"][*field].is_null(), "{probe}: {field}");
+            }
+            for field in [
+                "branch",
+                "head",
+                "last_commit_at",
+                "remote",
+                "dirty",
+                "detached",
+                "is_worktree",
+            ] {
+                assert_eq!(
+                    state["git"][field], expected["git"][field],
+                    "successful or unknown {field}"
+                );
+            }
+            assert_ne!(state["git"]["last_known_good_preserved"], true, "{probe}");
+        }
+    }
+
+    #[test]
+    fn c1_preservation_marker_requires_retained_evidence() {
+        let root = tempdir().unwrap();
+        let db = root.path().join("state.db");
+        initialize_database(&db).unwrap();
+        let mut previous = project("first", "healthy", json!(true));
+        previous["git"]["remote"] = Value::Null;
+        previous["git"]["probe_results"]["remote"] = json!("not_configured");
+        persist(&db, previous.clone(), "2026-01-01T00:00:00Z");
+        previous["git"]["probe_status"] = json!("partial_probe_failed");
+        previous["git"]["probe_results"]["remote"] = json!("failed");
+        assert!(persist(&db, previous, "2026-01-02T00:00:00Z").is_empty());
+        let state = get_observed_state(&db, "project", "fixture")
+            .unwrap()
+            .unwrap();
+        assert!(state["git"]["remote"].is_null());
+        assert_ne!(state["git"]["last_known_good_preserved"], true);
     }
 }

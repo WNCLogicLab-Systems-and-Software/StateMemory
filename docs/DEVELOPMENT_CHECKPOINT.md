@@ -324,3 +324,13 @@ production access, network Git operation, deployment, remote publication, main
 merge, licensing or dependency change. Remote synchronization is reported from
 cached/previously observed refs only.03B-04B remains gated pending Chief review
 and owner acceptance.
+
+## Assignment 03B-04A-C1 corrective qualification
+
+- Owner-forwarded C1 authorizes only the narrow Git evidence applicability correction and local qualification. Protected parent `f417f118f8efec98abfeb16e791e9aef9bf583a4`, tree `d248d528066c8faf73562f7acc9fd5efe2912f53`; branch `develop/developer-preview`.
+- A verified negative predecessor remains available during failed repository detection. Newly positive repository detection now excludes the negative predecessor's repository-specific placeholders and metadata. Failed subprobes remain unknown; successful observations and genuine creation events survive. Preservation reporting requires non-null retained evidence.
+- Native persistence RED: three expected assertion failures (negative dirty/detached inheritance and inaccurate preservation marker). GREEN: 8 persistence tests, including six failed-subprobe cases, 10 collector tests, and 9 F05 reconciliation/projection tests. Original assertions preserved. Auxiliary independent corrective source review: no actionable severity findings; not Chief or owner acceptance.
+- Pre-freeze full verifier `v2/verification/20261203T162213Z`: `PASS=63 FAIL=0 SKIP=0`; 581 primary Rust executions, 156 Python tests plus 5 subtests; strict Clippy and formatting passed. Exact frozen corrective commit/tree and repeated full verification are bound in the separate C1 review package and validation receipt to avoid a self-referential commit identity.
+- Changed-source privacy preliminary scan: zero findings; cumulative scan: exactly 20 historical heuristics, zero exact private-value findings, zero allowlist use, zero unscanned artifacts. Repeat scans and original 20 disclosures are required in the final package. No allowlist expansion.
+- No shared authorization, identities, schemas, protocol versions, dependencies, production resources, demo vault, remote push, main merge, deployment, publication, license selection or 03B-04B changes. Sandbox user-systemd bus was unavailable: service status is unverified; production binary baseline is unchanged. All prior limitations and DP-01 through DP-17 dispositions remain as recorded above.
+- Local corrective qualification is separate from Chief of Staff review and final owner acceptance, which remain pending.

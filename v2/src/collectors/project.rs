@@ -826,6 +826,12 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
     else {
         return;
     };
+    // Negative repository evidence applies to failed detection, but its field
+    // placeholders are not evidence about a newly detected repository.
+    if current_git["is_repo"] == true && previous["is_repo"] != true {
+        return;
+    }
+    let mut preserved = false;
     let results = current_git
         .get("probe_results")
         .cloned()
@@ -849,15 +855,17 @@ pub fn merge_last_known_good_git(current_project: &mut Value, previous_project: 
             && (current_git.get(field).map_or(true, Value::is_null)
                 || (field == "detached" && results.is_null()))
         {
-            if let Some(value) = previous.get(field) {
+            if let Some(value) = previous.get(field).filter(|value| !value.is_null()) {
                 current_git[field] = value.clone();
+                preserved = true;
             }
         }
     }
     if current_git["is_repo"].is_null() {
         current_git["is_repo"] = previous["is_repo"].clone();
+        preserved = true;
     }
-    current_git["last_known_good_preserved"] = json!(true);
+    current_git["last_known_good_preserved"] = json!(preserved);
     if current_git["probe_results"].is_null() {
         if let Some(classification) = previous_project.get("classification") {
             current_project["classification"] = classification.clone();
