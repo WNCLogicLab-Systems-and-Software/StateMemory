@@ -347,3 +347,57 @@ and owner acceptance.
 - No production access, including read-only inspections; no network Git, observed-repository mutation outside disposable synthetic fixture setup, push, merge, deployment, publication, license/dependency/schema/protocol changes, additional roots, recursion or03B-05. Cached tracking refs only. Existing DP-01 through DP-17 dispositions and accepted limitations remain intact.
 
 - Final complete precommit verifier after the Clippy correction: `v2/verification/20261203T183638Z`, `PASS=63 FAIL=0 SKIP=0`;601 primary Rust executions and156 Python+5subtests. Full exact-commit verification,120-run receipts and candidate identity are bound in the final review package.
+
+## Assignment 03B-04B-C1 — local qualification, independent acceptance pending
+
+Owner-forwarded correction F-03B04B-CS01 starts from protected candidate
+`a26f4df4589fb9edbb196793d6bc36e37595c911`, tree
+`d3da7d48225d4d29c71c9a56fddaf7aee917eab1`. Previously reviewed 04B functionality
+remains satisfactory subject to this correction and its documented limits.
+
+Actual Rust collector RED reproduced synthetic promisor helper invocation for
+an unavailable tracking commit object. Positive control executed the harmless
+local marker helper. GREEN collector and transport-only controls leave the
+marker absent and repository bytes unchanged. Missing-object counts stay null;
+compatible prior comparison counts remain explicitly retained with current
+failed/unavailable status. Local present objects and shallow behavior pass.
+
+Shared bounded Git dispatch now sets --no-lazy-fetch, GIT_NO_LAZY_FETCH=1,
+protocol.allow=never, empty GIT_ALLOW_PROTOCOL and GIT_PROTOCOL_FROM_USER=0.
+Unsupported global option fails before collector command execution. Installed
+Git 2.53.0 is locally qualified; other real builds require qualification.
+Descriptor pinning, config/BOM/filter/include preflight and bounded subprocess
+execution are unchanged. No complete subprocess/filesystem sandbox is claimed.
+Existing concurrent metadata/config/ref limitations remain.
+
+Collection option documentation distinguishes disabled collection, retained
+relationship evidence and ordinary visibility, and existing Developer-profile
+revocation. No shared policy/authorization or historical-retention behavior
+changed; the assignment therefore does not require another120-run campaign.
+Prior120 receipts remain prior04B evidence and are not rebound to this candidate.
+
+Focused native collector tests: five corrective tests PASS; shared collector
+unit controls15PASS; existing BOM/filter/include4PASS, bounded-process18PASS,
+Git reliability10PASS, relationship14PASS in focused execution. One initial
+test compile error and one invalid unsupported-Git metadata-identity expectation
+were corrected and preserved as superseded development evidence. Filesystem
+identity observation remains independent of unavailable Git execution.
+
+Fresh read-only corrective source review identified the same unsupported-test
+expectation issue; final reviewed source has no remaining actionable findings.
+This auxiliary source review did not independently execute tests or establish
+Chief/owner acceptance. Reviewed implementation/test hashes are packaged.
+
+Prefreeze full native verifier `v2/verification/20261204T004303Z`:
+63PASS/0FAIL/0SKIP,606primary Rust executions,156Python tests+5subtests.
+Raw Rust result-line sum614 excludes8nested receipts already counted in parent
+suites. All existing20named04B regressions pass. Strict Clippy, frozen Python
+parity, BOM/filter/include, containment and dirty-submodule controls pass.
+Only this checkpoint documentation was appended after that prefreeze run;
+complete exact-commit qualification and candidate identities travel in the
+separate final validation receipt and focused corrective review archive.
+
+No production access, real network operation, push, merge, deployment,
+publication, dependency/schema/license change or03B-05 work. No finding or
+DP-01..DP-17 disposition is independently closed here. Chief review and final
+owner acceptance remain separate gates;03B-05 remains gated.

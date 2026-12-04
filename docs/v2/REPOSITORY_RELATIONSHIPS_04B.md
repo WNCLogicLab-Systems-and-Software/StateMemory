@@ -30,3 +30,42 @@ No production access (including read-only inspection), remote Git, observed-repo
 Set `provenance.repository_relationships` to `true` in an explicitly authorized Developer configuration to collect this optional intelligence. Missing/false preserves the existing Python/Rust presentation and six-field Git compatibility. Invalid non-boolean values fail config loading. This is a collection option within the existing Developer profile and roots, never a consent grant. Source-byte policy checks and admission remain unchanged. Public direct collector helpers exercise the relationship-enabled implementation for synthetic/source consumers. Preview/query extensions read retained enabled evidence and do not rescan arbitrary projects.
 
 When identity or branch evidence becomes unavailable, there is no asserted relationship continuity: fields stay unavailable. Event comparison ignores that unavailable relationship on failure and recovery; real verified branch/HEAD changes still produce the existing Git events. Counts retained after a failed HEAD comparison bind the retained HEAD and are marked retained under an unchanged conservative envelope clock. Target/branch/repository/worktree changes prevent inappropriate retention.
+
+
+## 03B-04B-C1 strictly local object resolution
+Every command at the shared Git boundary uses `--no-lazy-fetch` and
+`GIT_NO_LAZY_FETCH=1`, plus `protocol.allow=never`, an empty
+`GIT_ALLOW_PROTOCOL` allowlist and `GIT_PROTOCOL_FROM_USER=0`. The empty
+allowlist denies all built-in and external transports even when repository
+configuration explicitly allows one. Git must recognize `--no-lazy-fetch`
+(introduced upstream in 2.45); older builds reject the global option before
+executing a collector command and Git evidence becomes unavailable. No version
+string is treated as proof of enforcement. Qualification exercises the actual
+collector on installed Git with a promisor repository and a harmless local
+helper, including an executable positive control and transport-only control
+that strips both lazy-fetch switches. Other Git builds require equivalent
+qualification before support is claimed. Bounded execution, descriptor pinning
+and include/filter/alternate-store preflight remain in place.
+
+Missing local objects leave comparison counts null and comparison status
+unavailable. A compatible previous comparison can remain with `retained=true`,
+the current failed probe/comparison status and the existing stale whole-row
+clock. This does not verify zero divergence or remote-server state. Collection
+must not fetch objects or write repository state. This is transport denial at
+the Git boundary, not a complete subprocess or filesystem sandbox; the prior
+concurrent metadata/configuration limitation remains.
+
+### Collection option and retained visibility
+`provenance.repository_relationships` is an optional collection switch within
+the existing Developer profile. `false` or omission stops new relationship
+collection; it does not grant consent, revoke the Developer profile, delete
+historical SQLite evidence, or retroactively erase previously collected
+relationships. Existing retained relationship evidence can remain visible
+through ordinary evidence queries while the Developer profile is authorized;
+legacy presentation on a new collection without relationship data has no
+invented extension. Normal provenance/freshness rules still apply to retained
+evidence. No separate privacy policy or historical-retention rule is added.
+Revoking/disabling the Developer profile uses the existing shared authorization
+and visibility rules: retained rows stay in SQLite but ordinary exports, IPC,
+Computer Map and views exclude them unless historical visibility is explicitly
+requested. The collection option is not a substitute for profile revocation.

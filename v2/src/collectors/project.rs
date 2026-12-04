@@ -345,6 +345,11 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
         .args([
             "--no-pager",
             "--no-optional-locks",
+            // Unknown global options fail before command dispatch on older Git.
+            // Keep transport denial independent of advisory lazy-fetch support.
+            "--no-lazy-fetch",
+            "-c",
+            "protocol.allow=never",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -362,6 +367,11 @@ pub fn git_probe_authorized(path: &Path, arguments: &[&str], roots: &[&Path]) ->
         ))
         .args(arguments)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Empty allowlist denies every built-in and external transport, even
+        // when repository protocol.<name>.allow is always. Override inheritance.
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_PROTOCOL_FROM_USER", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
