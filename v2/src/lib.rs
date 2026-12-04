@@ -113,3 +113,5 @@ mod tests {
 }
 
 pub mod source_capture;
+
+mod hardware_observation;

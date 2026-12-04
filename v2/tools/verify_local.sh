@@ -24,6 +24,26 @@ export STATEMEMORY_PROJECTS_ROOT="$TMP/default-projects"
 # Existing unit tests change process-wide environment variables. Serial test
 # scheduling avoids those races; tests' internal thread/process races still run.
 export RUST_TEST_THREADS=1
+# Every default Core entry point uses disposable fixture sources. Never sample
+# the owner's live hardware or service/session state during qualification.
+export STATEMEMORY_CORE_FIXTURE_ROOT="$TMP/core-sources"
+python3 - "$STATEMEMORY_CORE_FIXTURE_ROOT" <<'PYHARDWARE'
+from pathlib import Path
+import sys
+r=Path(sys.argv[1])
+def put(p,v):
+ p=r/p;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(v)
+put('etc/os-release','ID=fixture\nVERSION_ID=1\nPRETTY_NAME=Synthetic Linux\n')
+put('proc/sys/kernel/osrelease','1.0-fixture\n')
+put('proc/sys/kernel/random/boot_id','00000000-0000-0000-0000-000000000000\n')
+put('proc/cpuinfo','processor: 0\nmodel name: Synthetic CPU\nphysical id: 0\ncore id: 0\nflags: sse2\n')
+put('proc/meminfo','MemTotal: 1024 kB\n')
+put('sys/class/dmi/id/sys_vendor','Fixture\n')
+put('proc/self/mountinfo','')
+for p in ['sys/block','sys/class/drm','sys/class/net','sys/class/power_supply','sys/class/thermal','sys/class/sound','sys/class/input','sys/bus/usb/devices','proc/pressure']:
+ (r/p).mkdir(parents=True,exist_ok=True)
+PYHARDWARE
+
 cat >"$TMP/verify-config.json" <<'EOF'
 {
   "profiles": ["core", "developer", "gaming", "ai", "personal-desktop", "work"],

@@ -549,17 +549,18 @@ pub fn list_v2_states(
 }
 
 pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
-    list_all_v2_states_projection(database_path, false)
+    list_all_v2_states_projection(database_path, false, None)
 }
 
 /// Ordinary projection; never use for collector comparisons or historical inspection.
 pub fn list_ordinary_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
-    list_all_v2_states_projection(database_path, true)
+    list_all_v2_states_projection(database_path, true, None)
 }
 
 fn list_all_v2_states_projection(
     database_path: &Path,
     ordinary: bool,
+    profiles: Option<&[Profile]>,
 ) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "v2_states", "attribution_status")?;
@@ -581,12 +582,31 @@ fn list_all_v2_states_projection(
     };
     let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map([], |row| {
-        decode_v2_state_row_projection(row, has_attr, ordinary)
+        if let Some(profiles) = profiles {
+            let state_type: String = row.get(0)?;
+            let classified = classify_v2_state(&state_type);
+            let attr = if has_attr {
+                let p: Option<String> = row.get(7)?;
+                let s: Option<String> = row.get(8)?;
+                Attribution::from_db_fields(p.as_deref(), s.as_deref())
+            } else {
+                classified
+            };
+            if !attr.is_visible_in_ordinary_view(profiles)
+                || attr != classified
+                || !crate::profile::is_state_authorized(profiles, &state_type)
+            {
+                return Ok(None);
+            }
+        }
+        decode_v2_state_row_projection(row, has_attr, ordinary).map(Some)
     })?;
 
     let mut result = Vec::new();
     for row in rows {
-        result.push(row?);
+        if let Some(row) = row? {
+            result.push(row);
+        }
     }
     Ok(result)
 }
@@ -627,6 +647,8 @@ fn decode_v2_state_row_projection(
     } else {
         classify_v2_state(&state_type)
     };
+    let hardware_qualified = crate::hardware_observation::is_hardware(&state_type)
+        && state.get("hardware_observation").is_some();
     Ok(V2StateRecord {
         state_type,
         subject: row.get(1)?,
@@ -634,7 +656,11 @@ fn decode_v2_state_row_projection(
         state,
         first_observed_at: first_observed_at.or_else(|| Some(observed_at.clone())),
         last_changed_at: last_changed_at.or_else(|| Some(observed_at.clone())),
-        last_verified_at: last_verified_at.or(Some(observed_at)),
+        last_verified_at: if hardware_qualified {
+            last_verified_at
+        } else {
+            last_verified_at.or(Some(observed_at))
+        },
         attribution,
     })
 }
@@ -701,6 +727,33 @@ pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, S
 pub struct V2EvidenceRecords {
     pub states: Vec<V2StateRecord>,
     pub coverage: Vec<V2CoverageRecord>,
+}
+
+/// Existing projection compatibility: current schemas use the bounded scoped
+/// transaction; legacy read-only schemas keep their clocks and filter metadata
+/// before decoding JSON, without migration or hidden-payload interference.
+pub(crate) fn scoped_projection_records(
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<V2EvidenceRecords, StorageError> {
+    let connection = open_database_read_only(database_path)?;
+    let version: Option<i64> =
+        connection.query_row("SELECT MAX(version) FROM v2_schema_version", [], |r| {
+            r.get(0)
+        })?;
+    if matches!(version, Some(1..=3)) {
+        let states = list_all_v2_states_projection(database_path, true, Some(profiles))?;
+        let coverage = list_ordinary_v2_coverage(database_path)?
+            .into_iter()
+            .filter(|r| {
+                r.attribution.is_visible_in_ordinary_view(profiles)
+                    && crate::profile::is_collector_authorized(profiles, &r.collector_id)
+            })
+            .collect();
+        Ok(V2EvidenceRecords { states, coverage })
+    } else {
+        read_scoped_v2_evidence(database_path, profiles)
+    }
 }
 
 /// Read an already-authorized ordinary scope in one read-only transaction.

@@ -44,6 +44,9 @@ pub struct CorePaths {
 
 impl Default for CorePaths {
     fn default() -> Self {
+        if let Some(root) = isolated_fixture_root() {
+            return Self::under(&root);
+        }
         Self {
             os_release: PathBuf::from("/etc/os-release"),
             kernel_release: PathBuf::from("/proc/sys/kernel/osrelease"),
@@ -62,6 +65,45 @@ impl Default for CorePaths {
             mountinfo: PathBuf::from("/proc/self/mountinfo"),
             pressure_root: PathBuf::from("/proc/pressure"),
         }
+    }
+}
+
+/// Explicit synthetic paths; this constructor never discovers a root.
+impl CorePaths {
+    pub fn under(root: &Path) -> Self {
+        Self {
+            os_release: root.join("etc/os-release"),
+            kernel_release: root.join("proc/sys/kernel/osrelease"),
+            boot_id: root.join("proc/sys/kernel/random/boot_id"),
+            cpuinfo: root.join("proc/cpuinfo"),
+            meminfo: root.join("proc/meminfo"),
+            dmi_root: root.join("sys/class/dmi/id"),
+            block_root: root.join("sys/block"),
+            drm_root: root.join("sys/class/drm"),
+            net_root: root.join("sys/class/net"),
+            power_root: root.join("sys/class/power_supply"),
+            thermal_root: root.join("sys/class/thermal"),
+            sound_root: root.join("sys/class/sound"),
+            input_root: root.join("sys/class/input"),
+            usb_root: root.join("sys/bus/usb/devices"),
+            mountinfo: root.join("proc/self/mountinfo"),
+            pressure_root: root.join("proc/pressure"),
+        }
+    }
+}
+fn isolated_fixture_root() -> Option<PathBuf> {
+    let root = std::env::var_os("STATEMEMORY_CORE_FIXTURE_ROOT")?;
+    // A requested fixture can never fall back to workstation sources, even if
+    // a test clears a guard. Invalid roots point to a fixed unavailable subtree.
+    let root = PathBuf::from(root);
+    if std::env::var("STATEMEMORY_DEV").as_deref() == Ok("1")
+        && std::env::var("STATEMEMORY_ISOLATED").as_deref() == Ok("1")
+        && root.is_absolute()
+        && crate::source_capture::validate_directory(&root, Path::new("")).is_ok()
+    {
+        Some(root)
+    } else {
+        Some(PathBuf::from("/nonexistent-statememory-fixture"))
     }
 }
 
@@ -87,7 +129,23 @@ pub fn collect_core_preview_guarded(
         if !guard() {
             break;
         }
-        results.push(collector());
+        if isolated_fixture_root().is_some() {
+            // Synthetic preview retains all result groups without querying live
+            // desktop/service state. No source observation is claimed.
+            let id = match results.len() {
+                13 => "core-desktop-session",
+                14 => "core-user-services",
+                _ => "core-system-services",
+            };
+            results.push(CoreCollectorResult {
+                collector_id: id.into(),
+                complete: false,
+                status: Some("fixture-source-unsupported".into()),
+                evidence: vec![],
+            });
+        } else {
+            results.push(collector());
+        }
     }
     results
 }
@@ -175,228 +233,15 @@ pub fn collect_os_kernel(paths: &CorePaths) -> CoreCollectorResult {
 }
 
 pub fn collect_hardware(paths: &CorePaths) -> CoreCollectorResult {
-    let mut state = Map::new();
-    let mut missing = Vec::new();
-
-    for (field, file) in [
-        ("system_vendor", "sys_vendor"),
-        ("product_name", "product_name"),
-        ("product_version", "product_version"),
-        ("board_name", "board_name"),
-        ("bios_vendor", "bios_vendor"),
-        ("bios_version", "bios_version"),
-    ] {
-        if let Some(value) = read_trimmed(&paths.dmi_root.join(file)) {
-            state.insert(field.to_owned(), Value::String(value));
-        }
-    }
-
-    match fs::read_to_string(&paths.cpuinfo) {
-        Ok(text) => {
-            let (model, logical_processors) = parse_cpuinfo(&text);
-            if let Some(model) = model {
-                state.insert("cpu_model".to_owned(), Value::String(model));
-            }
-            state.insert(
-                "logical_processors".to_owned(),
-                Value::Number(logical_processors.into()),
-            );
-        }
-        Err(_) => missing.push("cpuinfo"),
-    }
-
-    match fs::read_to_string(&paths.meminfo) {
-        Ok(text) => {
-            if let Some(total_kib) = parse_mem_total_kib(&text) {
-                state.insert(
-                    "memory_total_kib".to_owned(),
-                    Value::Number(total_kib.into()),
-                );
-            } else {
-                missing.push("mem-total");
-            }
-        }
-        Err(_) => missing.push("meminfo"),
-    }
-
-    if !paths.dmi_root.is_dir() {
-        missing.push("dmi");
-    }
-
-    CoreCollectorResult {
-        collector_id: "core-hardware".to_owned(),
-        complete: missing.is_empty(),
-        status: partial_status(&missing),
-        evidence: if state.is_empty() {
-            Vec::new()
-        } else {
-            vec![CoreEvidence {
-                subject: "system:hardware".to_owned(),
-                state: Value::Object(state),
-            }]
-        },
-    }
+    super::hardware::hardware(paths)
 }
 
 pub fn collect_storage(paths: &CorePaths) -> CoreCollectorResult {
-    let entries = match fs::read_dir(&paths.block_root) {
-        Ok(entries) => entries,
-        Err(_) => {
-            return CoreCollectorResult {
-                collector_id: "core-storage".to_owned(),
-                complete: false,
-                status: Some("block-root-unavailable".to_owned()),
-                evidence: Vec::new(),
-            }
-        }
-    };
-
-    let mut evidence = Vec::new();
-    let mut partial = false;
-
-    let mut devices = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| include_block_device(path))
-        .collect::<Vec<_>>();
-    devices.sort();
-
-    for device in devices {
-        let Some(name) = device.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-
-        let mut state = Map::new();
-        state.insert("name".to_owned(), Value::String(name.to_owned()));
-
-        for (field, file) in [
-            ("removable", "removable"),
-            ("rotational", "queue/rotational"),
-        ] {
-            match read_trimmed(&device.join(file)).and_then(|value| parse_bool01(&value)) {
-                Some(value) => {
-                    state.insert(field.to_owned(), Value::Bool(value));
-                }
-                None => partial = true,
-            }
-        }
-
-        match read_trimmed(&device.join("size")).and_then(|value| value.parse::<u64>().ok()) {
-            Some(sectors) => {
-                state.insert("size_sectors_512".to_owned(), Value::Number(sectors.into()));
-                if let Some(bytes) = sectors.checked_mul(512) {
-                    state.insert("size_bytes".to_owned(), Value::Number(bytes.into()));
-                }
-            }
-            None => partial = true,
-        }
-
-        for (field, file) in [("vendor", "device/vendor"), ("model", "device/model")] {
-            if let Some(value) = read_trimmed(&device.join(file)) {
-                state.insert(field.to_owned(), Value::String(value));
-            }
-        }
-
-        evidence.push(CoreEvidence {
-            subject: format!("storage:{name}"),
-            state: Value::Object(state),
-        });
-    }
-
-    CoreCollectorResult {
-        collector_id: "core-storage".to_owned(),
-        complete: !partial,
-        status: if partial {
-            Some("partial-device-metadata".to_owned())
-        } else {
-            None
-        },
-        evidence,
-    }
+    super::hardware::storage(paths)
 }
 
 pub fn collect_graphics(paths: &CorePaths) -> CoreCollectorResult {
-    let entries = match fs::read_dir(&paths.drm_root) {
-        Ok(entries) => entries,
-        Err(_) => {
-            return CoreCollectorResult {
-                collector_id: "core-graphics".to_owned(),
-                complete: false,
-                status: Some("drm-root-unavailable".to_owned()),
-                evidence: Vec::new(),
-            }
-        }
-    };
-
-    let mut cards = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|value| value.to_str())
-                .is_some_and(is_drm_card_name)
-        })
-        .collect::<Vec<_>>();
-    cards.sort();
-
-    let mut evidence = Vec::new();
-    let mut partial = false;
-
-    for card in &cards {
-        let Some(name) = card.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        let device_root = card.join("device");
-        let mut state = Map::new();
-        state.insert("name".to_owned(), Value::String(name.to_owned()));
-
-        for (field, file) in [
-            ("vendor_id", "vendor"),
-            ("device_id", "device"),
-            ("subsystem_vendor_id", "subsystem_vendor"),
-            ("subsystem_device_id", "subsystem_device"),
-        ] {
-            match read_trimmed(&device_root.join(file)) {
-                Some(value) => {
-                    state.insert(field.to_owned(), Value::String(value));
-                }
-                None if matches!(field, "vendor_id" | "device_id") => partial = true,
-                None => {}
-            }
-        }
-
-        let driver = symlink_basename(&device_root.join("driver"));
-        state.insert("driver_bound".to_owned(), Value::Bool(driver.is_some()));
-        state.insert(
-            "driver".to_owned(),
-            driver.map(Value::String).unwrap_or(Value::Null),
-        );
-        let render_count = count_card_render_nodes(card, &paths.drm_root, cards.len());
-        state.insert(
-            "render_node_present".to_owned(),
-            Value::Bool(render_count > 0),
-        );
-        state.insert(
-            "render_node_count".to_owned(),
-            Value::Number((render_count as u64).into()),
-        );
-
-        evidence.push(CoreEvidence {
-            subject: format!("graphics:{name}"),
-            state: Value::Object(state),
-        });
-    }
-
-    CoreCollectorResult {
-        collector_id: "core-graphics".to_owned(),
-        complete: !partial,
-        status: if partial {
-            Some("partial-device-metadata".to_owned())
-        } else {
-            None
-        },
-        evidence,
-    }
+    super::hardware::graphics(paths)
 }
 
 pub fn collect_displays(paths: &CorePaths) -> CoreCollectorResult {
@@ -1314,53 +1159,6 @@ fn parse_os_release(text: &str) -> std::collections::BTreeMap<String, String> {
     values
 }
 
-fn parse_cpuinfo(text: &str) -> (Option<String>, u64) {
-    let mut model = None;
-    let mut logical_processors = 0_u64;
-
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
-        if key == "processor" {
-            logical_processors += 1;
-        }
-        if model.is_none()
-            && matches!(key, "model name" | "Hardware" | "Processor")
-            && !value.is_empty()
-        {
-            model = Some(value.to_owned());
-        }
-    }
-
-    (model, logical_processors)
-}
-
-fn parse_mem_total_kib(text: &str) -> Option<u64> {
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        if key.trim() != "MemTotal" {
-            continue;
-        }
-        return value
-            .split_whitespace()
-            .next()
-            .and_then(|value| value.parse::<u64>().ok());
-    }
-    None
-}
-
-fn include_block_device(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    !(name.starts_with("loop") || name.starts_with("ram"))
-}
-
 fn bounded_identity_value(value: &str, max_chars: usize) -> Option<String> {
     let value = value.trim();
     if value.is_empty()
@@ -1417,76 +1215,18 @@ fn safe_systemd_unit_name(value: &str) -> bool {
             || value.ends_with(".target"))
 }
 
-fn is_drm_card_name(name: &str) -> bool {
+pub(super) fn is_drm_card_name(name: &str) -> bool {
     let Some(suffix) = name.strip_prefix("card") else {
         return false;
     };
     !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn is_drm_render_node_name(name: &str) -> bool {
+pub(super) fn is_drm_render_node_name(name: &str) -> bool {
     let Some(suffix) = name.strip_prefix("renderD") else {
         return false;
     };
     !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn count_card_render_nodes(card: &Path, drm_root: &Path, card_count: usize) -> usize {
-    let device_drm = card.join("device/drm");
-    if let Ok(entries) = fs::read_dir(&device_drm) {
-        let count = entries
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(is_drm_render_node_name)
-            })
-            .count();
-        if count > 0 {
-            return count;
-        }
-    }
-
-    if let (Ok(card_dev), Ok(entries)) = (
-        fs::canonicalize(card.join("device")),
-        fs::read_dir(drm_root),
-    ) {
-        let count = entries
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                let name = entry.file_name();
-                let is_render = name.to_str().is_some_and(is_drm_render_node_name);
-                if !is_render {
-                    return false;
-                }
-                if let Ok(render_dev) = fs::canonicalize(entry.path().join("device")) {
-                    render_dev == card_dev
-                } else {
-                    false
-                }
-            })
-            .count();
-        if count > 0 {
-            return count;
-        }
-    }
-
-    if card_count == 1 {
-        if let Ok(entries) = fs::read_dir(drm_root) {
-            return entries
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(is_drm_render_node_name)
-                })
-                .count();
-        }
-    }
-
-    0
 }
 
 fn symlink_basename(path: &Path) -> Option<String> {

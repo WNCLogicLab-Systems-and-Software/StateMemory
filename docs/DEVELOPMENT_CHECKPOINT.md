@@ -401,3 +401,72 @@ No production access, real network operation, push, merge, deployment,
 publication, dependency/schema/license change or03B-05 work. No finding or
 DP-01..DP-17 disposition is independently closed here. Chief review and final
 owner acceptance remain separate gates;03B-05 remains gated.
+
+## 03B-04B/C1 accepted disposition; 03B-05 owner authorization
+
+The forwarded owner/Chief assignment accepts03B-04B and03B-04B-C1 with documented
+limitations at88c5599cb54e722be649ac62714de9c534e32806,
+treeb4941d74d150369b1d7f1de116ca650668410f80. Supplied acceptance confirms
+63verifier gates,606primary Rust executions,156Python tests+5subtests,
+157corrective package checksums,136screened evidence hashes and25new/carried
+named regressions. Strictly local Git correction and independent corrective
+source review are accepted. This append-only record preserves all historical
+qualification records and limitations.03B-05 hardware intelligence and F07
+correction only are authorized;03B-06 and later remain gated. No production
+access or live owner hardware inspection is authorized.
+
+## 03B-05 hardware intelligence candidate — local synthetic qualification
+
+F07 reproduced with synthetic sources: readable empty CPU/DMI falsely passed
+completeness; failed memory observation dropped known capacity. Narrow hardware
+extensions preserve the original three Core collector IDs and historical
+subjects, existing schema/protocol, frozen Python and policy architecture.
+Bounded fixed proc/sys metadata now supplies explicit source/absence/error
+states, CPU topology/capability facts, OS-visible memory, non-unique platform
+fields, graphics/driver/conditional dedicated VRAM and storage/partition roles.
+Conservative opaque location/namespace references do not claim physical identity.
+Applicable last-good fields and whole-row verification clocks survive failures;
+independent confirmed changes remain detectable. Scoped existing interfaces and
+manifest-owned Hardware Markdown/JSON views expose status and retained evidence.
+See docs/v2/HARDWARE_05_CONTRACT.md for source limits and unsupported capabilities.
+
+Independent scoped source review found and resolved enumeration replacement,
+shared-anchor references, retained-field coverage, unresolved render mapping,
+namespace loss and device-anchor loss/partition relationship defects. Final
+source-only review has no remaining actionable findings; it did not run tests
+or establish Chief/owner acceptance. Native anchor RED reproduced two false
+change events; GREEN failure and recovery produce none. All32hardware integration
+and2bounded-inventory unit regressions pass. All30required scenario groups map
+to named tests or an explicit unsupported capability; integrated/discrete GPU
+classification is unsupported and is never inferred.
+
+Prefreeze full verifier v2/verification/20261204T031555Z:
+63PASS/0FAIL/0SKIP,640primary Rust executions,156Python tests+5subtests.
+Raw result-line sum648 includes8nested child receipts already counted in parent
+suites. All25prior04B/C1 named regressions pass. Original resident30+disabled5+
+malformed5 isolated authorization repetitions:40PASS/0FAIL. Shared authorization,
+consent/profile source and original assertions remain unchanged. No120escalation
+required. Final source hashes bind repetitions to the frozen candidate.
+
+Two failed full verifiers are retained:030133Z(60PASS/3FAIL) and030550Z(62PASS/
+1FAIL), corrected through separate hardware projection metrics/empty rendering,
+formatting and read-only legacy metadata-before-decode compatibility. Original
+assertions were preserved. Earlier focused compile/sandbox failures, a protected
+default CLI refusal before collection, RED/GREEN and superseded40run evidence
+remain audit evidence. The verifier now directs all default Core collection to
+disposable synthetic sources under both original isolation guards; no live owner
+hardware is used for qualification.
+
+Privacy disposition:20previously disclosed historical heuristics plus3newly
+scoped pre-existing fixture lines in generated_cleanup.rs;0newly introduced,
+0exact,0unscanned. No sanitization or allowlist expansion. Changed-source FAIL3
+and cumulative FAIL23 are distinct from screened review-package readiness.
+Historical full checkpoint/generated_cleanup copies are excluded with exact
+Git identities and narrow diff. Public distribution remains unauthorized.
+
+This is local synthetic qualification only. Final exact-commit qualification,
+commit/tree identities, source review hashes, package manifest and separate
+archive validation receipt accompany StateMemory-03B-05-review.zip. No production
+access, live hardware inventory, device actions, privileges, Git network, push,
+merge, installation, publication, licensing, dependency/schema/protocol changes
+or03B-06 work. Chief review and owner acceptance remain pending;03B-06 gated.

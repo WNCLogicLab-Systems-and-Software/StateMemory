@@ -206,6 +206,8 @@ pub fn prune_disabled_profile_views_with_report(
     if !enabled_profiles.contains(&crate::profile::Profile::Core) {
         for rel in [
             "Systems/Kubuntu Workstation.md",
+            "Systems/Hardware.md",
+            "Systems/hardware.json",
             "Systems/System Provenance.md",
             "Systems/Setup History.md",
             "Start Here.md",

@@ -270,6 +270,18 @@ pub fn refresh_visibility_projections(
             observed_at,
             Some(&config.profiles),
         );
+        let hardware =
+            crate::obsidian_semantics::render_hardware_inventory_views_safely_with_profiles(
+                &config.generated_root,
+                &config.database_path,
+                observed_at,
+                Some(&config.profiles),
+            );
+        if hardware.status == "failed" {
+            return Err(ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            });
+        }
         if semantic.status != "healthy" {
             return Err(ReconcileError {
                 code: "visibility_projection_refresh_failed",
@@ -565,7 +577,7 @@ where
     }
 
     verify_operation_policy(config, authorizer, observed_at, true)?;
-    let core = if authorizer.authorize(CollectorId::CoreHardware).is_ok() {
+    let mut core = if authorizer.authorize(CollectorId::CoreHardware).is_ok() {
         let before = visible_revision_before(database_path, &config.profiles);
         match core_runner(database_path, observed_at) {
             Ok(result) => AdapterOutcome::healthy(scoped_adapter_metrics(
@@ -762,6 +774,15 @@ where
             Some(&config.profiles),
         )
     };
+    let hardware = crate::obsidian_semantics::render_hardware_inventory_views_safely_with_profiles(
+        &config.generated_root,
+        database_path,
+        observed_at,
+        Some(&config.profiles),
+    );
+    if let Some(metrics) = core.metrics.as_mut().and_then(Value::as_object_mut) {
+        metrics.insert("hardware_projection".into(),json!({"status":hardware.status,"generated_files":hardware.generated_files,"touched_files":hardware.touched_files}));
+    }
     let cleanup_report = crate::generated_cleanup::prune_disabled_profile_views_with_report(
         &config.generated_root,
         &config.profiles,

@@ -10,3 +10,5 @@ pub mod local_ai;
 pub mod toolchain;
 
 pub mod git_relationships;
+
+pub(crate) mod hardware;

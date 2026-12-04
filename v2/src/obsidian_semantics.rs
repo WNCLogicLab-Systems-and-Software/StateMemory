@@ -644,6 +644,82 @@ fn render_reconciliation_semantic_views(
     })
 }
 
+pub fn render_hardware_inventory_views_safely_with_profiles(
+    generated_root: &Path,
+    database_path: &Path,
+    observed_at: &str,
+    profiles: Option<&[Profile]>,
+) -> ReconciliationSemanticResult {
+    if profiles.is_some_and(|p| !p.contains(&Profile::Core)) {
+        return ReconciliationSemanticResult {
+            status: "disabled",
+            generated_files: 0,
+            touched_files: 0,
+        };
+    }
+    let result = (|| -> Result<ReconciliationSemanticResult, SemanticViewError> {
+        let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
+        let mut touched = Vec::new();
+        let mut generated_files = 0;
+        if profiles.map(|p| p.contains(&Profile::Core)).unwrap_or(true) {
+            let records =
+                crate::v2_storage::scoped_projection_records(database_path, &[Profile::Core])?;
+            let hardware:Vec<_>=records.states.into_iter().filter(|r|crate::hardware_observation::is_hardware(&r.state_type)).map(|r|serde_json::json!({"state_type":r.state_type,"subject":r.subject,"observed_at":r.observed_at,"first_observed_at":r.first_observed_at,"last_changed_at":r.last_changed_at,"last_verified_at":r.last_verified_at,"state":r.state})).collect();
+            let hardware_coverage:Vec<_>=records.coverage.into_iter().filter(|r|crate::hardware_observation::is_hardware(&r.collector_id)).map(|r|serde_json::json!({"collector_id":r.collector_id,"status":r.coverage_status,"last_success_at":r.last_success_at,"last_attempt_at":r.last_attempt_at,"reason_code":r.reason_code})).collect();
+            if !hardware.is_empty() || !hardware_coverage.is_empty() {
+                let payload = serde_json::json!({"generated_at":observed_at,"states":hardware,"coverage":hardware_coverage});
+                let serialized = serde_json::to_string_pretty(&payload)
+                    .map_err(|_| std::io::Error::other("hardware-view-serialization"))?;
+                let body=format!("# Hardware inventory\n\n[[Generated/Systems/Kubuntu Workstation|Workstation]]\n\nCore structural evidence. Retained fields and incomplete source status are explicit. Capacity is reported per device; partition and logical capacities are not additive. Opaque references identify observed topology, not permanent physical identity.\n\n```json\n{serialized}\n```\n");
+                if write_owned_semantic_page(
+                    &mut session,
+                    generated_root,
+                    &generated_root.join("Systems/Hardware.md"),
+                    Frontmatter {
+                        semantic_type: Some(SemanticType::Workstation),
+                        observed_at,
+                        id: Some("core-hardware-inventory"),
+                        domain: Some("core"),
+                        ..Frontmatter::default()
+                    },
+                    &body,
+                    &mut touched,
+                )? {
+                    generated_files += 1;
+                }
+                let path = Path::new("Systems/hardware.json");
+                let outcome = session
+                    .stage_file(
+                        path,
+                        serialized.as_bytes(),
+                        "core-hardware-inventory",
+                        "core",
+                        observed_at,
+                        false,
+                    )
+                    .map_err(std::io::Error::from)?;
+                if outcome.is_managed() {
+                    touched.push(generated_root.join(path));
+                    if outcome == WriteOutcome::Written {
+                        generated_files += 1;
+                    }
+                }
+            }
+        }
+
+        let conflicts = session.commit().map_err(std::io::Error::from)?;
+        if !conflicts.is_empty() {
+            return Ok(ReconciliationSemanticResult::failed());
+        }
+        Ok(ReconciliationSemanticResult {
+            status: "healthy",
+            generated_files,
+            touched_files: touched.len(),
+        })
+    })();
+    result.unwrap_or_else(|_| ReconciliationSemanticResult::failed())
+}
+
 fn write_owned_semantic_page(
     session: &mut GeneratedSession,
     generated_root: &Path,

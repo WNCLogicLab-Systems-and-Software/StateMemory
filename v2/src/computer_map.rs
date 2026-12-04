@@ -70,12 +70,23 @@ pub fn build_computer_map_with_options(
     let has_v2_states = table_exists(database_path, "v2_states")?;
     let has_v2_coverage = table_exists(database_path, "v2_collector_coverage")?;
 
-    let v2_states = if has_v2_states {
+    let scoped_v2 = if has_v2_states {
+        active_profiles
+            .map(|p| crate::v2_storage::scoped_projection_records(database_path, p))
+            .transpose()?
+    } else {
+        None
+    };
+    let v2_states = if let Some(records) = scoped_v2.as_ref() {
+        records.states.clone()
+    } else if has_v2_states {
         list_ordinary_v2_states(database_path)?
     } else {
         Vec::new()
     };
-    let v2_coverage: Vec<_> = if has_v2_coverage {
+    let v2_coverage: Vec<_> = if let Some(records) = scoped_v2 {
+        records.coverage
+    } else if has_v2_coverage {
         list_ordinary_v2_coverage(database_path)?
             .into_iter()
             .filter(|record| {

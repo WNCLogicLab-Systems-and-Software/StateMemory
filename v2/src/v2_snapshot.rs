@@ -74,8 +74,21 @@ pub fn build_v2_snapshot_with_profiles(
     generated_at: &str,
     active_profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<Value, V2SnapshotError> {
+    let scoped = active_profiles
+        .map(|p| crate::v2_storage::scoped_projection_records(database_path, p))
+        .transpose()?;
+    let states = if let Some(r) = scoped.as_ref() {
+        r.states.clone()
+    } else {
+        list_ordinary_v2_states(database_path)?
+    };
+    let coverage_records = if let Some(r) = scoped {
+        r.coverage
+    } else {
+        list_ordinary_v2_coverage(database_path)?
+    };
     let mut coverage = Map::new();
-    for record in list_ordinary_v2_coverage(database_path)? {
+    for record in coverage_records {
         if let Some(profs) = active_profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs)
                 || !crate::profile::is_collector_authorized(profs, &record.collector_id)
@@ -94,7 +107,7 @@ pub fn build_v2_snapshot_with_profiles(
     }
 
     let mut grouped = BTreeMap::<String, Vec<Value>>::new();
-    for record in list_ordinary_v2_states(database_path)? {
+    for record in states {
         if let Some(profs) = active_profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs)
                 || !crate::profile::is_state_authorized(profs, &record.state_type)

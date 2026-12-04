@@ -124,6 +124,7 @@ fn persist_core_results(
     let mut removals = 0_usize;
 
     for result in &results {
+        let mut effective_complete = result.complete;
         evidence_count += result.evidence.len();
         let current_subjects = result
             .evidence
@@ -133,22 +134,34 @@ fn persist_core_results(
 
         for evidence in &result.evidence {
             let ignored_fields = ignored_fields_for(&result.collector_id);
-            let outcome = record_v2_observation(
-                database_path,
-                &result.collector_id,
-                &evidence.subject,
-                &evidence.state,
-                observed_at,
-                "system",
-                "core_state_discovered",
-                "core_state_changed",
-                "statememory-v2-core",
-                ignored_fields,
-            )?;
+            let outcome = if crate::hardware_observation::is_hardware(&result.collector_id) {
+                let (outcome, complete) = crate::hardware_observation::record(
+                    database_path,
+                    &result.collector_id,
+                    &evidence.subject,
+                    &evidence.state,
+                    observed_at,
+                )?;
+                effective_complete &= complete;
+                outcome
+            } else {
+                record_v2_observation(
+                    database_path,
+                    &result.collector_id,
+                    &evidence.subject,
+                    &evidence.state,
+                    observed_at,
+                    "system",
+                    "core_state_discovered",
+                    "core_state_changed",
+                    "statememory-v2-core",
+                    ignored_fields,
+                )?
+            };
             changes += if outcome.changed { 1 } else { 0 };
         }
 
-        if result.complete {
+        if effective_complete {
             for existing in list_v2_states(database_path, &result.collector_id)? {
                 if current_subjects.contains(&existing.subject) {
                     continue;
@@ -169,13 +182,32 @@ fn persist_core_results(
             }
         }
 
-        let coverage_status = coverage_status(result);
+        if !effective_complete && crate::hardware_observation::is_hardware(&result.collector_id) {
+            for previous in list_v2_states(database_path, &result.collector_id)? {
+                if !current_subjects.contains(&previous.subject) {
+                    crate::hardware_observation::record(
+                        database_path,
+                        &result.collector_id,
+                        &previous.subject,
+                        &crate::hardware_observation::retained(&previous.state),
+                        observed_at,
+                    )?;
+                }
+            }
+        }
+
+        let mut effective = result.clone();
+        effective.complete = effective_complete;
+        if !effective_complete && effective.status.is_none() {
+            effective.status = Some("retained-hardware-evidence".into());
+        }
+        let coverage_status = coverage_status(&effective);
         put_v2_coverage(
             database_path,
             &result.collector_id,
             coverage_status,
             observed_at,
-            result.status.as_deref(),
+            effective.status.as_deref(),
         )?;
     }
 
