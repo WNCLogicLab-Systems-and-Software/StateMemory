@@ -157,6 +157,19 @@ fn read_source_identity(
     }
 }
 
+/// Revalidate the admitted policy bytes without imposing collection consent on
+/// explicit historical or administrative access.
+pub fn verify_config_source(config: &ObserverConfig) -> Result<(), AuthorizationError> {
+    if config.config_path.as_ref().is_some_and(|path| {
+        !read_source_identity(path).is_ok_and(|current| current == config.admitted_source_bytes)
+    }) {
+        return Err(AuthorizationError::PolicyInvalid(
+            "collection_policy_changed".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl CollectionAuthorizer {
     pub fn from_config(
         config: &ObserverConfig,
@@ -168,13 +181,7 @@ impl CollectionAuthorizer {
             .config_path
             .as_ref()
             .map(|path| (path.clone(), config.admitted_source_bytes.clone()));
-        if source_config.as_ref().is_some_and(|(path, admitted)| {
-            !read_source_identity(path).is_ok_and(|current| &current == admitted)
-        }) {
-            return Err(AuthorizationError::PolicyInvalid(
-                "collection_policy_changed".to_owned(),
-            ));
-        }
+        verify_config_source(config)?;
         Ok(Self {
             policy_revision: config.policy_revision,
             authorized_profiles: config.profiles.clone(),

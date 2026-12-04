@@ -641,3 +641,50 @@ were audited: `0` commit-message or added-line privacy findings, `0` unintended 
 artifacts, and only the `23` previously disclosed historical heuristic findings retained without
 reproduction or weakening. `DP-17` visual Obsidian acceptance, external BEAR qualification,
 public distribution, `main` merge, production deployment, and `03C` remain gated.
+
+## 03C-02A consent and evidence-access corrective candidate
+
+Owner forwarding authorizes only Assignment 03C-02A from protected synchronized
+commit `e9f4c265a530974421eb219490c88ccbc2300f6b`, tree
+`df0f3f467f11ab43ce33e83342abfff9b2499d68`. Complete 03C-01 discovery archive
+identity and its 32 manifest checksums were verified before implementation.
+The command-by-command disposition and corrective plan are recorded in
+`docs/v2/CONSENT_03C02A_ACCESS_MATRIX.md`.
+
+Native baseline RED confirms F-03C-05 on Computer Map and Inventory retained
+branch content, History/V2 History retained counts, Status coverage counts,
+ignored narrower historical profile options and intervening-policy publication.
+Regenerated persistent baseline receipts show 1 PASS / 9 FAIL. A separate native
+RED confirms invalid-profile config values echoed in denial messages. These
+receipts supersede lost volatile logs after an environment restart; the original
+interrupted verifier `v2/verification/20261204T230620Z` remains preserved and is
+not counted as successful qualification.
+
+The correction reuses CollectionAuthorizer and scoped readers for ordinary reads,
+requires existing ordinary policy, and revalidates source bytes before return.
+Status preserves administrative metadata and explicitly withholds unauthorized
+coverage as null counts with an access status. Historical access retains its
+separate policy/defaults and explicit intent; contradictory all-history/profile
+options are rejected. Reviewed config denials and ordinary read failures use fixed
+messages. No schema, protocol, frozen Python, collector, renderer or generated-file
+ownership change is introduced. Historical data remains retained.
+
+Twelve new actual-executable regressions pass in controlled synthetic fixtures.
+An independent scoped worker source review found the invalid-profile denial issue;
+its follow-up reports no residual actionable findings after correction. Reviewer
+runtime checks are NOT_RUN; source review is not Chief or owner acceptance.
+
+Full precommit/exact-commit qualification, native-count reconciliation, all 118
+carried regression results, 120 authorization receipts, changed/cumulative privacy
+scans, exact candidate/tree and archive validation belong to the separate
+`StateMemory-03C-02A-review.zip` and validation receipt. Their final disposition is
+reported there, not inferred from focused GREEN. No push, main merge, production
+access, deployment, public distribution or 03C-02B is authorized. Existing
+historical privacy disclosures and legacy schemas 1–3 limitations remain retained.
+
+The first complete verifier attempt `v2/verification/20261204T234120Z` reports
+62 PASS / 1 FAIL / 0 SKIP: the old V1-only V2 History unit fixture supplied `{}`
+and thus lacked ordinary consent. It now supplies explicit synthetic Core consent;
+the existing total-zero assertion is preserved and an explicit no-V2-table
+assertion strengthens its original schema nonmutation purpose. The failed receipt
+is retained; later full qualification must establish the final result.

@@ -330,6 +330,42 @@ fn ordinary_query_profiles(
     Ok(requested)
 }
 
+fn authorize_ordinary_query(
+    config: &ObserverConfig,
+    raw: Option<&str>,
+) -> Result<CollectionAuthorizer, CliError> {
+    if config.admitted_source_bytes.is_none() {
+        return Err(CliError::Usage(
+            "ordinary evidence requires an existing configuration".to_owned(),
+        ));
+    }
+    let mut scoped = config.clone();
+    scoped.set_explicit_profiles(ordinary_query_profiles(config, raw)?);
+    CollectionAuthorizer::from_config(&scoped, false)
+        .map_err(|_| CliError::Usage("ordinary evidence policy admission denied".to_owned()))
+}
+
+fn finalize_ordinary_query(
+    value: Value,
+    authorizer: &CollectionAuthorizer,
+) -> Result<CommandOutput, CliError> {
+    authorizer.verify_current()?;
+    Ok(CommandOutput { value })
+}
+
+fn admit_historical_query(config: &ObserverConfig, raw: Option<&str>) -> Result<(), CliError> {
+    if raw.is_some() {
+        return Err(CliError::Usage(
+            "historical all-scope flag cannot be combined with --profile; use historical-inspect --scope".to_owned(),
+        ));
+    }
+    if !config.historical_access_enabled {
+        return Err(HistoricalAccessError::PolicyDisabled.into());
+    }
+    crate::authorization::verify_config_source(config)?;
+    Ok(())
+}
+
 fn authorize_project_query(
     options: &ParsedOptions,
     database_override: Option<&Path>,
@@ -494,13 +530,14 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
         None,
         None,
         None,
-    )?;
+    )
+    .map_err(|_| {
+        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
+    })?;
     let database = cfg.database_path.clone();
 
     if options.flag("--include-historical-disabled") {
-        if !cfg.historical_access_enabled {
-            return Err(HistoricalAccessError::PolicyDisabled.into());
-        }
+        admit_historical_query(&cfg, options.one("--profile"))?;
         let mut value = crate::computer_map::build_computer_map_with_options(
             &database,
             &crate::computer_map::ComputerMapOptions {
@@ -517,19 +554,20 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
             obj.insert("retained_historical_evidence".to_owned(), Value::Bool(true));
             obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
         }
+        crate::authorization::verify_config_source(&cfg)?;
         return Ok(CommandOutput { value });
     }
 
-    let profs = ordinary_query_profiles(&cfg, options.one("--profile"))?;
+    let authorizer = authorize_ordinary_query(&cfg, options.one("--profile"))?;
     let map_options = crate::computer_map::ComputerMapOptions {
         domains: None,
         limit_per_collection: None,
-        profiles: Some(profs),
+        profiles: Some(authorizer.authorized_profiles().to_vec()),
     };
 
-    Ok(CommandOutput {
-        value: crate::computer_map::build_computer_map_with_options(&database, &map_options)?,
-    })
+    let value = crate::computer_map::build_computer_map_with_options(&database, &map_options)
+        .map_err(|_| CliError::Usage("computer-map evidence read rejected".to_owned()))?;
+    finalize_ordinary_query(value, &authorizer)
 }
 
 fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -554,7 +592,10 @@ fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError
         None,
         None,
         None,
-    )?;
+    )
+    .map_err(|_| {
+        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
+    })?;
     let scope = if options.flag("--all") {
         if options.one("--scope").is_some() || options.flag("--unresolved") {
             return Err(CliError::Usage(
@@ -595,6 +636,7 @@ fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError
         None => 50,
     };
     let audit_log = options.one_path("--audit-log");
+    crate::authorization::verify_config_source(&config)?;
     let value = inspect_historical_evidence(&HistoricalAccessRequest {
         config: &config,
         scope,
@@ -602,6 +644,7 @@ fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError
         limit,
         audit_log_path: audit_log.as_deref(),
     })?;
+    crate::authorization::verify_config_source(&config)?;
     Ok(CommandOutput { value })
 }
 
@@ -1461,21 +1504,25 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
         None,
         None,
         None,
-    )?;
+    )
+    .map_err(|_| {
+        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
+    })?;
     let database = cfg.database_path.clone();
 
     let historical = options.flag("--include-historical-disabled");
-    let profiles = if historical {
-        if !cfg.historical_access_enabled {
-            return Err(HistoricalAccessError::PolicyDisabled.into());
-        }
+    let authorizer = if historical {
+        admit_historical_query(&cfg, options.one("--profile"))?;
         None
     } else {
-        Some(ordinary_query_profiles(&cfg, options.one("--profile"))?)
+        Some(authorize_ordinary_query(&cfg, options.one("--profile"))?)
     };
+    let profiles = authorizer
+        .as_ref()
+        .map(CollectionAuthorizer::authorized_profiles);
 
-    let summary =
-        crate::v2_history::summarize_v2_history_with_profiles(&database, profiles.as_deref())?;
+    let summary = crate::v2_history::summarize_v2_history_with_profiles(&database, profiles)
+        .map_err(|_| CliError::Usage("v2-history evidence read rejected".to_owned()))?;
     let mut value = v2_history_summary_to_json(&summary);
     if historical {
         if let Some(obj) = value.as_object_mut() {
@@ -1487,7 +1534,12 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
             obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
         }
     }
-    Ok(CommandOutput { value })
+    if let Some(authorizer) = authorizer {
+        finalize_ordinary_query(value, &authorizer)
+    } else {
+        crate::authorization::verify_config_source(&cfg)?;
+        Ok(CommandOutput { value })
+    }
 }
 
 fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1510,20 +1562,25 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
         None,
         None,
         None,
-    )?;
+    )
+    .map_err(|_| {
+        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
+    })?;
     let database = cfg.database_path.clone();
 
     let historical = options.flag("--include-historical-disabled");
-    let profiles = if historical {
-        if !cfg.historical_access_enabled {
-            return Err(HistoricalAccessError::PolicyDisabled.into());
-        }
+    let authorizer = if historical {
+        admit_historical_query(&cfg, options.one("--profile"))?;
         None
     } else {
-        Some(ordinary_query_profiles(&cfg, options.one("--profile"))?)
+        Some(authorize_ordinary_query(&cfg, options.one("--profile"))?)
     };
+    let profiles = authorizer
+        .as_ref()
+        .map(CollectionAuthorizer::authorized_profiles);
 
-    let summary = crate::history::summarize_history_with_profiles(&database, profiles.as_deref())?;
+    let summary = crate::history::summarize_history_with_profiles(&database, profiles)
+        .map_err(|_| CliError::Usage("history evidence read rejected".to_owned()))?;
     let mut value = summary_to_json(&summary);
     if historical {
         if let Some(obj) = value.as_object_mut() {
@@ -1535,7 +1592,12 @@ fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
             obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
         }
     }
-    Ok(CommandOutput { value })
+    if let Some(authorizer) = authorizer {
+        finalize_ordinary_query(value, &authorizer)
+    } else {
+        crate::authorization::verify_config_source(&cfg)?;
+        Ok(CommandOutput { value })
+    }
 }
 
 fn load_operation_config(
@@ -2464,11 +2526,15 @@ fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
         projects.as_deref(),
         generated.as_deref(),
         None,
-    )?;
+    )
+    .map_err(|_| {
+        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
+    })?;
 
+    crate::authorization::verify_config_source(&config)?;
     let status = crate::doctor::get_status(&config)
-        .map_err(|e| CliError::Usage(format!("status failed: {e}")))?;
-
+        .map_err(|_| CliError::Usage("status read rejected".to_owned()))?;
+    crate::authorization::verify_config_source(&config)?;
     Ok(CommandOutput { value: status })
 }
 
@@ -2496,14 +2562,18 @@ fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
         None,
         None,
         None,
-    )?;
+    )
+    .map_err(|_| {
+        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
+    })?;
     let database = cfg.database_path.clone();
-    let profiles = ordinary_query_profiles(&cfg, options.one("--profile"))?;
-
-    let inventory = crate::doctor::get_inventory_with_profiles(&database, Some(&profiles))
-        .map_err(|e| CliError::Usage(format!("inventory failed: {e}")))?;
-
-    Ok(CommandOutput { value: inventory })
+    let authorizer = authorize_ordinary_query(&cfg, options.one("--profile"))?;
+    let inventory = crate::doctor::get_inventory_with_profiles(
+        &database,
+        Some(authorizer.authorized_profiles()),
+    )
+    .map_err(|_| CliError::Usage("inventory evidence read rejected".to_owned()))?;
+    finalize_ordinary_query(inventory, &authorizer)
 }
 
 fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -3347,7 +3417,13 @@ mod tests {
     fn v2_history_summary_is_empty_without_initializing_extension_tables() {
         let root = tempdir().unwrap();
         let cfg = root.path().join("config.json");
-        fs::write(&cfg, "{}").unwrap();
+        fs::write(
+            &cfg,
+            json!({"profiles":["core"], "first_run_notice_acknowledged":true,
+                   "consented_profiles":["core"]})
+            .to_string(),
+        )
+        .unwrap();
         let database = root.path().join("state/statememory.db");
         initialize_database(&database).unwrap();
 
@@ -3362,6 +3438,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(output.value["total"], 0);
+        let connection = crate::storage::open_database_read_only(&database).unwrap();
+        let v2_tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'v2_%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(v2_tables, 0, "summary must not initialize V2 tables");
     }
 
     #[test]

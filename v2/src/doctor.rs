@@ -338,7 +338,11 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
     let mut v1_coverage_count = 0usize;
     let mut v2_coverage_count = 0usize;
 
-    if database_path.is_file() {
+    // Administrative metadata remains available independently of collection
+    // consent. Withheld coverage is explicit, never a successful zero count.
+    let coverage_authorized = config.admitted_source_bytes.is_some()
+        && crate::authorization::CollectionAuthorizer::from_config(config, false).is_ok();
+    if coverage_authorized && database_path.is_file() {
         if let Ok(records) = crate::storage::list_collector_coverage_with_profiles(
             database_path,
             Some(&config.profiles),
@@ -357,6 +361,11 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
         .map(|p| p.as_str())
         .collect::<Vec<_>>();
 
+    let coverage = if coverage_authorized {
+        json!({"v1_collectors": v1_coverage_count, "v2_collectors": v2_coverage_count})
+    } else {
+        json!({"v1_collectors": null, "v2_collectors": null, "access_status": "withheld"})
+    };
     Ok(json!({
         "product": BUILD_INFO.product,
         "version": BUILD_INFO.version,
@@ -371,10 +380,7 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
             "bear_socket_present": bear_sock_present,
         },
         "enabled_profiles": profiles,
-        "coverage": {
-            "v1_collectors": v1_coverage_count,
-            "v2_collectors": v2_coverage_count,
-        }
+        "coverage": coverage
     }))
 }
 
