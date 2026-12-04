@@ -1317,6 +1317,7 @@ pub fn collect_project_python_environments_rooted_guarded(
     }
     let mut states = Vec::new();
     let mut complete = true;
+    let mut metadata_failure = None;
     if crate::source_capture::validate_directory(root, Path::new("")).is_err() {
         return empty_result("project-python-environments", false, "project-not-readable");
     }
@@ -1387,26 +1388,16 @@ pub fn collect_project_python_environments_rooted_guarded(
             let cfg =
                 match crate::source_capture::capture(root, &relative.join("pyvenv.cfg"), 65536) {
                     Ok(bytes) => bytes,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        complete = false;
-                        Vec::new()
-                    }
                     Err(_) => {
                         complete = false;
+                        metadata_failure.get_or_insert("environment-metadata-unavailable");
                         continue;
                     }
                 };
-            // Parse no arbitrary keys, executable commands, paths, URLs or source bodies.
-            let text = match std::str::from_utf8(&cfg) {
-                Ok(s) => s,
-                Err(_) => {
-                    complete = false;
-                    continue;
-                }
-            };
-            let metadata_observed = !text.is_empty();
-            if !metadata_observed {
+            if let Err(reason) = validate_project_environment_metadata(&cfg) {
                 complete = false;
+                metadata_failure.get_or_insert(reason);
+                continue;
             }
             if crate::source_capture::validate_directory(root, &relative.join("bin")).is_err() {
                 complete = false;
@@ -1420,9 +1411,6 @@ pub fn collect_project_python_environments_rooted_guarded(
                     continue;
                 }
             };
-            if executable.is_none() && !metadata_observed {
-                continue;
-            }
             let real = executable.as_ref().and_then(|p| fs::canonicalize(p).ok());
             let base = real.as_ref().and_then(|real| {
                 bases.iter().find(|b| {
@@ -1437,7 +1425,7 @@ pub fn collect_project_python_environments_rooted_guarded(
                 .and_then(structural_version);
             let status = if executable.is_none() {
                 Some("probe-missing")
-            } else if version.is_none() || !metadata_observed {
+            } else if version.is_none() {
                 Some("probe-error")
             } else {
                 None
@@ -1456,13 +1444,60 @@ pub fn collect_project_python_environments_rooted_guarded(
                     format!("project-environment-v1\0{}", environment.display()).as_bytes()
                 )
             );
-            states.push(json!({"kind":"python","name":"python3","version":version,"manager":"venv","scope":"project","source":"project-venv","install_root":environment,"executable_path":executable,"real_path":real,"project":project_name,"active_on_path":false,"provenance_hint":"project-venv","probe_status":status,"environment_ref":environment_ref,"environment_scope":if environment.starts_with(project_path){"project_local"}else{"shared_authorized_root"},"version_basis":"previously_observed_base_runtime","environment_metadata_status":if metadata_observed{"observed"}else{"unavailable"}}));
+            states.push(json!({"kind":"python","name":"python3","version":version,"manager":"venv","scope":"project","source":"project-venv","install_root":environment,"executable_path":executable,"real_path":real,"project":project_name,"active_on_path":false,"provenance_hint":"project-venv","probe_status":status,"environment_ref":environment_ref,"environment_scope":if environment.starts_with(project_path){"project_local"}else{"shared_authorized_root"},"version_basis":"previously_observed_base_runtime","environment_metadata_status":"observed"}));
         }
         if names.len() > 32 {
             complete = false;
         }
     }
-    runtime_result("project-python-environments", states, complete)
+    let mut result = runtime_result("project-python-environments", states, complete);
+    if let Some(reason) = metadata_failure {
+        result.status = Some(reason.to_owned());
+    }
+    result
+}
+
+/// Recognize the supported flat pyvenv.cfg declaration, without retaining values
+/// or interpreting paths, commands, optional version fields or extension semantics.
+fn validate_project_environment_metadata(bytes: &[u8]) -> Result<(), &'static str> {
+    const MALFORMED: &str = "environment-metadata-malformed";
+    let text = std::str::from_utf8(bytes).map_err(|_| MALFORMED)?;
+    if text
+        .bytes()
+        .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\r' | b'\n'))
+    {
+        return Err(MALFORMED);
+    }
+    let mut home = false;
+    let mut assignments = false;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let (key, value) = line.split_once('=').ok_or(MALFORMED)?;
+        let key = key.trim();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(MALFORMED);
+        }
+        assignments = true;
+        if key.eq_ignore_ascii_case("home") {
+            if home || value.trim().is_empty() {
+                return Err(MALFORMED);
+            }
+            home = true;
+        }
+    }
+    if !assignments {
+        Err("environment-metadata-empty")
+    } else if !home {
+        Err("environment-metadata-unsupported")
+    } else {
+        Ok(())
+    }
 }
 
 fn fixed_project_python_executable(environment: &Path) -> std::io::Result<Option<PathBuf>> {

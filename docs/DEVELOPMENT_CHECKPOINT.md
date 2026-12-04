@@ -535,3 +535,54 @@ This remains local synthetic evidence. No production access, live owner hardware
 or private environment inventory, privileged/device actions, network/install,
 push/merge/deploy/publication/license or03B-07 work. Chief review and final owner
 acceptance of03B-06 remain pending;03B-07 stays gated.
+
+
+## 03B-06-C1 CS01 corrective candidate — local synthetic qualification
+
+Forwarded03B-06-C1 protects afd47539772659510968092dac52c3044af273d3,
+tree d39c5d97c4054cc75c50ac505fe31abdfdf4ae05. Chief independently verified
+387checksums,355screened evidence hashes,13included source identities,95named
+regressions,40authorization receipts and both63PASSverifiers/676primaryRust/
+156Python+5subtests. Previously reviewed06functionality is satisfactory within
+its limitations except F-03B06-CS01. This records that supplied disposition
+without rewriting earlier qualification or claiming final06acceptance.
+
+CS01 native RED through actual rooted collector reproduced false healthy coverage
+for malformed text with matching base and unsupported missing-runtime evidence
+without an alias. A small bounded flat-record recognizer now requires one nonempty
+home assignment, leaving CPython/uv optional fields optional. Empty, malformed,
+unsupported and unavailable captures have fixed reasons and produce incomplete
+observations, no new association/missing authority. Existing scoped retention
+preserves prior values and old clocks; valid recovery creates no false event.
+Metadata values are not published, followed or treated as version authority.
+See docs/v2/RUNTIME_06_CONTRACT.md for exact grammar/limits and upstream references.
+
+Focused qualification:9new rooted controls plus35existing runtime integration
+regressions PASS;11targeted tests PASS, including new actual persistence/clock/
+recovery control. All70original assertions across18targeted tests are unchanged.
+One existing fixture lacked pyvenv.cfg and now supplies valid synthetic metadata;
+its four assertions are unchanged. No new fixture execution override. Original
+legacy test-only transport and its11assertions remain preserved and separately
+qualified from production no-execution tests. Failed/superseded RED/GREEN/helper
+attempts remain in the focused package; none inflate final counts.
+
+Independent focused corrective source review has no actionable findings; tests/
+builds were NOT_RUN by reviewer. Prefreeze verifier20261204T174952Z:
+63PASS/0FAIL/0SKIP;686primary Rust executions,694raw with8nested receipts excluded;
+156Python tests+5subtests. All10corrective and95carried named tests pass;13required
+controls mapped. Shared authorization behavior and assertions unchanged; additional
+repetition campaign explicitly not required by03B-06-C1 and not counted.
+
+Changed-source privacy PASS0; cumulative FAIL23previously disclosed historical
+heuristics,0new/newlyscoped,0exact,0unscanned. No sanitization/allowlist expansion.
+Prior PATH exposure remains an engineering-process scope incident; raw value never
+reproduced or included in artifacts. No zero-incident/exposure claim. Required
+build locations/cache used only for isolated offline qualification. Upstream public
+metadata documentation consulted read-only; no dependency or Git network resolution.
+
+Separate corrective commit, exact-commit verifier, source identities/review hashes,
+focused manifest and final archive receipt accompany StateMemory-03B-06-C1-review.zip.
+No production access, live owner environment inventory, raw environment dump,
+project script execution, sudo/device action, schema/protocol/dependency changes,
+push/merge/deploy/publication/license or03B-07 work. Chief review and final owner
+acceptance remain separate;03B-07 gated.

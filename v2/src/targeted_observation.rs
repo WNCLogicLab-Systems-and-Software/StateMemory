@@ -468,6 +468,165 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    #[test]
+    fn c1_rooted_metadata_failure_preserves_evidence_clock_and_recovers_without_event() {
+        use crate::collectors::runtime::collect_project_python_environments_rooted_guarded;
+        for missing_alias in [false, true] {
+            let temp = tempdir().unwrap();
+            let root = temp.path().join("projects");
+            let project = root.join("demo");
+            let environment = project.join(".venv");
+            fs::create_dir_all(environment.join("bin")).unwrap();
+            let base = temp.path().join("python-base");
+            write_executable(&base, "must-not-execute");
+            let alias = environment.join("bin/python");
+            std::os::unix::fs::symlink(&base, &alias).unwrap();
+            let cfg = environment.join("pyvenv.cfg");
+            fs::write(&cfg, "home = PRIVATE_CFG_CANARY\n").unwrap();
+            let projects = [serde_json::json!({"name":"demo", "path":project})];
+            let bases = [
+                serde_json::json!({"kind":"python", "real_path":base, "version":"Python 3.12.1", "probe_status":null}),
+            ];
+            let collect = || {
+                collect_project_python_environments_rooted_guarded(
+                    &projects,
+                    &[".venv".into()],
+                    &root,
+                    &bases,
+                    || true,
+                )
+            };
+            let db = temp.path().join("state.db");
+            initialize_database(&db).unwrap();
+            let initial = collect();
+            assert!(initial.complete);
+            let subject = runtime_subject(&initial.states[0]);
+            let (events, complete, status) =
+                persist_runtime_result(&db, initial, "2026-12-04T00:00:00Z").unwrap();
+            assert_eq!(events.len(), 1);
+            assert!(complete);
+            update_live_coverage(
+                &db,
+                "project-python-environments",
+                complete,
+                status.as_deref(),
+                "2026-12-04T00:00:00Z",
+            )
+            .unwrap();
+            if missing_alias {
+                fs::remove_file(&alias).unwrap();
+            }
+            for invalid in [
+                b"PRIVATE_CFG_CANARY".as_slice(),
+                b" \n",
+                b"version = 3.12.1\n",
+                &[255],
+            ] {
+                fs::write(&cfg, invalid).unwrap();
+                let failed = collect();
+                assert!(!failed.complete);
+                assert!(failed.states.is_empty());
+                let (events, complete, status) =
+                    persist_runtime_result(&db, failed, "2026-12-04T00:10:00Z").unwrap();
+                assert!(events.is_empty());
+                assert!(!complete);
+                update_live_coverage(
+                    &db,
+                    "project-python-environments",
+                    complete,
+                    status.as_deref(),
+                    "2026-12-04T00:10:00Z",
+                )
+                .unwrap();
+                let previous = get_observed_state(&db, "runtime", &subject)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(previous["version"], "Python 3.12.1");
+                assert_eq!(previous["environment_metadata_status"], "unavailable");
+                let conn = crate::storage::open_database_read_write(&db).unwrap();
+                let at: String = conn
+                    .query_row(
+                        "SELECT observed_at FROM observed_states WHERE state_type='runtime'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(at, "2026-12-04T00:00:00Z");
+                let coverage = list_collector_coverage(&db)
+                    .unwrap()
+                    .into_iter()
+                    .find(|c| c.collector_id == "project-python-environments")
+                    .unwrap();
+                assert_eq!(
+                    coverage.last_success_at.as_deref(),
+                    Some("2026-12-04T00:00:00Z")
+                );
+                assert_ne!(coverage.coverage_status, CoverageStatus::Healthy);
+                assert!(!previous.to_string().contains("PRIVATE_CFG_CANARY"));
+                let mut relation_coverage = ["projects", "project-descriptors"]
+                    .map(|id| {
+                        CoverageRecord::new(
+                            id,
+                            DeliveryMode::LiveWatched,
+                            CoverageStatus::Healthy,
+                            Some("2026-12-04T00:00:00Z".into()),
+                            None,
+                        )
+                        .unwrap()
+                    })
+                    .to_vec();
+                relation_coverage.push(coverage);
+                let relation = crate::runtime_relationships::compare(
+                    "demo",
+                    "python",
+                    "3.12.1",
+                    ".python-version",
+                    &[(subject.clone(), previous)],
+                    &relation_coverage,
+                );
+                assert_eq!(relation["status"], "runtime_unavailable");
+                assert_eq!(relation["verified"], false);
+            }
+            if missing_alias {
+                std::os::unix::fs::symlink(&base, &alias).unwrap();
+            }
+            fs::write(&cfg, "home = PRIVATE_CFG_CANARY\n").unwrap();
+            let recovered = collect();
+            assert!(recovered.complete);
+            let (events, complete, status) =
+                persist_runtime_result(&db, recovered, "2026-12-04T00:20:00Z").unwrap();
+            assert!(events.is_empty());
+            assert!(complete);
+            update_live_coverage(
+                &db,
+                "project-python-environments",
+                complete,
+                status.as_deref(),
+                "2026-12-04T00:20:00Z",
+            )
+            .unwrap();
+            let conn = crate::storage::open_database_read_write(&db).unwrap();
+            let count: i64 = conn
+                .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1);
+            let at: String = conn
+                .query_row(
+                    "SELECT observed_at FROM observed_states WHERE state_type='runtime'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(at, "2026-12-04T00:20:00Z");
+            assert_eq!(
+                get_observed_state(&db, "runtime", &subject)
+                    .unwrap()
+                    .unwrap()["environment_metadata_status"],
+                "observed"
+            );
+        }
+    }
+
     fn config(root: &Path) -> ObserverConfig {
         ObserverConfig {
             database_path: root.join("state/statememory.db"),
@@ -834,6 +993,8 @@ mod tests {
         let project = config.projects_root.join("WorkbenchOS");
         fs::create_dir_all(&project).unwrap();
         write_executable(&project.join(".venv/bin/python"), "Python 3.13.7");
+
+        fs::write(project.join(".venv/pyvenv.cfg"), "home = synthetic-base\n").unwrap();
 
         let events = run_targeted_observation(
             &config.database_path,

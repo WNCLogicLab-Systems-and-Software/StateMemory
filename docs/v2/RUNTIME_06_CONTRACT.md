@@ -166,3 +166,49 @@ semantics change. Shared consent/profile/config admission remains unchanged.
 Privacy baseline23historical heuristics remains distinguished from new findings
 and a clean screened archive. All failures/superseded runs retained.
 Chief review/owner acceptance and all03B-07 work remain separately gated.
+
+
+## CS01 corrective metadata validation contract
+
+03B-06-C1 replaces nonempty-text admission with a small structural recognizer of
+captured pyvenv.cfg bytes. The 64KiB confined single-capture boundary is unchanged.
+Supported records are UTF-8 flat `key = value` lines. Blank lines and whole-line
+`#`/`;` comments are ignored. Keys are nonempty ASCII letters/digits/hyphens/
+underscores. Exactly one case-insensitive `home` assignment must have a nonempty
+trimmed value. Values may contain spaces, Unicode and additional equals signs;
+optional/extension fields may be absent or empty. No optional implementation,
+version, version_info, uv, executable, command, prompt or site-packages field is
+required. Their semantic contents are not evaluated or trusted. In particular,
+metadata version declarations never substitute for separately admitted base facts.
+
+Fixed collector failure categories are environment-metadata-empty (no assignments,
+including whitespace/comment-only), environment-metadata-malformed (invalid UTF-8,
+non-assignment content, invalid/empty keys, empty/duplicate home, ASCII control
+bytes except tab/CR/LF), environment-metadata-unsupported (well-formed assignments
+without home), and environment-metadata-unavailable (capture error, missing,
+oversized or rejected linked source). Mixed attempts retain the first metadata
+failure category; this is collector coverage, not a per-environment diagnostic.
+Source bodies, arbitrary keys/values and paths from metadata are never published.
+
+The minimum home declaration follows the Python packaging virtual-environment
+specification: https://packaging.python.org/en/latest/specifications/virtual-environments/
+CPython and uv emit this field; existing supported configurations and optional
+omissions remain admitted. uv writer reference:
+https://github.com/astral-sh/uv/blob/main/crates/uv-virtualenv/src/virtualenv.rs
+This recognizes supported source structure, not authenticity, usable home paths,
+activation, complete Python startup configuration or physical installation identity.
+Home values are not followed/opened. Nested sections, multiline constructs and
+other formats are unsupported; this is not a general configuration parser.
+
+Rejected metadata produces no new environment row, remains incomplete and cannot
+certify a runtime version or authoritatively missing interpreter. Existing scoped
+retention marks previous associations unavailable without refreshing their old
+whole-row clocks or removing evidence. Valid source with a missing fixed alias
+still supplies the existing explicit missing-runtime observation. Successful
+recovery restores verification without a configuration-change event. The existing
+periodic and targeted production paths share this acquisition boundary and keep
+their separate base-observation authority. No interpreter/configuration execution,
+new schema/protocol/dependency, authorization behavior or03B-07 work is added.
+
+The prior PATH tool-result exposure remains a disclosed engineering-process
+incident. Its raw value must never be repeated or included in review artifacts.
