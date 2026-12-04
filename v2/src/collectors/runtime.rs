@@ -359,6 +359,10 @@ pub fn collect_nvm_guarded(
             discovery_complete = false;
             continue;
         }
+        if !fs::canonicalize(&executable).is_ok_and(|p| p.starts_with(&root)) {
+            discovery_complete = false;
+            continue;
+        }
         let (version, probe_status) = probe_version(&executable, &["--version"]);
         states.push(json!({
             "kind": "node",
@@ -417,6 +421,10 @@ pub fn collect_uv_pythons_guarded(
             }
             Err(_) => return empty_result("uv", false, "not-readable"),
         };
+        if !fs::canonicalize(&executable).is_ok_and(|p| p.starts_with(&root)) {
+            discovery_complete = false;
+            continue;
+        }
         let (version, probe_status) = probe_version(&executable, &["--version"]);
         states.push(json!({
             "kind": "python",
@@ -483,6 +491,13 @@ pub fn collect_rustup_toolchains_guarded(
             continue;
         }
         let cargo = install_root.join("bin").join("cargo");
+        if !fs::canonicalize(&rustc).is_ok_and(|p| p.starts_with(&root))
+            || cargo.symlink_metadata().is_ok()
+                && !fs::canonicalize(&cargo).is_ok_and(|p| p.starts_with(&root))
+        {
+            discovery_complete = false;
+            continue;
+        }
         let (rustc_version, rustc_status) = probe_version(&rustc, &["--version"]);
         if !guard() {
             return empty_result("rustup", false, "collection-policy-changed");
@@ -562,7 +577,9 @@ pub fn collect_project_python_environments_guarded(
                 }
                 Ok(true) => {}
             }
-            if !readable_directory(&environment) {
+            if crate::source_capture::validate_directory(&project_path, Path::new(name)).is_err()
+                || !readable_directory(&environment)
+            {
                 complete = false;
                 status = Some("environment-not-readable".to_owned());
                 continue;
@@ -831,17 +848,32 @@ fn executable_file_checked(path: &Path) -> std::io::Result<bool> {
 }
 
 fn sorted_directories(root: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
-    let mut paths = fs::read_dir(root)?
-        .collect::<Result<Vec<_>, _>>()?
+    crate::source_capture::validate_directory(root, Path::new(""))?;
+    let entries = fs::read_dir(root)?
+        .take(257)
+        .collect::<Result<Vec<_>, _>>()?;
+    if entries.len() > 256 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut paths = entries
         .into_iter()
         .map(|entry| {
             let path = entry.path();
-            fs::metadata(&path).map(|metadata| metadata.is_dir().then_some(path))
+            fs::symlink_metadata(&path).and_then(|metadata| {
+                if metadata.file_type().is_symlink() {
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                } else {
+                    Ok(metadata.is_dir().then_some(path))
+                }
+            })
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    if paths.len() > 256 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     paths.sort_by_key(|path| {
         path.file_name()
             .map(|name| name.to_string_lossy().to_lowercase())
@@ -1267,5 +1299,199 @@ mod tests {
         let states = scan_path_runtimes(&[spec], Some(&search.to_string_lossy()));
         assert_eq!(states.len(), 1);
         assert_eq!(states[0]["version"], "Demo 1.2.3");
+    }
+}
+
+/// Production scan boundary: fixed metadata and previously admitted runtime facts
+/// only. No project interpreter, activation hook or project script is executed.
+pub fn collect_project_python_environments_rooted_guarded(
+    projects: &[Value],
+    names: &[String],
+    root: &Path,
+    bases: &[Value],
+    mut guard: impl FnMut() -> bool,
+) -> CollectorResult {
+    #[cfg(test)]
+    if legacy_environment_fixture::enabled() {
+        return collect_project_python_environments_guarded(projects, names, guard);
+    }
+    let mut states = Vec::new();
+    let mut complete = true;
+    if crate::source_capture::validate_directory(root, Path::new("")).is_err() {
+        return empty_result("project-python-environments", false, "project-not-readable");
+    }
+    for project in projects {
+        if !guard() {
+            return empty_result(
+                "project-python-environments",
+                false,
+                "collection-policy-changed",
+            );
+        }
+        let (Some(project_name), Some(project_path)) =
+            (project["name"].as_str(), project["path"].as_str())
+        else {
+            complete = false;
+            continue;
+        };
+        let project_path = Path::new(project_path);
+        if project_path.strip_prefix(root).ok().map_or(true, |p| {
+            crate::source_capture::validate_directory(root, p).is_err()
+        }) {
+            complete = false;
+            continue;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for name in names.iter().take(32) {
+            if !guard() {
+                return empty_result(
+                    "project-python-environments",
+                    false,
+                    "collection-policy-changed",
+                );
+            }
+            if Path::new(name).components().count() != 1
+                || !matches!(
+                    Path::new(name).components().next(),
+                    Some(std::path::Component::Normal(_))
+                )
+            {
+                complete = false;
+                continue;
+            }
+            let alias = project_path.join(name);
+            let environment = match fs::canonicalize(&alias) {
+                Ok(p) => p,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if alias.symlink_metadata().is_ok() {
+                        complete = false;
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            let Ok(relative) = environment.strip_prefix(root) else {
+                complete = false;
+                continue;
+            };
+            if crate::source_capture::validate_directory(root, relative).is_err() {
+                complete = false;
+                continue;
+            }
+            if !seen.insert(environment.clone()) {
+                continue;
+            }
+            let cfg =
+                match crate::source_capture::capture(root, &relative.join("pyvenv.cfg"), 65536) {
+                    Ok(bytes) => bytes,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        complete = false;
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        complete = false;
+                        continue;
+                    }
+                };
+            // Parse no arbitrary keys, executable commands, paths, URLs or source bodies.
+            let text = match std::str::from_utf8(&cfg) {
+                Ok(s) => s,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            let metadata_observed = !text.is_empty();
+            if !metadata_observed {
+                complete = false;
+            }
+            if crate::source_capture::validate_directory(root, &relative.join("bin")).is_err() {
+                complete = false;
+                continue;
+            }
+            // Fixed aliases only: no unbounded or symlinked bin-directory traversal.
+            let executable = match fixed_project_python_executable(&environment) {
+                Ok(p) => p,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            if executable.is_none() && !metadata_observed {
+                continue;
+            }
+            let real = executable.as_ref().and_then(|p| fs::canonicalize(p).ok());
+            let base = real.as_ref().and_then(|real| {
+                bases.iter().find(|b| {
+                    b["kind"] == "python"
+                        && b["real_path"].as_str() == real.to_str()
+                        && b["probe_status"].is_null()
+                        && b["version"].is_string()
+                })
+            });
+            let version = base
+                .and_then(|b| b["version"].as_str())
+                .and_then(structural_version);
+            let status = if executable.is_none() {
+                Some("probe-missing")
+            } else if version.is_none() || !metadata_observed {
+                Some("probe-error")
+            } else {
+                None
+            };
+            if status.is_some() {
+                complete = false;
+            }
+            if fs::canonicalize(&alias).ok().as_ref() != Some(&environment) {
+                complete = false;
+                continue;
+            }
+            use sha2::{Digest, Sha256};
+            let environment_ref = format!(
+                "environment-ref:{:x}",
+                Sha256::digest(
+                    format!("project-environment-v1\0{}", environment.display()).as_bytes()
+                )
+            );
+            states.push(json!({"kind":"python","name":"python3","version":version,"manager":"venv","scope":"project","source":"project-venv","install_root":environment,"executable_path":executable,"real_path":real,"project":project_name,"active_on_path":false,"provenance_hint":"project-venv","probe_status":status,"environment_ref":environment_ref,"environment_scope":if environment.starts_with(project_path){"project_local"}else{"shared_authorized_root"},"version_basis":"previously_observed_base_runtime","environment_metadata_status":if metadata_observed{"observed"}else{"unavailable"}}));
+        }
+        if names.len() > 32 {
+            complete = false;
+        }
+    }
+    runtime_result("project-python-environments", states, complete)
+}
+
+fn fixed_project_python_executable(environment: &Path) -> std::io::Result<Option<PathBuf>> {
+    for alias in ["python", "python3"] {
+        let p = environment.join("bin").join(alias);
+        if executable_file_checked(&p)? {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
+}
+
+// Unit-fixture transport only. This module and dispatch branch do not exist in
+// ordinary library/binary builds. Tests explicitly scope legacy probe contracts.
+#[cfg(test)]
+pub(crate) mod legacy_environment_fixture {
+    use std::cell::Cell;
+    thread_local! {static ENABLED:Cell<bool>=const{Cell::new(false)};}
+    pub(super) fn enabled() -> bool {
+        ENABLED.with(Cell::get)
+    }
+    pub(crate) fn run<R>(f: impl FnOnce() -> R) -> R {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ENABLED.with(|v| v.set(self.0));
+            }
+        }
+        let _reset = Reset(ENABLED.with(|v| v.replace(true)));
+        f()
     }
 }

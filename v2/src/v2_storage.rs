@@ -648,7 +648,9 @@ fn decode_v2_state_row_projection(
         classify_v2_state(&state_type)
     };
     let hardware_qualified = crate::hardware_observation::is_hardware(&state_type)
-        && state.get("hardware_observation").is_some();
+        && state.get("hardware_observation").is_some()
+        || state_type == "developer-toolchain-project-request"
+            && state.get("runtime_relationship").is_some();
     Ok(V2StateRecord {
         state_type,
         subject: row.get(1)?,

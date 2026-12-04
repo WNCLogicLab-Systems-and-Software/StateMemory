@@ -136,6 +136,8 @@ pub fn prune_disabled_profile_views_with_report(
             "Projects/Dashboard.md",
             "Views/Projects.base",
             "Views/Runtimes.base",
+            "Systems/Runtime Relationships.md",
+            "Systems/runtime-relationships.json",
         ] {
             if let Some(p) = session
                 .remove_owned_relative_file_for_disabled_profile(

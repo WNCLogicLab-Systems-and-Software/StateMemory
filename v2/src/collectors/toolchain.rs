@@ -1,5 +1,5 @@
 use crate::coverage::CoverageStatus;
-use crate::storage::{list_collector_coverage, list_observed_states, StorageError};
+use crate::storage::{list_developer_observed_states as list_observed_states, StorageError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
@@ -52,7 +52,7 @@ pub fn collect_toolchain_context_guarded(
     if !guard() {
         return Err(StorageError::Invalid("collection_policy_changed"));
     }
-    let coverage = list_collector_coverage(database_path)?;
+    let coverage = crate::runtime_relationships::developer_coverage(database_path)?;
     let projects_coverage = coverage
         .iter()
         .find(|record| record.collector_id == "projects");
@@ -174,7 +174,11 @@ pub fn collect_toolchain_context_guarded(
         evidence.extend(project_environment_evidence(&runtimes));
     }
     if authoritative_state_types.contains("developer-toolchain-project-request") {
-        evidence.extend(project_requirement_evidence(project_environments));
+        evidence.extend(project_requirement_evidence(
+            project_environments,
+            &runtimes,
+            &coverage,
+        ));
     }
 
     let mise = match resolve_mise_executable(mise_override) {
@@ -544,7 +548,7 @@ fn runtime_probe_failed(runtime: &Value) -> bool {
 
 fn path_active_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
     let mut evidence = Vec::new();
-    for (_subject, runtime) in runtimes {
+    for (runtime_subject, runtime) in runtimes {
         if runtime_probe_failed(runtime) {
             continue;
         }
@@ -573,17 +577,10 @@ fn path_active_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> 
             state["runtime_source"] = Value::String(source.to_owned());
         }
 
+        state["runtime_ref"] = json!(crate::runtime_relationships::runtime_ref(runtime));
         evidence.push(ToolchainEvidence {
             state_type: "developer-toolchain-path-active".to_owned(),
-            subject: hashed_subject(
-                "path-active",
-                &[
-                    name,
-                    version.unwrap_or_default(),
-                    manager.unwrap_or_default(),
-                    source.unwrap_or_default(),
-                ],
-            ),
+            subject: hashed_subject("path-active", &[runtime_subject]),
             state,
         });
     }
@@ -593,7 +590,7 @@ fn path_active_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> 
 fn manager_installed_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
     let mut evidence = Vec::new();
 
-    for (_subject, runtime) in runtimes {
+    for (runtime_subject, runtime) in runtimes {
         if runtime_probe_failed(runtime) {
             continue;
         }
@@ -620,12 +617,10 @@ fn manager_installed_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvid
         add_safe_optional_text(&mut state, "version", version);
         add_safe_text(&mut state, "manager", manager);
 
+        state["runtime_ref"] = json!(crate::runtime_relationships::runtime_ref(runtime));
         evidence.push(ToolchainEvidence {
             state_type: "developer-toolchain-manager-installed".to_owned(),
-            subject: hashed_subject(
-                "manager-installed",
-                &[manager, name, version.unwrap_or_default()],
-            ),
+            subject: hashed_subject("manager-installed", &[runtime_subject]),
             state,
         });
     }
@@ -636,7 +631,7 @@ fn manager_installed_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvid
 fn project_environment_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEvidence> {
     let mut evidence = Vec::new();
 
-    for (_subject, runtime) in runtimes {
+    for (runtime_subject, runtime) in runtimes {
         if runtime_probe_failed(runtime) {
             continue;
         }
@@ -664,12 +659,10 @@ fn project_environment_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEv
         add_safe_text(&mut state, "name", name);
         add_safe_optional_text(&mut state, "version", version);
 
+        state["runtime_ref"] = json!(crate::runtime_relationships::runtime_ref(runtime));
         evidence.push(ToolchainEvidence {
             state_type: "developer-toolchain-project-environment".to_owned(),
-            subject: hashed_subject(
-                "project-environment",
-                &[project_id, name, version.unwrap_or_default()],
-            ),
+            subject: hashed_subject("project-environment", &[runtime_subject]),
             state,
         });
     }
@@ -679,6 +672,8 @@ fn project_environment_evidence(runtimes: &[(String, Value)]) -> Vec<ToolchainEv
 
 fn project_requirement_evidence(
     project_environments: Vec<(String, Value)>,
+    runtimes: &[(String, Value)],
+    coverage: &[crate::coverage::CoverageRecord],
 ) -> Vec<ToolchainEvidence> {
     let mut evidence = Vec::new();
 
@@ -709,8 +704,20 @@ fn project_requirement_evidence(
                     "source": "v1-project-descriptor",
                 });
                 add_safe_text(&mut state, "tool", tool);
-                add_safe_text(&mut state, "requested_version", requested);
+                if crate::runtime_relationships::safe_requirement(requested) {
+                    add_safe_text(&mut state, "requested_version", requested);
+                } else {
+                    state["requested_version_opaque"] = json!(true);
+                }
 
+                state["runtime_relationship"] = crate::runtime_relationships::compare(
+                    &project_id,
+                    tool,
+                    requested,
+                    descriptor["path"].as_str().unwrap_or(""),
+                    runtimes,
+                    coverage,
+                );
                 evidence.push(ToolchainEvidence {
                     state_type: "developer-toolchain-project-request".to_owned(),
                     subject: hashed_subject("project-request", &[&project_id, tool, requested]),

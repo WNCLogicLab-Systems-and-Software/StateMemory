@@ -2,7 +2,7 @@ use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId
 use crate::collectors::descriptor::collect_project_descriptors_rooted;
 use crate::collectors::project::{collect_projects_configured_guarded, ProjectScanResult};
 use crate::collectors::runtime::{
-    collect_nvm_guarded, collect_project_python_environments_guarded,
+    collect_nvm_guarded, collect_project_python_environments_rooted_guarded,
     collect_rustup_toolchains_guarded, collect_uv_pythons_guarded, CollectorResult,
 };
 use crate::config::ObserverConfig;
@@ -307,9 +307,11 @@ fn observe_project_environments(
         return Ok((Vec::new(), false, projects.status));
     }
 
-    let result = collect_project_python_environments_guarded(
+    let result = collect_project_python_environments_rooted_guarded(
         &projects.projects,
         &config.provenance.project_environment_names,
+        &config.projects_root,
+        &[], // Targeted refresh has no newly probed base runtime authority.
         || authorizer.verify_current().is_ok(),
     );
     persist_runtime_result(database_path, result, observed_at)
@@ -377,6 +379,9 @@ fn persist_runtime_result(
     } else {
         result.collector_id.clone()
     };
+    if result.collector_id == "project-python-environments" && !authoritative {
+        crate::runtime_identity::mark_unobserved_environments(database_path, &subjects)?;
+    }
     let removals = reconcile_removals(
         database_path,
         "runtime",
@@ -608,114 +613,122 @@ mod tests {
 
     #[test]
     fn f06_targeted_runtime_failure_retains_last_good_version_and_timestamp() {
-        for collector in ["nvm", "project-python-environments"] {
-            let root = tempdir().unwrap();
-            let config = config(root.path());
-            let executable = if collector == "nvm" {
-                config.nvm_root().join("versions/node/v22.24.0/bin/node")
-            } else {
-                config.projects_root.join("WorkbenchOS/.venv/bin/python")
-            };
-            let version = if collector == "nvm" {
-                "v22.24.0"
-            } else {
-                "Python 3.13.7"
-            };
-            fs::create_dir_all(&config.projects_root).unwrap();
-            write_executable(&executable, version);
-            run_targeted_observation(
-                &config.database_path,
-                collector,
-                &config,
-                "2026-08-19T19:00:00Z",
-            )
-            .unwrap();
-            fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
-            run_targeted_observation(
-                &config.database_path,
-                collector,
-                &config,
-                "2026-08-19T19:10:00Z",
-            )
-            .unwrap();
-            let records =
-                crate::storage::list_observed_state_records(&config.database_path).unwrap();
-            let runtime = records
-                .iter()
-                .find(|record| record.state_type == "runtime")
+        // Preserve original legacy probe/persistence assertions via explicit,
+        // scoped unit-fixture transport. Production acquisition is tested apart.
+        crate::collectors::runtime::legacy_environment_fixture::run(|| {
+            for collector in ["nvm", "project-python-environments"] {
+                let root = tempdir().unwrap();
+                let config = config(root.path());
+                let executable = if collector == "nvm" {
+                    config.nvm_root().join("versions/node/v22.24.0/bin/node")
+                } else {
+                    config.projects_root.join("WorkbenchOS/.venv/bin/python")
+                };
+                let version = if collector == "nvm" {
+                    "v22.24.0"
+                } else {
+                    "Python 3.13.7"
+                };
+                fs::create_dir_all(&config.projects_root).unwrap();
+                write_executable(&executable, version);
+                run_targeted_observation(
+                    &config.database_path,
+                    collector,
+                    &config,
+                    "2026-08-19T19:00:00Z",
+                )
                 .unwrap();
-            assert_eq!(runtime.state["version"], version);
-            assert_eq!(runtime.state["probe_status"], "probe-failed");
-            assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
-            let coverage = list_collector_coverage(&config.database_path)
-                .unwrap()
-                .into_iter()
-                .find(|record| record.collector_id == collector)
+                fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+                run_targeted_observation(
+                    &config.database_path,
+                    collector,
+                    &config,
+                    "2026-08-19T19:10:00Z",
+                )
                 .unwrap();
-            assert_eq!(coverage.coverage_status, CoverageStatus::Degraded);
-            assert_eq!(coverage.reason_code.as_deref(), Some("probe-failed"));
-            assert_eq!(
-                coverage.last_success_at.as_deref(),
-                Some("2026-08-19T19:00:00Z")
-            );
-        }
+                let records =
+                    crate::storage::list_observed_state_records(&config.database_path).unwrap();
+                let runtime = records
+                    .iter()
+                    .find(|record| record.state_type == "runtime")
+                    .unwrap();
+                assert_eq!(runtime.state["version"], version);
+                assert_eq!(runtime.state["probe_status"], "probe-failed");
+                assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
+                let coverage = list_collector_coverage(&config.database_path)
+                    .unwrap()
+                    .into_iter()
+                    .find(|record| record.collector_id == collector)
+                    .unwrap();
+                assert_eq!(coverage.coverage_status, CoverageStatus::Degraded);
+                assert_eq!(coverage.reason_code.as_deref(), Some("probe-failed"));
+                assert_eq!(
+                    coverage.last_success_at.as_deref(),
+                    Some("2026-08-19T19:00:00Z")
+                );
+            }
+        });
     }
 
     #[test]
     fn f06_uncertain_venv_inner_discovery_preserves_periodic_and_targeted_state() {
-        for targeted in [false, true] {
-            let root = tempdir().unwrap();
-            let config = config(root.path());
-            let environment = config.projects_root.join("WorkbenchOS/.venv");
-            write_executable(&environment.join("bin/python"), "Python 3.13.7");
-            let observe = |time| {
-                if targeted {
-                    run_targeted_observation(
-                        &config.database_path,
-                        "project-python-environments",
-                        &config,
-                        time,
-                    )
+        // Preserve original legacy probe/persistence assertions via explicit,
+        // scoped unit-fixture transport. Production acquisition is tested apart.
+        crate::collectors::runtime::legacy_environment_fixture::run(|| {
+            for targeted in [false, true] {
+                let root = tempdir().unwrap();
+                let config = config(root.path());
+                let environment = config.projects_root.join("WorkbenchOS/.venv");
+                write_executable(&environment.join("bin/python"), "Python 3.13.7");
+                let observe = |time| {
+                    if targeted {
+                        run_targeted_observation(
+                            &config.database_path,
+                            "project-python-environments",
+                            &config,
+                            time,
+                        )
+                        .unwrap();
+                    } else {
+                        crate::scan::run_scan_with_specs(
+                            &config.database_path,
+                            &config,
+                            time,
+                            Some(""),
+                            &[],
+                        )
+                        .unwrap();
+                    }
+                };
+                observe("2026-08-19T19:00:00Z");
+                fs::remove_dir_all(environment.join("bin")).unwrap();
+                let unavailable = environment.join("bin");
+                std::os::unix::fs::symlink(&unavailable, &unavailable).unwrap();
+                observe("2026-08-19T19:10:00Z");
+                let records =
+                    crate::storage::list_observed_state_records(&config.database_path).unwrap();
+                let runtime = records
+                    .iter()
+                    .find(|record| record.state_type == "runtime")
+                    .expect("uncertain inner discovery must retain prior installation");
+                assert_eq!(runtime.state["version"], "Python 3.13.7");
+                assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
+                let coverage = list_collector_coverage(&config.database_path)
+                    .unwrap()
+                    .into_iter()
+                    .find(|record| record.collector_id == "project-python-environments")
                     .unwrap();
-                } else {
-                    crate::scan::run_scan_with_specs(
-                        &config.database_path,
-                        &config,
-                        time,
-                        Some(""),
-                        &[],
-                    )
-                    .unwrap();
-                }
-            };
-            observe("2026-08-19T19:00:00Z");
-            fs::remove_dir_all(environment.join("bin")).unwrap();
-            let unavailable = environment.join("bin");
-            std::os::unix::fs::symlink(&unavailable, &unavailable).unwrap();
-            observe("2026-08-19T19:10:00Z");
-            let records =
-                crate::storage::list_observed_state_records(&config.database_path).unwrap();
-            let runtime = records
-                .iter()
-                .find(|record| record.state_type == "runtime")
-                .expect("uncertain inner discovery must retain prior installation");
-            assert_eq!(runtime.state["version"], "Python 3.13.7");
-            assert_eq!(runtime.observed_at, "2026-08-19T19:00:00Z");
-            let coverage = list_collector_coverage(&config.database_path)
-                .unwrap()
-                .into_iter()
-                .find(|record| record.collector_id == "project-python-environments")
-                .unwrap();
-            assert_eq!(coverage.coverage_status, CoverageStatus::Unavailable);
-            assert_eq!(
-                coverage.reason_code.as_deref(),
-                Some("environment-not-readable")
-            );
-            assert_eq!(
-                coverage.last_success_at.as_deref(),
-                Some("2026-08-19T19:00:00Z")
-            );
-        }
+                assert_eq!(coverage.coverage_status, CoverageStatus::Unavailable);
+                assert_eq!(
+                    coverage.reason_code.as_deref(),
+                    Some("environment-not-readable")
+                );
+                assert_eq!(
+                    coverage.last_success_at.as_deref(),
+                    Some("2026-08-19T19:00:00Z")
+                );
+            }
+        });
     }
 
     #[test]
@@ -868,6 +881,33 @@ mod tests {
             .collect::<HashMap<_, _>>();
         assert_eq!(coverage["nvm"].delivery_mode, DeliveryMode::LiveWatched);
         assert_eq!(coverage["nvm"].coverage_status, CoverageStatus::Healthy);
+    }
+    #[test]
+    fn r06_targeted_environment_refresh_never_executes_project_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempdir().unwrap();
+        let config = config(root.path());
+        let project = config.projects_root.join("WorkbenchOS");
+        fs::create_dir_all(project.join(".venv/bin")).unwrap();
+        let marker = root.path().join("executed");
+        let executable = project.join(".venv/bin/python");
+        fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf yes > '{}'\nprintf 'Python 3.12.1\\n'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        run_targeted_observation(
+            &config.database_path,
+            "project-python-environments",
+            &config,
+            "2026-12-04T00:00:00Z",
+        )
+        .unwrap();
+        assert!(!marker.exists(), "targeted refresh executed project script");
     }
 }
 

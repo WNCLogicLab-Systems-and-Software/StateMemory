@@ -2,7 +2,7 @@ use crate::authorization::{AuthorizationError, CollectionAuthorizer, CollectorId
 use crate::collectors::descriptor::collect_project_descriptors_rooted;
 use crate::collectors::project::collect_projects_configured_guarded;
 use crate::collectors::runtime::{
-    collect_nvm_guarded, collect_project_python_environments_guarded,
+    collect_nvm_guarded, collect_project_python_environments_rooted_guarded,
     collect_rustup_toolchains_guarded, collect_uv_pythons_guarded,
     scan_path_runtime_collection_guarded, CollectorResult, RuntimeSpec, DEFAULT_RUNTIME_SPECS,
 };
@@ -212,9 +212,20 @@ pub fn preview_scan_with_specs_authorized(
         return empty_scan_result(true);
     }
     let project_environment_result = if config.provenance.project_environments_enabled {
-        collect_project_python_environments_guarded(
+        collect_project_python_environments_rooted_guarded(
             &projects,
             &config.provenance.project_environment_names,
+            &config.projects_root,
+            &path_result
+                .states
+                .iter()
+                .cloned()
+                .chain(
+                    manager_results
+                        .iter()
+                        .flat_map(|r| r.states.iter().cloned()),
+                )
+                .collect::<Vec<_>>(),
             || authorizer.verify_current().is_ok(),
         )
     } else {
@@ -409,9 +420,20 @@ fn run_scan_with_specs_inner(
 
     authorizer.verify_current()?;
     let project_environment_result = if config.provenance.project_environments_enabled {
-        collect_project_python_environments_guarded(
+        collect_project_python_environments_rooted_guarded(
             &projects,
             &config.provenance.project_environment_names,
+            &config.projects_root,
+            &path_result
+                .states
+                .iter()
+                .cloned()
+                .chain(
+                    manager_results
+                        .iter()
+                        .flat_map(|r| r.states.iter().cloned()),
+                )
+                .collect::<Vec<_>>(),
             || authorizer.verify_current().is_ok(),
         )
     } else {
@@ -605,6 +627,12 @@ fn run_scan_with_specs_inner(
         .get("project-venv")
         .cloned()
         .unwrap_or_default();
+    if !project_environment_complete {
+        crate::runtime_identity::mark_unobserved_environments(
+            database_path,
+            &project_venv_subjects,
+        )?;
+    }
     changes += reconcile_removals(
         database_path,
         "runtime",

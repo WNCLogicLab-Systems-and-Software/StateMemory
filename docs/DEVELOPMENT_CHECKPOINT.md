@@ -470,3 +470,68 @@ archive validation receipt accompany StateMemory-03B-05-review.zip. No productio
 access, live hardware inventory, device actions, privileges, Git network, push,
 merge, installation, publication, licensing, dependency/schema/protocol changes
 or03B-06 work. Chief review and owner acceptance remain pending;03B-06 gated.
+
+
+## 03B-05 owner acceptance with limitations and 03B-06 authority
+
+Assignment03B-06 accepts03B-05 with its stated limitations at
+40819cb4debc5ddb8bfb687ff3ef1b3222dbf6de, tree
+a8c4918b362b4d33a58ab34b3a2091326ebb36cb. The accepted local evidence is
+63gates,640primary Rust executions,156Python tests+5subtests,40authorization
+repetitions,396manifest checksums,364screened hashes,14included source identities
+and59prior named regressions. This append preserves historical pending labels;
+it records supplied acceptance rather than rewriting the earlier evidence.
+Only03B-06 runtime/development relationships are newly authorized.
+
+## 03B-06 runtime relationships candidate — local synthetic qualification
+
+Existing V1 runtime identities and six V2 toolchain types are retained. Bounded
+existing manager/PATH inventory feeds conservative runtime/project relationships,
+opaque references, scoped exact-release comparisons and manifest-owned Markdown/
+JSON views. Unknown/ranged/partial selectors remain unsupported; observed process
+PATH is not project activation or causation. Production project environments use
+bounded metadata and previously admitted base facts without executing project
+interpreters. Only environment aliases contained in approved project roots are
+admitted. Last-good values and whole-row verification clocks survive failed
+observations without synthetic change events. Existing checkpoint source,
+identity/provenance hashes, frozen Python, schema/protocol and dependencies are
+unchanged. See docs/v2/RUNTIME_06_CONTRACT.md for supported boundaries.
+
+Independent scoped source review resolved coverage/missing-state handling, raw
+entry bounds, targeted script execution, cargo target escape, environment bin
+escape and exact-reference sibling continuity. Final source-only review reports
+no remaining actionable findings. All35new integration regressions and1targeted
+unit regression pass; all28required scenario groups map to passing tests or
+explicit supported boundaries. Two legacy fixture tests preserve all11original
+assertions using cfg(test)-only scoped transport absent from production. Those
+qualify legacy persistence, separately from production no-execution tests.
+
+Prefreeze verifier v2/verification/20261204T172921Z:63PASS/0FAIL/0SKIP,
+676primary Rust executions,156Python tests+5subtests. Raw Rust result-line sum684
+includes8nested receipts already counted by parent suites. All59prior hardware/
+04B/C1 named regressions pass. Original resident30+disabled5+malformed5 isolated
+authorization repetitions:40PASS/0FAIL, source-bound to this candidate. Shared
+authorization behavior and original authorization assertions are unchanged;
+120escalation is not required. Earlier failed setup verifiers172353Z and172616Z,
+interrupted shared-target authorization campaign and focused RED/GREEN evidence
+are retained and excluded from final counts. Final qualification uses consistent
+build backends, separate targets and disposable HOME/manager roots.
+
+One setup scope incident is disclosed: current PATH was printed in a tool result,
+exposing owner local paths. Raw PATH was not persisted into source/evidence/archive
+or used as a fixture. No private environment directory inventory was read. Narrow
+required build-tool lookup/cache access was build setup, not runtime inventory.
+No zero-policy-incident claim; Chief/owner assessment remains separate.
+
+Changed-source privacy FAIL17previously disclosed heuristics; cumulative FAIL23
+previously disclosed,0new/newly scoped,0exact,0unscanned. No sanitization or
+allowlist expansion. Full historical checkpoint/generated_cleanup/runtime_identity
+copies are excluded from the screened review archive; exact Git identities and
+narrow diff remain. Archive readiness is distinct from public distribution.
+
+Final exact-commit qualification, commit/tree, source-review hashes, archive
+manifest and separate validation receipt accompany StateMemory-03B-06-review.zip.
+This remains local synthetic evidence. No production access, live owner hardware
+or private environment inventory, privileged/device actions, network/install,
+push/merge/deploy/publication/license or03B-07 work. Chief review and final owner
+acceptance of03B-06 remain pending;03B-07 stays gated.

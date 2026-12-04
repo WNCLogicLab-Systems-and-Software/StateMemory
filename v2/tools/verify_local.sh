@@ -153,7 +153,7 @@ run_step "cargo fmt check" cargo fmt --manifest-path "$V2/Cargo.toml" -- --check
 run_step "cargo check locked" cargo check --manifest-path "$V2/Cargo.toml" --locked || true
 run_step "cargo test locked" cargo test --manifest-path "$V2/Cargo.toml" --locked || true
 
-BIN="$V2/target/debug/statememoryd"
+BIN="${CARGO_TARGET_DIR:-$V2/target}/debug/statememoryd"
 rm -f "$BIN"
 BUILD_OK=0
 if run_step "cargo build locked" cargo build --manifest-path "$V2/Cargo.toml" --locked; then
@@ -164,6 +164,26 @@ if cargo clippy --version >/dev/null 2>&1; then
   run_step "cargo clippy" cargo clippy --manifest-path "$V2/Cargo.toml" --locked --all-targets -- -D warnings || true
 else
   skip_step "cargo clippy" "clippy component is not installed"
+fi
+
+# CLI smoke fixtures use an empty HOME/manager root supplied by the qualification
+# runner and a synthetic default runtime PATH. Explicit per-test PATH fixtures
+# remain authoritative. This harness wrapper is never installed or product code.
+if (( BUILD_OK == 1 )); then
+  NATIVE_BIN="$BIN"
+  mkdir -p "$TMP/default-runtime-bin" "$TMP/fixture-cli"
+  ln -s /usr/bin/git "$TMP/default-runtime-bin/git"
+  printf '#!/bin/sh\nprintf "Python 3.12.0\\n"\n' >"$TMP/default-runtime-bin/python3"
+  chmod 700 "$TMP/default-runtime-bin/python3"
+  cat >"$TMP/fixture-cli/statememoryd" <<'SMCLI'
+#!/bin/sh
+if [ "$PATH" = "$STATEMEMORY_VERIFY_BUILD_PATH" ]; then PATH="$STATEMEMORY_VERIFY_RUNTIME_PATH"; export PATH; fi
+exec "$STATEMEMORY_VERIFY_NATIVE_BIN" "$@"
+SMCLI
+  chmod 700 "$TMP/fixture-cli/statememoryd"
+  export STATEMEMORY_VERIFY_BUILD_PATH="$PATH"
+  export STATEMEMORY_VERIFY_NATIVE_BIN="$NATIVE_BIN" STATEMEMORY_VERIFY_RUNTIME_PATH="$TMP/default-runtime-bin"
+  BIN="$TMP/fixture-cli/statememoryd"
 fi
 
 

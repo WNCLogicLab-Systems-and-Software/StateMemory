@@ -277,6 +277,18 @@ pub fn refresh_visibility_projections(
                 observed_at,
                 Some(&config.profiles),
             );
+        let relationships =
+            crate::obsidian_semantics::render_runtime_relationship_views_safely_with_profiles(
+                &config.generated_root,
+                &config.database_path,
+                observed_at,
+                Some(&config.profiles),
+            );
+        if relationships.status == "failed" {
+            return Err(ReconcileError {
+                code: "visibility_projection_refresh_failed",
+            });
+        }
         if hardware.status == "failed" {
             return Err(ReconcileError {
                 code: "visibility_projection_refresh_failed",
@@ -618,7 +630,7 @@ where
     };
 
     verify_operation_policy(config, authorizer, observed_at, true)?;
-    let toolchain = if authorizer
+    let mut toolchain = if authorizer
         .authorize(CollectorId::ToolchainContextV2)
         .is_ok()
     {
@@ -782,6 +794,16 @@ where
     );
     if let Some(metrics) = core.metrics.as_mut().and_then(Value::as_object_mut) {
         metrics.insert("hardware_projection".into(),json!({"status":hardware.status,"generated_files":hardware.generated_files,"touched_files":hardware.touched_files}));
+    }
+    let relationships =
+        crate::obsidian_semantics::render_runtime_relationship_views_safely_with_profiles(
+            &config.generated_root,
+            database_path,
+            observed_at,
+            Some(&config.profiles),
+        );
+    if let Some(metrics) = toolchain.metrics.as_mut().and_then(Value::as_object_mut) {
+        metrics.insert("relationship_projection".into(),json!({"status":relationships.status,"generated_files":relationships.generated_files,"touched_files":relationships.touched_files}));
     }
     let cleanup_report = crate::generated_cleanup::prune_disabled_profile_views_with_report(
         &config.generated_root,

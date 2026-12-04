@@ -2,12 +2,10 @@ use crate::collectors::toolchain::{
     collect_toolchain_context, ToolchainCollectorResult, ToolchainEvidence, TOOLCHAIN_STATE_TYPES,
 };
 use crate::storage::{current_revision, StorageError};
-use crate::v2_observation::{record_v2_observation, remove_v2_observation, RemoveV2Observation};
+use crate::v2_observation::{remove_v2_observation, RemoveV2Observation};
 use crate::v2_protocol::validate_v2_timestamp_text;
 use crate::v2_snapshot::{publish_v2_snapshot, V2SnapshotError};
-use crate::v2_storage::{
-    initialize_v2_extension, list_v2_states, put_v2_coverage, v2_current_revision,
-};
+use crate::v2_storage::{initialize_v2_extension, put_v2_coverage, v2_current_revision};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -88,7 +86,7 @@ pub fn run_toolchain_scan_deferred_snapshot(
 fn persist_toolchain_result(
     database_path: &Path,
     observed_at: &str,
-    result: ToolchainCollectorResult,
+    mut result: ToolchainCollectorResult,
     publish_snapshot: bool,
 ) -> Result<ToolchainScanResult, ToolchainScanError> {
     initialize_v2_extension(database_path)?;
@@ -96,6 +94,44 @@ fn persist_toolchain_result(
     let mut changes = 0_usize;
     let mut removals = 0_usize;
 
+    let prior = crate::v2_storage::scoped_projection_records(
+        database_path,
+        &[crate::profile::Profile::Developer],
+    )?
+    .states;
+    // Preserve established projection subjects only when an unambiguous existing
+    // anchor (or a unique legacy same-value row) establishes the mapping.
+    let incoming = result.evidence.clone();
+    for item in &mut result.evidence {
+        if !item.state["runtime_ref"].is_string() {
+            continue;
+        }
+        let exact = prior
+            .iter()
+            .filter(|old| {
+                old.state_type == item.state_type
+                    && old.state["runtime_ref"] == item.state["runtime_ref"]
+            })
+            .collect::<Vec<_>>();
+        if exact.len() == 1 {
+            item.subject = exact[0].subject.clone();
+            continue;
+        }
+        let legacy = prior
+            .iter()
+            .filter(|old| {
+                old.state_type == item.state_type
+                    && old.state["runtime_ref"].is_null()
+                    && ["name", "manager", "project_id", "version"]
+                        .iter()
+                        .all(|f| old.state[*f] == item.state[*f])
+            })
+            .collect::<Vec<_>>();
+        if legacy.len() == 1 && result_identity_count(&incoming, &item.state_type, &item.state) == 1
+        {
+            item.subject = legacy[0].subject.clone();
+        }
+    }
     let mut current_subjects = BTreeMap::<String, HashSet<String>>::new();
     for evidence in &result.evidence {
         current_subjects
@@ -115,7 +151,7 @@ fn persist_toolchain_result(
         }
 
         let subjects = current_subjects.get(*state_type);
-        for existing in list_v2_states(database_path, state_type)? {
+        for existing in prior.iter().filter(|r| r.state_type == *state_type) {
             if subjects.is_some_and(|subjects| subjects.contains(&existing.subject)) {
                 continue;
             }
@@ -166,24 +202,98 @@ fn persist_toolchain_result(
     })
 }
 
-fn persist_evidence(
-    database_path: &Path,
-    observed_at: &str,
-    evidence: &ToolchainEvidence,
-) -> Result<bool, StorageError> {
-    let outcome = record_v2_observation(
-        database_path,
-        &evidence.state_type,
-        &evidence.subject,
-        &evidence.state,
-        observed_at,
-        "toolchain",
-        "toolchain_state_discovered",
-        "toolchain_state_changed",
-        "statememory-v2-toolchain",
-        &[],
-    )?;
-    Ok(outcome.changed)
+fn result_identity_count(
+    items: &[ToolchainEvidence],
+    state_type: &str,
+    state: &serde_json::Value,
+) -> usize {
+    items
+        .iter()
+        .filter(|i| {
+            i.state_type == state_type
+                && ["name", "manager", "project_id", "version"]
+                    .iter()
+                    .all(|f| i.state[*f] == state[*f])
+        })
+        .count()
+}
+fn persist_evidence(db: &Path, stamp: &str, e: &ToolchainEvidence) -> Result<bool, StorageError> {
+    use rusqlite::OptionalExtension;
+    use serde_json::{json, Value};
+    let mut c = crate::storage::open_database_read_write(db)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let hidden:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM v2_states WHERE state_type=?1 AND subject=?2 AND NOT(attribution_profile='developer' AND attribution_status='resolved'))",rusqlite::params![e.state_type,e.subject],|r|r.get(0))?;
+    let previous:Option<(String,Option<String>)>=tx.query_row("SELECT state_json,last_verified_at FROM v2_states WHERE state_type=?1 AND subject=?2 AND attribution_profile='developer' AND attribution_status='resolved'",rusqlite::params![e.state_type,e.subject],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let old: Option<Value> = previous
+        .as_ref()
+        .map(|(s, _)| serde_json::from_str(s))
+        .transpose()?;
+    let mut state = e.state.clone();
+    let partial = state["runtime_relationship"]["status"] == "runtime_unavailable";
+    if partial {
+        if let Some(old) = old.as_ref() {
+            let a = &old["runtime_relationship"];
+            let b = &mut state["runtime_relationship"];
+            if b["runtime_refs"] == a["runtime_refs"] && a["observed_version"].is_array() {
+                b["observed_version"] = a["observed_version"].clone();
+                b["retained"] = json!(true);
+            }
+        }
+    }
+    let mut ignored = Vec::new();
+    if let Some(old) = old.as_ref() {
+        if old["runtime_ref"].is_null() {
+            ignored.push("runtime_ref");
+        }
+        let same = ["runtime_refs", "observed_version", "association"]
+            .iter()
+            .all(|f| old["runtime_relationship"][*f] == state["runtime_relationship"][*f]);
+        if old["runtime_relationship"].is_null() || same {
+            ignored.push("runtime_relationship");
+        }
+    }
+    let changed = if hidden {
+        crate::v2_storage::record_v2_event_conn(
+            &tx,
+            crate::v2_storage::NewV2Event {
+                occurred_at: stamp,
+                recorded_at: stamp,
+                event_type: "toolchain_state_discovered",
+                category: "toolchain",
+                subject: &e.subject,
+                source: "statememory-v2-toolchain",
+                confidence: "direct",
+                before_state: None,
+                after_state: Some(&state),
+                details: None,
+            },
+        )?;
+        crate::v2_storage::put_v2_state_conn(&tx, &e.state_type, &e.subject, stamp, &state)?;
+        true
+    } else {
+        crate::v2_observation::record_v2_observation_tx(
+            &tx,
+            &e.state_type,
+            &e.subject,
+            &state,
+            stamp,
+            "toolchain",
+            "toolchain_state_discovered",
+            "toolchain_state_changed",
+            "statememory-v2-toolchain",
+            &ignored,
+        )?
+        .changed
+    };
+    if partial {
+        let verified = previous.as_ref().and_then(|(_, t)| t.as_deref());
+        tx.execute(
+            "UPDATE v2_states SET last_verified_at=?1 WHERE state_type=?2 AND subject=?3",
+            rusqlite::params![verified, e.state_type, e.subject],
+        )?;
+    }
+    tx.commit()?;
+    Ok(changed)
 }
 
 #[cfg(test)]

@@ -93,6 +93,28 @@ pub(crate) fn record_runtime_observation(
         [subject],
         |row| row.get(0),
     )?;
+    use rusqlite::OptionalExtension;
+    let previous:Option<String>=tx.query_row("SELECT state_json FROM observed_states WHERE state_type='runtime' AND subject=? AND attribution_profile='developer' AND attribution_status='resolved'",[subject],|r|r.get(0)).optional()?;
+    let previous: Option<Value> = previous
+        .as_ref()
+        .map(|s| serde_json::from_str(s))
+        .transpose()?;
+    let mut ignored = vec![
+        "active_on_path",
+        "probe_status",
+        "cargo_probe_status",
+        "environment_metadata_status",
+        "environment_ref",
+        "environment_scope",
+        "version_basis",
+    ];
+    if let Some(old) = previous.as_ref() {
+        for field in ["version", "cargo_version"] {
+            if old[field].is_null() || state[field].is_null() {
+                ignored.push(field);
+            }
+        }
+    }
     let outcome = if untrusted_previous {
         // A newly authorized runtime observation cannot import another profile's
         // predecessor into its before_state. Historical events stay untouched.
@@ -130,7 +152,7 @@ pub(crate) fn record_runtime_observation(
             "runtime_discovered",
             "runtime_state_changed",
             source,
-            &["active_on_path"],
+            &ignored,
         )?
     };
     if let Some(previous_time) = previous_time.filter(|_| !untrusted_previous) {
@@ -206,7 +228,24 @@ pub fn reconcile_runtime_evidence(
 
     for path_state in path_states {
         let state = path_state.clone();
-        let key = runtime_identity_key(&state);
+        let mut key = runtime_identity_key(&state);
+        if !reconciled.contains_key(&key)
+            && state["source"] == "path"
+            && state["real_path"].as_str().is_some_and(|p| !p.is_empty())
+        {
+            let same = reconciled
+                .iter()
+                .filter(|(k, v)| {
+                    k.kind == key.kind
+                        && k.project == key.project
+                        && v["real_path"] == state["real_path"]
+                })
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>();
+            if same.len() == 1 {
+                key = same[0].clone();
+            }
+        }
         if let Some(existing) = reconciled.get_mut(&key) {
             if let Some(object) = existing.as_object_mut() {
                 let active = object
@@ -218,6 +257,11 @@ pub fn reconcile_runtime_evidence(
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
                 object.insert("active_on_path".to_owned(), Value::Bool(active));
+                for field in ["probe_status", "cargo_probe_status"] {
+                    if state[field].is_string() {
+                        object.insert(field.into(), state[field].clone());
+                    }
+                }
                 let existing_version = object
                     .get("version")
                     .and_then(Value::as_str)
@@ -298,6 +342,29 @@ fn safe_filename(value: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// Mark an unobserved project association unavailable without refreshing its
+/// whole-row clock or importing hidden predecessors. Historical events stay raw.
+pub(crate) fn mark_unobserved_environments(
+    db: &std::path::Path,
+    seen: &std::collections::HashSet<String>,
+) -> Result<(), crate::storage::StorageError> {
+    for record in crate::storage::list_runtime_observed_state_records(db)? {
+        if record.state["source"] != "project-venv" || seen.contains(&record.subject) {
+            continue;
+        }
+        let mut state = record.state;
+        state["environment_metadata_status"] = serde_json::json!("unavailable");
+        crate::storage::put_observed_state(
+            db,
+            "runtime",
+            &record.subject,
+            &record.observed_at,
+            &state,
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
