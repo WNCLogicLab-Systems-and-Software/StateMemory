@@ -339,24 +339,15 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
     let mut v2_coverage_count = 0usize;
 
     if database_path.is_file() {
-        if let Ok(records) = crate::storage::list_collector_coverage_with_attribution(database_path)
-        {
-            v1_coverage_count = records
-                .into_iter()
-                .filter(|(_, attribution)| {
-                    attribution.is_visible_in_ordinary_view(&config.profiles)
-                })
-                .count();
+        if let Ok(records) = crate::storage::list_collector_coverage_with_profiles(
+            database_path,
+            Some(&config.profiles),
+        ) {
+            v1_coverage_count = records.len();
         }
-        if let Ok(records) = crate::v2_storage::list_ordinary_v2_coverage(database_path) {
-            v2_coverage_count = records
-                .into_iter()
-                .filter(|record| {
-                    record
-                        .attribution
-                        .is_visible_in_ordinary_view(&config.profiles)
-                })
-                .count();
+        if let Ok(records) = crate::v2_storage::scoped_v2_coverage(database_path, &config.profiles)
+        {
+            v2_coverage_count = records.len();
         }
     }
 

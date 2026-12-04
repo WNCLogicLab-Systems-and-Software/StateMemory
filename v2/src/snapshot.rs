@@ -3,9 +3,9 @@ use crate::protocol::{
     canonical_json_bytes, validate_snapshot, ProtocolValidationError, MAX_SNAPSHOT_BYTES,
 };
 use crate::storage::{
-    current_revision, list_collector_coverage, list_collector_coverage_with_attribution,
-    list_observed_state_records, put_collector_coverage, visible_v1_revision, ObservedStateRecord,
-    StorageError,
+    current_revision, get_collector_coverage, list_collector_coverage_with_profiles,
+    list_observed_state_records_with_profiles, put_collector_coverage, visible_v1_revision,
+    ObservedStateRecord, StorageError,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -81,7 +81,7 @@ pub fn build_current_snapshot_with_profiles(
     generated_at: &str,
     profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<Value, SnapshotError> {
-    let coverage_with_attr = list_collector_coverage_with_attribution(database_path)?;
+    let coverage_with_attr = list_collector_coverage_with_profiles(database_path, profiles)?;
     let coverage_records: Vec<CoverageRecord> = coverage_with_attr
         .into_iter()
         .filter(|(_, attribution)| {
@@ -142,7 +142,7 @@ pub fn build_current_snapshot_with_profiles(
         .unwrap_or(true);
 
     let mut project_relationships = Vec::new();
-    for mut record in list_observed_state_records(database_path)? {
+    for mut record in list_observed_state_records_with_profiles(database_path, profiles)? {
         record.state =
             crate::command_failure_projection::project_state(&record.state_type, record.state);
         if let Some(profs) = profiles {
@@ -209,13 +209,8 @@ pub fn persist_periodic_scan_coverage(
     coverage: &BTreeMap<String, PeriodicCoverageInput>,
     observed_at: &str,
 ) -> Result<(), SnapshotError> {
-    let existing: HashMap<String, CoverageRecord> = list_collector_coverage(database_path)?
-        .into_iter()
-        .map(|record| (record.collector_id.clone(), record))
-        .collect();
-
     for (collector_id, raw) in coverage {
-        let previous = existing.get(collector_id);
+        let previous = get_collector_coverage(database_path, collector_id)?;
         let status_text = raw.status.as_deref();
 
         let coverage_status = if status_text == Some("disabled") {
@@ -234,7 +229,9 @@ pub fn persist_periodic_scan_coverage(
         let last_success_at = if coverage_status == CoverageStatus::Healthy {
             Some(observed_at.to_owned())
         } else {
-            previous.and_then(|record| record.last_success_at.clone())
+            previous
+                .as_ref()
+                .and_then(|record| record.last_success_at.clone())
         };
 
         let reason_code = if coverage_status == CoverageStatus::Healthy {

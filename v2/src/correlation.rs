@@ -501,14 +501,18 @@ fn list_relevant_v1_events(
                before_state, after_state
         FROM events
         WHERE attribution_status = 'resolved'
-          AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND sm_time(occurred_at) > sm_time(?)
+          AND attribution_profile IN (SELECT value FROM json_each(?1))
+          AND sm_time(occurred_at) > sm_time(?2)
           AND (
-              (category = 'project' AND subject = ?)
-              OR category = 'software'
+              (category = 'project' AND subject = ?3)
+              OR (
+                  category = 'software'
+                  AND COALESCE(CASE WHEN json_valid(before_state) THEN json_extract(before_state, '$.project') END, ?3) = ?3
+                  AND COALESCE(CASE WHEN json_valid(after_state) THEN json_extract(after_state, '$.project') END, ?3) = ?3
+              )
           )
         ORDER BY sm_time(occurred_at) ASC, id ASC
-        LIMIT ?
+        LIMIT ?4
         ",
     )?;
     let rows = statement.query_map(
@@ -599,7 +603,7 @@ fn list_relevant_v2_events(
           AND (
               subject = ?
               OR subject = ?
-              OR source = 'statememory-v2-developer'
+              OR (source = 'statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
               OR source = 'statememory-v2-core'
           )
         ORDER BY sm_time(occurred_at) ASC, id ASC
@@ -730,15 +734,19 @@ fn list_windowed_v1_events(
                before_state, after_state
         FROM events
         WHERE attribution_status = 'resolved'
-          AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND sm_time(occurred_at) >= sm_time(?)
-          AND sm_time(occurred_at) < sm_time(?)
+          AND attribution_profile IN (SELECT value FROM json_each(?1))
+          AND sm_time(occurred_at) >= sm_time(?2)
+          AND sm_time(occurred_at) < sm_time(?3)
           AND (
-              (category = 'project' AND subject = ?)
-              OR category = 'software'
+              (category = 'project' AND subject = ?4)
+              OR (
+                  category = 'software'
+                  AND COALESCE(CASE WHEN json_valid(before_state) THEN json_extract(before_state, '$.project') END, ?4) = ?4
+                  AND COALESCE(CASE WHEN json_valid(after_state) THEN json_extract(after_state, '$.project') END, ?4) = ?4
+              )
           )
         ORDER BY sm_time(occurred_at) DESC, id DESC
-        LIMIT ?
+        LIMIT ?5
         ",
     )?;
     let rows = statement.query_map(
@@ -830,7 +838,7 @@ fn list_windowed_v2_events(
           AND (
               subject = ?
               OR subject = ?
-              OR source = 'statememory-v2-developer'
+              OR (source = 'statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
               OR source = 'statememory-v2-core'
           )
         ORDER BY sm_time(occurred_at) DESC, id DESC
@@ -947,15 +955,19 @@ fn list_recovery_v1_events(
                before_state, after_state
         FROM events
         WHERE attribution_status = 'resolved'
-          AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND sm_time(occurred_at) > sm_time(?)
-          AND sm_time(occurred_at) < sm_time(?)
+          AND attribution_profile IN (SELECT value FROM json_each(?1))
+          AND sm_time(occurred_at) > sm_time(?2)
+          AND sm_time(occurred_at) < sm_time(?3)
           AND (
-              (category = 'project' AND subject = ?)
-              OR category = 'software'
+              (category = 'project' AND subject = ?4)
+              OR (
+                  category = 'software'
+                  AND COALESCE(CASE WHEN json_valid(before_state) THEN json_extract(before_state, '$.project') END, ?4) = ?4
+                  AND COALESCE(CASE WHEN json_valid(after_state) THEN json_extract(after_state, '$.project') END, ?4) = ?4
+              )
           )
         ORDER BY sm_time(occurred_at) DESC, id DESC
-        LIMIT ?
+        LIMIT ?5
         ",
     )?;
     let rows = statement.query_map(
@@ -1047,7 +1059,7 @@ fn list_recovery_v2_events(
           AND (
               subject = ?
               OR subject = ?
-              OR source = 'statememory-v2-developer'
+              OR (source = 'statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
               OR source = 'statememory-v2-core'
           )
         ORDER BY sm_time(occurred_at) DESC, id DESC
@@ -1201,6 +1213,11 @@ fn v1_relevance(
     }
 
     if category == "software" {
+        if state_project(before).is_some_and(|project| project != project_id)
+            || state_project(after).is_some_and(|project| project != project_id)
+        {
+            return None;
+        }
         if state_mentions_project(before, project_id) || state_mentions_project(after, project_id) {
             return Some("project-runtime");
         }
@@ -1210,11 +1227,14 @@ fn v1_relevance(
     None
 }
 
-fn state_mentions_project(state: Option<&Value>, project_id: &str) -> bool {
+fn state_project(state: Option<&Value>) -> Option<&str> {
     state
         .and_then(|value| value.get("project"))
         .and_then(Value::as_str)
-        == Some(project_id)
+}
+
+fn state_mentions_project(state: Option<&Value>, project_id: &str) -> bool {
+    state_project(state) == Some(project_id)
 }
 
 fn sanitize_v1_subject(

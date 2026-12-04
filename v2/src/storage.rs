@@ -863,45 +863,55 @@ pub fn list_runtime_observed_state_records(
 pub fn list_observed_state_records(
     database_path: &Path,
 ) -> StorageResult<Vec<ObservedStateRecord>> {
+    list_observed_state_records_with_profiles(database_path, None)
+}
+
+/// Scope ordinary consumers before reading or decoding hidden payloads. None
+/// preserves the explicit unscoped/legacy reader contract, including its errors.
+pub(crate) fn list_observed_state_records_with_profiles(
+    database_path: &Path,
+    profiles: Option<&[crate::profile::Profile]>,
+) -> StorageResult<Vec<ObservedStateRecord>> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "observed_states", "attribution_status")?;
     let sql = if has_attr {
-        "
-        SELECT state_type, subject, observed_at, state_json,
-               attribution_profile, attribution_status
-        FROM observed_states
-        ORDER BY state_type ASC, subject ASC
-        "
+        "SELECT state_type, subject, observed_at, state_json, attribution_profile, attribution_status
+         FROM observed_states
+         WHERE (?1 IS NULL OR (attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1))))
+         ORDER BY state_type ASC, subject ASC"
     } else {
-        "
-        SELECT state_type, subject, observed_at, state_json
-        FROM observed_states
-        ORDER BY state_type ASC, subject ASC
-        "
+        "SELECT state_type, subject, observed_at, state_json FROM observed_states ORDER BY state_type ASC, subject ASC"
     };
+    let scope = profiles
+        .map(|p| serde_json::to_string(&p.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
     let mut statement = connection.prepare(sql)?;
-    let rows = statement.query_map([], |row| {
+    let mut rows = if has_attr {
+        statement.query(params![scope])?
+    } else {
+        statement.query([])?
+    };
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
         let state_type: String = row.get(0)?;
-        let subject: String = row.get(1)?;
-        let observed_at: String = row.get(2)?;
-        let state_json: String = row.get(3)?;
         let attribution = if has_attr {
             let p: Option<String> = row.get(4)?;
-            let s: Option<String> = row.get(5)?;
-            Attribution::from_db_fields(p.as_deref(), s.as_deref())
+            let status: Option<String> = row.get(5)?;
+            Attribution::from_db_fields(p.as_deref(), status.as_deref())
         } else {
             classify_v1_state(&state_type)
         };
-        Ok((state_type, subject, observed_at, state_json, attribution))
-    })?;
-
-    let mut result = Vec::new();
-    for row in rows {
-        let (state_type, subject, observed_at, state_json, attribution) = row?;
+        if profiles.is_some_and(|p| !attribution.is_visible_in_ordinary_view(p)) {
+            continue;
+        }
+        if profiles.is_some() && classify_v1_state(&state_type) != attribution {
+            continue;
+        }
+        let state_json: String = row.get(3)?;
         result.push(ObservedStateRecord {
             state_type,
-            subject,
-            observed_at,
+            subject: row.get(1)?,
+            observed_at: row.get(2)?,
             state: serde_json::from_str(&state_json)?,
             attribution,
         });
@@ -960,55 +970,105 @@ pub fn list_collector_coverage(database_path: &Path) -> StorageResult<Vec<Covera
         .collect())
 }
 
+pub(crate) fn get_collector_coverage(
+    database_path: &Path,
+    collector_id: &str,
+) -> StorageResult<Option<CoverageRecord>> {
+    let connection = open_database_read_only(database_path)?;
+    let has_attr = table_has_column(&connection, "collector_coverage", "attribution_status")?;
+    let expected = classify_v1_coverage(collector_id);
+    if has_attr && expected.status_str() != crate::attribution::STATUS_RESOLVED {
+        return Ok(None);
+    }
+    let row: Option<(String, String, Option<String>, Option<String>)> = if has_attr {
+        connection
+            .query_row(
+                "SELECT delivery_mode, coverage_status, last_success_at, reason_code
+                 FROM collector_coverage
+                 WHERE collector_id = ?
+                   AND attribution_status = 'resolved'
+                   AND attribution_profile = ?",
+                params![collector_id, expected.profile_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+    } else {
+        connection
+            .query_row(
+                "SELECT delivery_mode, coverage_status, last_success_at, reason_code
+                 FROM collector_coverage
+                 WHERE collector_id = ?",
+                params![collector_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+    };
+    let Some((delivery_mode, coverage_status, last_success_at, reason_code)) = row else {
+        return Ok(None);
+    };
+    let delivery_mode = DeliveryMode::parse(&delivery_mode)
+        .map_err(|_| StorageError::Invalid("invalid stored delivery_mode"))?;
+    let coverage_status = CoverageStatus::parse(&coverage_status)
+        .map_err(|_| StorageError::Invalid("invalid stored coverage_status"))?;
+    let record = CoverageRecord::new(
+        collector_id,
+        delivery_mode,
+        coverage_status,
+        last_success_at,
+        reason_code,
+    )
+    .map_err(|_| StorageError::Invalid("invalid stored coverage record"))?;
+    Ok(Some(record))
+}
+
 pub fn list_collector_coverage_with_attribution(
     database_path: &Path,
+) -> StorageResult<Vec<(CoverageRecord, Attribution)>> {
+    list_collector_coverage_with_profiles(database_path, None)
+}
+
+/// Filter authorization metadata before decoding coverage enums or reasons.
+pub(crate) fn list_collector_coverage_with_profiles(
+    database_path: &Path,
+    profiles: Option<&[crate::profile::Profile]>,
 ) -> StorageResult<Vec<(CoverageRecord, Attribution)>> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "collector_coverage", "attribution_status")?;
     let sql = if has_attr {
-        "
-        SELECT collector_id, delivery_mode, coverage_status,
-               last_success_at, reason_code,
-               attribution_profile, attribution_status
-        FROM collector_coverage
-        ORDER BY collector_id ASC
-        "
+        "SELECT collector_id, delivery_mode, coverage_status, last_success_at, reason_code, attribution_profile, attribution_status
+         FROM collector_coverage
+         WHERE (?1 IS NULL OR (attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1))))
+         ORDER BY collector_id ASC"
     } else {
-        "
-        SELECT collector_id, delivery_mode, coverage_status,
-               last_success_at, reason_code
-        FROM collector_coverage
-        ORDER BY collector_id ASC
-        "
+        "SELECT collector_id, delivery_mode, coverage_status, last_success_at, reason_code FROM collector_coverage ORDER BY collector_id ASC"
     };
+    let scope = profiles
+        .map(|p| serde_json::to_string(&p.iter().map(|p| p.as_str()).collect::<Vec<_>>()))
+        .transpose()?;
     let mut statement = connection.prepare(sql)?;
-    let rows = statement.query_map([], |row| {
+    let mut rows = if has_attr {
+        statement.query(params![scope])?
+    } else {
+        statement.query([])?
+    };
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
         let collector_id: String = row.get(0)?;
-        let delivery_mode: String = row.get(1)?;
-        let coverage_status: String = row.get(2)?;
-        let last_success_at: Option<String> = row.get(3)?;
-        let reason_code: Option<String> = row.get(4)?;
-        let attr = if has_attr {
+        let attribution = if has_attr {
             let p: Option<String> = row.get(5)?;
-            let s: Option<String> = row.get(6)?;
-            Attribution::from_db_fields(p.as_deref(), s.as_deref())
+            let status: Option<String> = row.get(6)?;
+            Attribution::from_db_fields(p.as_deref(), status.as_deref())
         } else {
             classify_v1_coverage(&collector_id)
         };
-        Ok((
-            collector_id,
-            delivery_mode,
-            coverage_status,
-            last_success_at,
-            reason_code,
-            attr,
-        ))
-    })?;
-
-    let mut result = Vec::new();
-    for row in rows {
-        let (collector_id, delivery_mode, coverage_status, last_success_at, reason_code, attr) =
-            row?;
+        if profiles.is_some_and(|p| !attribution.is_visible_in_ordinary_view(p)) {
+            continue;
+        }
+        if profiles.is_some() && classify_v1_coverage(&collector_id) != attribution {
+            continue;
+        }
+        let delivery_mode: String = row.get(1)?;
+        let coverage_status: String = row.get(2)?;
         let delivery_mode = DeliveryMode::parse(&delivery_mode)
             .map_err(|_| StorageError::Invalid("invalid stored delivery_mode"))?;
         let coverage_status = CoverageStatus::parse(&coverage_status)
@@ -1017,11 +1077,11 @@ pub fn list_collector_coverage_with_attribution(
             collector_id,
             delivery_mode,
             coverage_status,
-            last_success_at,
-            reason_code,
+            row.get(3)?,
+            row.get(4)?,
         )
         .map_err(|_| StorageError::Invalid("invalid stored coverage record"))?;
-        result.push((record, attr));
+        result.push((record, attribution));
     }
     Ok(result)
 }

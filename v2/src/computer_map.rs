@@ -1,8 +1,8 @@
 use crate::bear_views::build_bear_presentation;
 use crate::profile::{Profile, ALL_PROFILES};
 use crate::storage::{
-    list_collector_coverage_with_attribution, list_observed_state_records, open_database_read_only,
-    StorageError,
+    list_collector_coverage_with_profiles, list_observed_state_records_with_profiles,
+    open_database_read_only, StorageError,
 };
 use crate::v2_storage::{list_ordinary_v2_coverage, list_ordinary_v2_states};
 use rusqlite::OptionalExtension;
@@ -55,8 +55,8 @@ pub fn build_computer_map_with_options(
         .map(|p| p.contains(&Profile::PersonalDesktop))
         .unwrap_or(true);
 
-    let v1_states = list_observed_state_records(database_path)?;
-    let v1_coverage_all = list_collector_coverage_with_attribution(database_path)?;
+    let v1_states = list_observed_state_records_with_profiles(database_path, active_profiles)?;
+    let v1_coverage_all = list_collector_coverage_with_profiles(database_path, active_profiles)?;
     let v1_coverage: Vec<_> = v1_coverage_all
         .into_iter()
         .filter(|(_, attr)| {

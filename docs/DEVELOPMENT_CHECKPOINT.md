@@ -586,3 +586,38 @@ No production access, live owner environment inventory, raw environment dump,
 project script execution, sudo/device action, schema/protocol/dependency changes,
 push/merge/deploy/publication/license or03B-07 work. Chief review and final owner
 acceptance remain separate;03B-07 gated.
+
+## 03B-07 Developer Promise Integration & Final Qualification
+
+Delegated Chief of Staff acceptance of 03B-06 and 03B-06-C1 protects commit
+`931da4c0ed673c8e17826c07b166907235884f32`, tree `99b117d56b6f60ce133a430485f35d911ae96932`
+(F-03B06-CS01 closed). Engineering ownership of 03B-07 transferred from Codex
+(which reached its usage allocation after establishing `v2/tests/developer_promise_07.rs`,
+reproducing the hidden malformed V1 row defect, and initiating scoped reader filtering
+in `storage.rs`, `computer_map.rs`, and `snapshot.rs`) to Antigravity.
+
+Antigravity preserved all Codex changes and investigation evidence, reproduced and
+resolved additional in-scope defects (`classify_v1_*` mismatch filtering and
+attribution-checked `get_collector_coverage` in `storage.rs`, `snapshot.rs`,
+`collectors/developer.rs`; `list_developer_observed_states` scoping in
+`collectors/developer.rs`; `v2_storage.rs::scoped_v2_coverage` counts in
+`doctor.rs::get_status`; scoped V2 projection reads in `obsidian_semantics.rs`;
+pre-`LIMIT` multi-project separation in `correlation.rs`), and expanded
+`v2/tests/developer_promise_07.rs` to 13 offline seccomp-isolated (`deny_network()`)
+acceptance tests covering the full Stage A–E journey, genuine `pyvenv.cfg` descriptor
+changes, exact chronology/boundaries, privacy/revocation/historical matrix, hidden
+malformed/misattributed row noninterference, generated-view reconstruction/preservation,
+and standalone CLI operation.
+
+Integrated contract, complete 03B capability traceability matrix, and 03B closure report
+are recorded in `docs/v2/DEVELOPER_EDITION_07_CONTRACT.md`. Prior 03B-06 raw PATH
+tool-result exposure remains disclosed without reproducing raw values. Changed-source
+privacy scan retains 3 previously disclosed historical heuristic findings in
+`v2/src/snapshot.rs` (lines 555, 560, 561 (previously 558, 563, 564)); cumulative scan retains 23 previously
+disclosed historical heuristics, 0 newly scoped, 0 newly introduced, 0 exact, 0 unscanned.
+Full precommit/exact-commit 63-gate verifiers, 40-run isolated authorization campaign,
+independent scoped source review, and `StateMemory-03B-07-review.zip` validation
+receipt bind the frozen candidate commit. Chief review, owner acceptance, DP-17 visual
+Obsidian acceptance, external BEAR qualification, public distribution, remote push,
+production deployment, and 03C remain gated.
+

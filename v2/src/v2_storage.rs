@@ -731,6 +731,39 @@ pub struct V2EvidenceRecords {
     pub coverage: Vec<V2CoverageRecord>,
 }
 
+pub(crate) fn scoped_v2_coverage(
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<Vec<V2CoverageRecord>, StorageError> {
+    let mut connection = open_database_read_only(database_path)?;
+    let transaction = connection.transaction()?;
+    let schema: (i64, Option<i64>) = transaction.query_row(
+        "SELECT COUNT(*), MAX(version) FROM v2_schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if matches!(schema.1, Some(1..=3)) {
+        drop(transaction);
+        drop(connection);
+        return Ok(list_ordinary_v2_coverage(database_path)?
+            .into_iter()
+            .filter(|r| {
+                r.attribution.is_visible_in_ordinary_view(profiles)
+                    && classify_v2_coverage(&r.collector_id) == r.attribution
+                    && crate::profile::is_collector_authorized(profiles, &r.collector_id)
+            })
+            .collect());
+    }
+    if schema != (1, Some(V2_EXTENSION_SCHEMA_VERSION)) {
+        return Err(StorageError::Invalid("unsupported raw V2 evidence schema"));
+    }
+    let scope = serde_json::to_string(&profiles.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+    let mut bytes = 0;
+    let coverage = read_scoped_v2_coverage_tx(&transaction, profiles, &scope, &mut bytes)?;
+    transaction.commit()?;
+    Ok(coverage)
+}
+
 /// Existing projection compatibility: current schemas use the bounded scoped
 /// transaction; legacy read-only schemas keep their clocks and filter metadata
 /// before decoding JSON, without migration or hidden-payload interference.
@@ -827,49 +860,56 @@ pub fn read_scoped_v2_evidence(
         }
         result
     };
-    let coverage = {
-        let mut statement = transaction.prepare(
-            "SELECT collector_id, coverage_status, observed_at, reason_code,
-                    last_success_at, last_attempt_at, attribution_profile, attribution_status
-             FROM v2_collector_coverage
-             WHERE attribution_status = 'resolved'
-               AND attribution_profile IN (SELECT value FROM json_each(?))
-             ORDER BY collector_id",
-        )?;
-        let mut rows = statement.query(params![&scope])?;
-        let mut result = Vec::new();
-        while let Some(row) = rows.next()? {
-            let collector_id: String = row.get(0)?;
-            let profile: String = row.get(6)?;
-            let attribution = Attribution::from_db_fields(Some(&profile), Some("resolved"));
-            if !attribution.is_visible_in_ordinary_view(profiles)
-                || classify_v2_coverage(&collector_id) != attribution
-                || !crate::profile::is_collector_authorized(profiles, &collector_id)
-            {
-                continue;
-            }
-            if result.len() >= crate::v2_protocol::MAX_V2_COLLECTORS {
-                return Err(StorageError::Invalid(
-                    "raw V2 evidence coverage limit exceeded",
-                ));
-            }
-            count_raw_evidence_bytes(row, 8, &mut bytes)?;
-            result.push(crate::environment_projection::project_coverage(
-                V2CoverageRecord {
-                    collector_id,
-                    coverage_status: row.get(1)?,
-                    observed_at: row.get(2)?,
-                    reason_code: row.get(3)?,
-                    last_success_at: row.get(4)?,
-                    last_attempt_at: row.get(5)?,
-                    attribution,
-                },
-            ));
-        }
-        result
-    };
+    let coverage = read_scoped_v2_coverage_tx(&transaction, profiles, &scope, &mut bytes)?;
     transaction.commit()?;
     Ok(V2EvidenceRecords { states, coverage })
+}
+
+fn read_scoped_v2_coverage_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    profiles: &[Profile],
+    scope: &str,
+    bytes: &mut usize,
+) -> Result<Vec<V2CoverageRecord>, StorageError> {
+    let mut statement = transaction.prepare(
+        "SELECT collector_id, coverage_status, observed_at, reason_code,
+                last_success_at, last_attempt_at, attribution_profile, attribution_status
+         FROM v2_collector_coverage
+         WHERE attribution_status = 'resolved'
+           AND attribution_profile IN (SELECT value FROM json_each(?))
+         ORDER BY collector_id",
+    )?;
+    let mut rows = statement.query(params![scope])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let collector_id: String = row.get(0)?;
+        let profile: String = row.get(6)?;
+        let attribution = Attribution::from_db_fields(Some(&profile), Some("resolved"));
+        if !attribution.is_visible_in_ordinary_view(profiles)
+            || classify_v2_coverage(&collector_id) != attribution
+            || !crate::profile::is_collector_authorized(profiles, &collector_id)
+        {
+            continue;
+        }
+        if result.len() >= crate::v2_protocol::MAX_V2_COLLECTORS {
+            return Err(StorageError::Invalid(
+                "raw V2 evidence coverage limit exceeded",
+            ));
+        }
+        count_raw_evidence_bytes(row, 8, bytes)?;
+        result.push(crate::environment_projection::project_coverage(
+            V2CoverageRecord {
+                collector_id,
+                coverage_status: row.get(1)?,
+                observed_at: row.get(2)?,
+                reason_code: row.get(3)?,
+                last_success_at: row.get(4)?,
+                last_attempt_at: row.get(5)?,
+                attribution,
+            },
+        ));
+    }
+    Ok(result)
 }
 
 // Bound visible input text before allocating or decoding its payload. The

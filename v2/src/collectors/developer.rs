@@ -1,5 +1,5 @@
 use crate::coverage::CoverageStatus;
-use crate::storage::{list_collector_coverage, list_observed_states, StorageError};
+use crate::storage::{get_collector_coverage, list_developer_observed_states, StorageError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -56,10 +56,8 @@ fn collect_developer_descriptors_impl(
     root: Option<&Path>,
     guard: &mut impl FnMut() -> bool,
 ) -> Result<DeveloperCollectorResult, StorageError> {
-    let projects = list_observed_states(database_path, "project")?;
-    let project_coverage = list_collector_coverage(database_path)?
-        .into_iter()
-        .find(|record| record.collector_id == "projects");
+    let projects = list_developer_observed_states(database_path, "project")?;
+    let project_coverage = get_collector_coverage(database_path, "projects")?;
     let mut evidence = Vec::new();
     let mut complete = project_coverage
         .as_ref()

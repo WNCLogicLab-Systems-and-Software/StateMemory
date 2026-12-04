@@ -456,14 +456,14 @@ fn render_reconciliation_semantic_views(
         .unwrap_or(true);
 
     let mut session = GeneratedSession::open(generated_root).map_err(std::io::Error::from)?;
-    let coverage: Vec<_> = list_ordinary_v2_coverage(database_path)?
-        .into_iter()
-        .filter(|record| {
-            profiles
-                .map(|p| record.attribution.is_visible_in_ordinary_view(p))
-                .unwrap_or(true)
-        })
-        .collect();
+    let scoped_v2 = profiles
+        .map(|p| crate::v2_storage::scoped_projection_records(database_path, p))
+        .transpose()?;
+    let coverage: Vec<_> = if let Some(scoped) = scoped_v2.as_ref() {
+        scoped.coverage.clone()
+    } else {
+        list_ordinary_v2_coverage(database_path)?
+    };
     let context_coverage = if desktop_enabled {
         coverage_status(&coverage, CONTEXT_COLLECTOR_ID)
     } else {
@@ -475,7 +475,15 @@ fn render_reconciliation_semantic_views(
         "profile_disabled".to_owned()
     };
     let context = if desktop_enabled {
-        get_v2_state(database_path, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)?
+        if let Some(scoped) = scoped_v2.as_ref() {
+            scoped
+                .states
+                .iter()
+                .find(|r| r.state_type == CONTEXT_STATE_TYPE && r.subject == CONTEXT_STATE_SUBJECT)
+                .map(|r| r.state.clone())
+        } else {
+            get_v2_state(database_path, CONTEXT_STATE_TYPE, CONTEXT_STATE_SUBJECT)?
+        }
     } else {
         None
     };
@@ -483,10 +491,16 @@ fn render_reconciliation_semantic_views(
     let mut toolchain_counts = BTreeMap::<String, usize>::new();
     if dev_enabled {
         for state_type in TOOLCHAIN_STATE_TYPES {
-            toolchain_counts.insert(
-                (*state_type).to_owned(),
-                list_v2_states(database_path, state_type)?.len(),
-            );
+            let count = if let Some(scoped) = scoped_v2.as_ref() {
+                scoped
+                    .states
+                    .iter()
+                    .filter(|r| r.state_type == *state_type)
+                    .count()
+            } else {
+                list_v2_states(database_path, state_type)?.len()
+            };
+            toolchain_counts.insert((*state_type).to_owned(), count);
         }
     }
 
@@ -526,21 +540,39 @@ fn render_reconciliation_semantic_views(
     }
 
     let gaming_states = if gaming_enabled {
-        list_v2_states(database_path, "gaming_platform").unwrap_or_default()
+        if let Some(scoped) = scoped_v2.as_ref() {
+            scoped
+                .states
+                .iter()
+                .filter(|r| r.state_type == "gaming_platform")
+                .cloned()
+                .collect()
+        } else {
+            list_v2_states(database_path, "gaming_platform").unwrap_or_default()
+        }
     } else {
         Vec::new()
     };
     let has_gaming = gaming_enabled
         && (!gaming_states.is_empty()
-            || !list_v2_states(database_path, "gaming_compatibility")
-                .unwrap_or_default()
-                .is_empty()
-            || !list_v2_states(database_path, "gaming_proton")
-                .unwrap_or_default()
-                .is_empty()
-            || !list_v2_states(database_path, "gaming_wine")
-                .unwrap_or_default()
-                .is_empty());
+            || if let Some(scoped) = scoped_v2.as_ref() {
+                scoped.states.iter().any(|r| {
+                    matches!(
+                        r.state_type.as_str(),
+                        "gaming_compatibility" | "gaming_proton" | "gaming_wine"
+                    )
+                })
+            } else {
+                !list_v2_states(database_path, "gaming_compatibility")
+                    .unwrap_or_default()
+                    .is_empty()
+                    || !list_v2_states(database_path, "gaming_proton")
+                        .unwrap_or_default()
+                        .is_empty()
+                    || !list_v2_states(database_path, "gaming_wine")
+                        .unwrap_or_default()
+                        .is_empty()
+            });
     if gaming_enabled && has_gaming {
         let gaming_path = generated_root.join("Systems").join("Gaming Context.md");
         let gaming_body = format!(
