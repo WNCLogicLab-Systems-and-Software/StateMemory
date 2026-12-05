@@ -25,6 +25,7 @@ pub mod coverage;
 pub mod daily_views;
 pub mod database_lock;
 pub mod developer_scan;
+mod diagnostic_current;
 pub mod doctor;
 pub mod environment_projection;
 pub mod evidence_protocol;

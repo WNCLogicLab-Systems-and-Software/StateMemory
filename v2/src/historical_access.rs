@@ -251,13 +251,13 @@ fn inspect_v2_summary(
         "
         SELECT occurred_at, event_type, category, source, attribution_profile, attribution_status
         FROM v2_events
-        ORDER BY occurred_at ASC, id ASC
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         "
     } else {
         "
         SELECT occurred_at, event_type, category, source, NULL AS attribution_profile, NULL AS attribution_status
         FROM v2_events
-        ORDER BY occurred_at ASC, id ASC
+        ORDER BY sm_time(occurred_at) ASC, id ASC
         "
     };
     let mut stmt = connection.prepare(sql).map_err(StorageError::from)?;
@@ -421,14 +421,14 @@ fn inspect_events(
                 SELECT id, occurred_at, recorded_at, event_type, category, subject, source,
                        confidence, attribution_profile, attribution_status
                 FROM v2_events
-                ORDER BY occurred_at DESC, id DESC
+                ORDER BY sm_time(occurred_at) DESC, id DESC
                 "
             } else {
                 "
                 SELECT id, occurred_at, recorded_at, event_type, category, subject, source,
                        confidence, NULL AS attribution_profile, NULL AS attribution_status
                 FROM v2_events
-                ORDER BY occurred_at DESC, id DESC
+                ORDER BY sm_time(occurred_at) DESC, id DESC
                 "
             };
             let mut stmt = connection.prepare(sql).map_err(StorageError::from)?;

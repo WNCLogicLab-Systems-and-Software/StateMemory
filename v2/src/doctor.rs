@@ -306,6 +306,7 @@ fn check_binary_dependency(
                 });
                 *fail_flag = true;
             } else {
+                *fail_flag = true;
                 checks.push(DoctorCheck {
                     name: format!("dependency_{binary}"),
                     status: "warning".to_string(),
@@ -335,37 +336,29 @@ pub fn get_status(config: &ObserverConfig) -> Result<Value, DoctorError> {
         .map(|d| d.join("bear-provenance.sock").exists())
         .unwrap_or(false);
 
-    let mut v1_coverage_count = 0usize;
-    let mut v2_coverage_count = 0usize;
-
-    // Administrative metadata remains available independently of collection
-    // consent. Withheld coverage is explicit, never a successful zero count.
     let coverage_authorized = config.admitted_source_bytes.is_some()
         && crate::authorization::CollectionAuthorizer::from_config(config, false).is_ok();
-    if coverage_authorized && database_path.is_file() {
-        if let Ok(records) = crate::storage::list_collector_coverage_with_profiles(
-            database_path,
-            Some(&config.profiles),
+    let coverage = if coverage_authorized {
+        match (
+            crate::storage::list_collector_coverage_with_profiles(
+                database_path,
+                Some(&config.profiles),
+            ),
+            crate::v2_storage::scoped_v2_coverage(database_path, &config.profiles),
         ) {
-            v1_coverage_count = records.len();
+            (Ok(v1), Ok(v2)) => json!({"v1_collectors":v1.len(),"v2_collectors":v2.len()}),
+            (v1, v2) => {
+                json!({"v1_collectors":v1.ok().map(|r|r.len()),"v2_collectors":v2.ok().map(|r|r.len()),"access_status":"unavailable"})
+            }
         }
-        if let Ok(records) = crate::v2_storage::scoped_v2_coverage(database_path, &config.profiles)
-        {
-            v2_coverage_count = records.len();
-        }
-    }
-
+    } else {
+        json!({"v1_collectors":null,"v2_collectors":null,"access_status":"withheld"})
+    };
     let profiles = config
         .profiles
         .iter()
         .map(|p| p.as_str())
         .collect::<Vec<_>>();
-
-    let coverage = if coverage_authorized {
-        json!({"v1_collectors": v1_coverage_count, "v2_collectors": v2_coverage_count})
-    } else {
-        json!({"v1_collectors": null, "v2_collectors": null, "access_status": "withheld"})
-    };
     Ok(json!({
         "product": BUILD_INFO.product,
         "version": BUILD_INFO.version,
@@ -702,6 +695,43 @@ pub fn restore_database(
     Ok(res_map)
 }
 
+/// Controlled dependency fixture for tests whose contract requires healthy prerequisites.
+#[cfg(test)]
+pub(crate) struct HealthyDependencies {
+    previous: Option<std::ffi::OsString>,
+    _root: tempfile::TempDir,
+}
+#[cfg(test)]
+impl HealthyDependencies {
+    pub(crate) fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["git", "sqlite3"] {
+            let path = root.path().join(name);
+            fs::write(
+                &path,
+                "#!/bin/sh\nprintf 'synthetic dependency version\\n'\n",
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", root.path());
+        Self {
+            previous,
+            _root: root,
+        }
+    }
+}
+#[cfg(test)]
+impl Drop for HealthyDependencies {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,6 +741,7 @@ mod tests {
 
     #[test]
     fn doctor_reports_healthy_on_valid_database() {
+        let _dependencies = HealthyDependencies::new();
         let root = tempdir().unwrap();
         let db = root.path().join("statememory.db");
         initialize_database(&db).unwrap();
@@ -730,6 +761,7 @@ mod tests {
 
     #[test]
     fn backup_and_restore_cycle_preserves_database_integrity() {
+        let _dependencies = HealthyDependencies::new();
         let root = tempdir().unwrap();
         let src_db = root.path().join("source.db");
         let backup_file = root.path().join("backup.db");

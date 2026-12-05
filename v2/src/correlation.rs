@@ -27,6 +27,8 @@ pub struct DiagnosticCandidate {
     pub source: String,
     pub relevance: String,
     pub relation: String,
+    pub changed_fields: Vec<String>,
+    pub state_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub struct DiagnosticGroup {
     pub first_observed_at: Option<String>,
     pub last_observed_at: Option<String>,
     pub event_refs: Vec<DiagnosticEventRef>,
+    pub subgroups: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,6 +505,7 @@ fn list_relevant_v1_events(
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?1))
+          AND attribution_profile=sm_v1_profile(event_type, category, source)
           AND sm_time(occurred_at) > sm_time(?2)
           AND (
               (category = 'project' AND subject = ?3)
@@ -568,6 +572,8 @@ fn list_relevant_v1_events(
             source,
             relevance: relevance.to_owned(),
             relation: "observed-after-known-good".to_owned(),
+            changed_fields: Vec::new(),
+            state_type: None,
         });
     }
     Ok(result)
@@ -580,83 +586,205 @@ fn list_relevant_v2_events(
     limit: usize,
     profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
+    list_v2_diagnostic_events(
+        database_path,
+        project_id,
+        profiles,
+        limit,
+        V2DiagnosticWindow {
+            start: after,
+            end: None,
+            inclusive: false,
+            reverse: false,
+            relation: "observed-after-known-good",
+        },
+    )
+}
+
+struct V2DiagnosticWindow<'a> {
+    start: &'a str,
+    end: Option<&'a str>,
+    inclusive: bool,
+    reverse: bool,
+    relation: &'static str,
+}
+
+fn list_v2_diagnostic_events(
+    database_path: &Path,
+    project_id: &str,
+    profiles: &[Profile],
+    limit: usize,
+    window: V2DiagnosticWindow<'_>,
+) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
-    let has_events: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='v2_events')",
         [],
-        |row| row.get(0),
+        |r| r.get(0),
     )?;
-    if !has_events {
+    if !exists {
         return Ok(Vec::new());
     }
-
-    let developer_subject = format!("developer-project:{project_id}");
-    let mut statement = connection.prepare(
-        "
-        SELECT id, occurred_at, event_type, category, subject, source
-        FROM v2_events
-        WHERE attribution_status = 'resolved'
-          AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND sm_time(occurred_at) > sm_time(?)
-          AND event_type != 'project_checkpoint_recorded'
-          AND event_type != 'project_outcome_observed'
-          AND (
-              subject = ?
-              OR subject = ?
-              OR (source = 'statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
-              OR source = 'statememory-v2-core'
-          )
-        ORDER BY sm_time(occurred_at) ASC, id ASC
-        LIMIT ?
-        ",
-    )?;
-    let rows = statement.query_map(
-        params![
-            profile_scope_json(profiles),
-            after,
-            developer_subject,
-            project_id,
-            limit as i64
-        ],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        },
-    )?;
-
-    let developer_subject = format!("developer-project:{project_id}");
-    let mut result = Vec::new();
-    for row in rows {
-        let (event_id, occurred_at, event_type, category, subject, source) = row?;
-        let relevance = if subject == developer_subject || subject == project_id {
+    let comparison = if window.inclusive { ">=" } else { ">" };
+    let order = if window.reverse { "DESC" } else { "ASC" };
+    let sql = format!(
+        "SELECT id, occurred_at, event_type, category, subject, source,
+            CASE WHEN length(details)<=65536 AND json_valid(details)
+                 THEN CASE WHEN json_type(details,'$.changed_fields')='array'
+                      THEN json_extract(details, '$.changed_fields') END END,
+            CASE WHEN length(details)<=65536 AND json_valid(details)
+                 THEN CASE WHEN json_type(details,'$.state_type')='text'
+                      THEN json_extract(details, '$.state_type') END END
+         FROM v2_events
+         WHERE attribution_status='resolved'
+           AND attribution_profile IN (SELECT value FROM json_each(?1))
+           AND attribution_profile=sm_v2_profile(event_type, category, source)
+           AND sm_time(occurred_at) {comparison} sm_time(?2)
+           AND (?3 IS NULL OR sm_time(occurred_at)<sm_time(?3))
+           AND event_type NOT IN ('project_checkpoint_recorded','project_outcome_observed')
+           AND (
+              (source!='statememory-v2-toolchain' AND (
+                 subject=?4 OR subject='developer-project:'||?4
+                 OR (source='statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
+                 OR source='statememory-v2-core'))
+              OR (source='statememory-v2-toolchain'
+                 AND (before_state IS NULL OR json_valid(before_state))
+                 AND (after_state IS NULL OR json_valid(after_state))
+                 AND COALESCE(CASE WHEN json_valid(before_state) THEN json_extract(before_state,'$.project_id') END,?4)=?4
+                 AND COALESCE(CASE WHEN json_valid(after_state) THEN json_extract(after_state,'$.project_id') END,?4)=?4
+                 AND (
+                    CASE WHEN json_valid(before_state) THEN json_extract(before_state,'$.project_id') END=?4
+                    OR CASE WHEN json_valid(after_state) THEN json_extract(after_state,'$.project_id') END=?4
+                    OR (
+                       COALESCE(CASE WHEN json_valid(before_state) THEN json_extract(before_state,'$.scope') END,'user')!='project'
+                       AND COALESCE(CASE WHEN json_valid(after_state) THEN json_extract(after_state,'$.scope') END,'user')!='project'
+                    )
+                 ))
+           )
+         ORDER BY sm_time(occurred_at) {order}, id {order} LIMIT ?5"
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let mut rows = statement.query(params![
+        profile_scope_json(profiles),
+        window.start,
+        window.end,
+        project_id,
+        limit as i64
+    ])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let subject: String = row.get(4)?;
+        let source: String = row.get(5)?;
+        // Association is re-read as metadata, never inferred from an opaque ID.
+        let project_associated: bool = if source == "statememory-v2-toolchain" {
+            connection.query_row(
+                "SELECT COALESCE(CASE WHEN json_valid(before_state) THEN json_extract(before_state,'$.project_id')=?2 END,0)
+                     OR COALESCE(CASE WHEN json_valid(after_state) THEN json_extract(after_state,'$.project_id')=?2 END,0)
+                 FROM v2_events WHERE id=?1", params![row.get::<_,i64>(0)?, project_id], |r|r.get(0),
+            )?
+        } else {
+            false
+        };
+        let relevance = if source == "statememory-v2-toolchain" {
+            if project_associated {
+                "project-runtime"
+            } else {
+                "runtime-context"
+            }
+        } else if subject == project_id || subject == format!("developer-project:{project_id}") {
             "project"
-        } else if source == "statememory-v2-developer" {
-            "developer-context"
         } else if source == "statememory-v2-core" {
             "system-context"
         } else {
-            continue;
+            "developer-context"
         };
-
-        result.push(DiagnosticCandidate {
-            event_id,
-            occurred_at,
-            source_stream: "v2".to_owned(),
-            event_type,
-            category,
+        let raw_fields: Option<String> = row.get(6)?;
+        let mut changed_fields = Vec::new();
+        if let Some(Value::Array(fields)) =
+            raw_fields.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            for field in fields.iter().take(64).filter_map(Value::as_str) {
+                if diagnostic_field_allowed(field) && !changed_fields.iter().any(|f| f == field) {
+                    changed_fields.push(field.to_owned());
+                }
+            }
+        }
+        changed_fields.sort();
+        let state_type: Option<String> = row.get(7)?;
+        let state_type = state_type.filter(|s| {
+            matches!(
+                s.as_str(),
+                "core-os"
+                    | "core-hardware"
+                    | "core-graphics"
+                    | "core-displays"
+                    | "core-storage"
+                    | "core-audio"
+                    | "core-input"
+                    | "core-network"
+                    | "core-power"
+                    | "core-thermal"
+                    | "core-usb"
+                    | "core-system-services"
+                    | "core-packages"
+                    | "developer-descriptors"
+                    | "developer-toolchain-project-request"
+                    | "developer-toolchain-manager-installed"
+            )
+        });
+        out.push(DiagnosticCandidate {
+            event_id: row.get(0)?,
+            occurred_at: row.get(1)?,
+            event_type: row.get(2)?,
+            category: row.get(3)?,
             subject,
             source,
-            relevance: relevance.to_owned(),
-            relation: "observed-after-known-good".to_owned(),
+            source_stream: "v2".into(),
+            relevance: relevance.into(),
+            relation: window.relation.into(),
+            changed_fields,
+            state_type,
         });
     }
-    Ok(result)
+    Ok(out)
+}
+
+fn diagnostic_field_allowed(field: &str) -> bool {
+    field.len() <= 64
+        && matches!(
+            field,
+            "requested_version"
+                | "requested_version_opaque"
+                | "runtime_relationship"
+                | "runtime_ref"
+                | "version"
+                | "tool"
+                | "configured"
+                | "project_selected"
+                | "installed"
+                | "active"
+                | "scope"
+                | "descriptors"
+                | "requirements"
+                | "kernel_release"
+                | "os_release"
+                | "status"
+                | "driver"
+                | "drivers"
+                | "devices"
+                | "displays"
+                | "packages"
+                | "services"
+                | "cpu"
+                | "memory"
+                | "storage"
+                | "network"
+                | "power"
+                | "thermal"
+                | "graphics"
+                | "probe_status"
+                | "retained_fields"
+        )
 }
 
 fn build_pre_failure_window(
@@ -735,6 +863,7 @@ fn list_windowed_v1_events(
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?1))
+          AND attribution_profile=sm_v1_profile(event_type, category, source)
           AND sm_time(occurred_at) >= sm_time(?2)
           AND sm_time(occurred_at) < sm_time(?3)
           AND (
@@ -801,6 +930,8 @@ fn list_windowed_v1_events(
             source,
             relevance: relevance.to_owned(),
             relation: "observed-in-pre-failure-window".to_owned(),
+            changed_fields: Vec::new(),
+            state_type: None,
         });
     }
     Ok(result)
@@ -814,84 +945,19 @@ fn list_windowed_v2_events(
     limit: usize,
     profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = open_database_read_only(database_path)?;
-    let has_events: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_events {
-        return Ok(Vec::new());
-    }
-
-    let developer_subject = format!("developer-project:{project_id}");
-    let mut statement = connection.prepare(
-        "
-        SELECT id, occurred_at, event_type, category, subject, source
-        FROM v2_events
-        WHERE attribution_status = 'resolved'
-          AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND sm_time(occurred_at) >= sm_time(?)
-          AND sm_time(occurred_at) < sm_time(?)
-          AND event_type != 'project_checkpoint_recorded'
-          AND event_type != 'project_outcome_observed'
-          AND (
-              subject = ?
-              OR subject = ?
-              OR (source = 'statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
-              OR source = 'statememory-v2-core'
-          )
-        ORDER BY sm_time(occurred_at) DESC, id DESC
-        LIMIT ?
-        ",
-    )?;
-    let rows = statement.query_map(
-        params![
-            profile_scope_json(profiles),
-            start_at,
-            end_at,
-            developer_subject,
-            project_id,
-            limit as i64
-        ],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
+    list_v2_diagnostic_events(
+        database_path,
+        project_id,
+        profiles,
+        limit,
+        V2DiagnosticWindow {
+            start: start_at,
+            end: Some(end_at),
+            inclusive: true,
+            reverse: true,
+            relation: "observed-in-pre-failure-window",
         },
-    )?;
-
-    let developer_subject = format!("developer-project:{project_id}");
-    let mut result = Vec::new();
-    for row in rows {
-        let (event_id, occurred_at, event_type, category, subject, source) = row?;
-        let relevance = if subject == developer_subject || subject == project_id {
-            "project"
-        } else if source == "statememory-v2-developer" {
-            "developer-context"
-        } else if source == "statememory-v2-core" {
-            "system-context"
-        } else {
-            continue;
-        };
-        result.push(DiagnosticCandidate {
-            event_id,
-            occurred_at,
-            source_stream: "v2".to_owned(),
-            event_type,
-            category,
-            subject,
-            source,
-            relevance: relevance.to_owned(),
-            relation: "observed-in-pre-failure-window".to_owned(),
-        });
-    }
-    Ok(result)
+    )
 }
 
 fn build_recovery_interval(
@@ -956,6 +1022,7 @@ fn list_recovery_v1_events(
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?1))
+          AND attribution_profile=sm_v1_profile(event_type, category, source)
           AND sm_time(occurred_at) > sm_time(?2)
           AND sm_time(occurred_at) < sm_time(?3)
           AND (
@@ -1022,6 +1089,8 @@ fn list_recovery_v1_events(
             source,
             relevance: relevance.to_owned(),
             relation: "observed-between-failure-and-recovery".to_owned(),
+            changed_fields: Vec::new(),
+            state_type: None,
         });
     }
     Ok(result)
@@ -1035,84 +1104,19 @@ fn list_recovery_v2_events(
     limit: usize,
     profiles: &[Profile],
 ) -> Result<Vec<DiagnosticCandidate>, CorrelationError> {
-    let connection = open_database_read_only(database_path)?;
-    let has_events: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_events')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_events {
-        return Ok(Vec::new());
-    }
-
-    let developer_subject = format!("developer-project:{project_id}");
-    let mut statement = connection.prepare(
-        "
-        SELECT id, occurred_at, event_type, category, subject, source
-        FROM v2_events
-        WHERE attribution_status = 'resolved'
-          AND attribution_profile IN (SELECT value FROM json_each(?))
-          AND sm_time(occurred_at) > sm_time(?)
-          AND sm_time(occurred_at) < sm_time(?)
-          AND event_type != 'project_checkpoint_recorded'
-          AND event_type != 'project_outcome_observed'
-          AND (
-              subject = ?
-              OR subject = ?
-              OR (source = 'statememory-v2-developer' AND subject NOT LIKE 'developer-project:%')
-              OR source = 'statememory-v2-core'
-          )
-        ORDER BY sm_time(occurred_at) DESC, id DESC
-        LIMIT ?
-        ",
-    )?;
-    let rows = statement.query_map(
-        params![
-            profile_scope_json(profiles),
-            start_at,
-            end_at,
-            developer_subject,
-            project_id,
-            limit as i64
-        ],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
+    list_v2_diagnostic_events(
+        database_path,
+        project_id,
+        profiles,
+        limit,
+        V2DiagnosticWindow {
+            start: start_at,
+            end: Some(end_at),
+            inclusive: false,
+            reverse: true,
+            relation: "observed-between-failure-and-recovery",
         },
-    )?;
-
-    let developer_subject = format!("developer-project:{project_id}");
-    let mut result = Vec::new();
-    for row in rows {
-        let (event_id, occurred_at, event_type, category, subject, source) = row?;
-        let relevance = if subject == developer_subject || subject == project_id {
-            "project"
-        } else if source == "statememory-v2-developer" {
-            "developer-context"
-        } else if source == "statememory-v2-core" {
-            "system-context"
-        } else {
-            continue;
-        };
-        result.push(DiagnosticCandidate {
-            event_id,
-            occurred_at,
-            source_stream: "v2".to_owned(),
-            event_type,
-            category,
-            subject,
-            source,
-            relevance: relevance.to_owned(),
-            relation: "observed-between-failure-and-recovery".to_owned(),
-        });
-    }
-    Ok(result)
+    )
 }
 
 fn find_first_project_failure(
@@ -1267,13 +1271,16 @@ fn sanitize_v1_subject(
     }
 }
 
-fn coverage_limitations(
+pub(crate) fn coverage_limitations(
     database_path: &Path,
     profiles: &[Profile],
 ) -> Result<Vec<Value>, CorrelationError> {
     let connection = open_database_read_only(database_path)?;
     let mut limitations = Vec::new();
-    // Use only fixed table names. Filter before reading any hidden reason or status.
+    let mut seen = BTreeSet::<(String, String)>::new();
+    if !profiles.contains(&Profile::Core) {
+        limitations.push(json!({"stream":"policy","profile":"core","coverage_status":"unavailable","reason_code":"profile-disabled"}));
+    }
     for (stream, table) in [
         ("v1", "collector_coverage"),
         ("v2", "v2_collector_coverage"),
@@ -1281,64 +1288,83 @@ fn coverage_limitations(
         let exists: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
             [table],
-            |row| row.get(0),
+            |r| r.get(0),
         )?;
         if !exists {
             continue;
         }
-        // Ordinary session availability overrides retained healthy coverage. Keep
-        // attribution filtering in SQL, before selecting any visible diagnostic rows.
-        let ordinary_unavailable = if stream == "v2" {
-            " OR collector_id = 'core-desktop-session'"
+        let clocks = if stream == "v2" {
+            "last_success_at,last_attempt_at,observed_at"
         } else {
-            ""
+            "last_success_at,NULL,NULL"
         };
-        let mut statement = connection.prepare(&format!(
-            "SELECT collector_id, coverage_status, reason_code, attribution_profile FROM {table}
-             WHERE attribution_status='resolved'
-               AND attribution_profile IN (SELECT value FROM json_each(?))
-               AND (coverage_status != 'healthy'{ordinary_unavailable}) ORDER BY collector_id"
-        ))?;
+        let mut statement=connection.prepare(&format!(
+            "SELECT collector_id,coverage_status,reason_code,attribution_profile,{clocks} FROM {table}
+             WHERE attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?)) ORDER BY collector_id"))?;
         let mut rows = statement.query([profile_scope_json(profiles)])?;
         while let Some(row) = rows.next()? {
-            // Validate canonical collector attribution before decoding diagnostics.
-            let collector_id: String = row.get(0)?;
-            let stored_profile: String = row.get(3)?;
-            let attribution = crate::attribution::Attribution::from_db_fields(
-                Some(&stored_profile),
-                Some("resolved"),
-            );
+            let id: String = row.get(0)?;
+            let stored: String = row.get(3)?;
+            let attr =
+                crate::attribution::Attribution::from_db_fields(Some(&stored), Some("resolved"));
             let expected = if stream == "v2" {
-                crate::attribution::classify_v2_coverage(&collector_id)
+                crate::attribution::classify_v2_coverage(&id)
             } else {
-                crate::attribution::classify_v1_coverage(&collector_id)
+                crate::attribution::classify_v1_coverage(&id)
             };
-            if attribution != expected
-                || !crate::profile::is_collector_authorized(profiles, &collector_id)
-            {
+            if attr != expected || !crate::profile::is_collector_authorized(profiles, &id) {
                 continue;
             }
+            seen.insert((stream.into(), id.clone()));
             let status: String = row.get(1)?;
-            let reason_code: Option<String> = row.get(2)?;
-            let (status, reason_code) = if stream == "v2" {
-                crate::environment_projection::project_coverage_fields(
-                    &collector_id,
-                    status,
-                    reason_code,
-                )
+            let reason: Option<String> = row.get(2)?;
+            let (status, reason) = if stream == "v2" {
+                crate::environment_projection::project_coverage_fields(&id, status, reason)
             } else {
-                (status, reason_code)
+                (status, reason)
             };
-            let reason_code = crate::command_failure_projection::project_coverage_reason(
-                &collector_id,
-                reason_code,
-            );
-            limitations.push(json!({
-                "stream": stream,
-                "collector_id": collector_id,
-                "coverage_status": status,
-                "reason_code": reason_code,
-            }));
+            if status == "healthy" {
+                continue;
+            }
+            let reason = crate::command_failure_projection::project_coverage_reason(&id, reason);
+            limitations.push(json!({"stream":stream,"collector_id":id,"coverage_status":status,
+                "reason_code":reason,"last_success_at":row.get::<_,Option<String>>(4)?,
+                "last_attempt_at":row.get::<_,Option<String>>(5)?,"observed_at":row.get::<_,Option<String>>(6)?,
+                "freshness":"stored-coverage-clocks","last_verified_at":null,"last_changed_at":null}));
+        }
+    }
+    let expected = [
+        ("v1", "projects", Profile::Developer),
+        ("v1", "path", Profile::Developer),
+        ("v1", "nvm", Profile::Developer),
+        ("v1", "uv", Profile::Developer),
+        ("v1", "rustup", Profile::Developer),
+        ("v1", "project-python-environments", Profile::Developer),
+        ("v1", "project-descriptors", Profile::Developer),
+        ("v2", "developer-descriptors", Profile::Developer),
+        ("v2", "developer-toolchains", Profile::Developer),
+        ("v2", "core-os", Profile::Core),
+        ("v2", "core-hardware", Profile::Core),
+        ("v2", "core-graphics", Profile::Core),
+        ("v2", "core-storage", Profile::Core),
+        ("v2", "core-displays", Profile::Core),
+        ("v2", "core-network", Profile::Core),
+        ("v2", "core-audio", Profile::Core),
+        ("v2", "core-input", Profile::Core),
+        ("v2", "core-power", Profile::Core),
+        ("v2", "core-thermal", Profile::Core),
+        ("v2", "core-usb", Profile::Core),
+        ("v2", "core-filesystems", Profile::Core),
+        ("v2", "core-pressure", Profile::Core),
+        ("v2", "core-desktop-session", Profile::Core),
+        ("v2", "core-user-services", Profile::Core),
+        ("v2", "core-system-services", Profile::Core),
+    ];
+    for (stream, id, profile) in expected {
+        if profiles.contains(&profile) && !seen.contains(&(stream.into(), id.into())) {
+            limitations.push(json!({"stream":stream,"collector_id":id,"coverage_status":"unknown",
+                "reason_code":"coverage-not-recorded","freshness":"unknown","last_success_at":null,
+                "last_attempt_at":null,"observed_at":null,"last_verified_at":null,"last_changed_at":null}));
         }
     }
     Ok(limitations)
@@ -1412,6 +1438,41 @@ fn build_diagnostic_groups(
         }
     }
 
+    if let Some(core) = groups.get_mut("system-context") {
+        let mut subdivisions = BTreeMap::<&str, Vec<Value>>::new();
+        for c in candidates
+            .iter()
+            .filter(|c| candidate_group_id(c) == "system-context")
+        {
+            let kind = c.state_type.as_deref().unwrap_or(&c.subject);
+            let id = if [
+                "hardware", "graphics", "display", "storage", "audio", "input", "usb", "thermal",
+                "power", "network",
+            ]
+            .iter()
+            .any(|k| kind.contains(k))
+            {
+                "hardware-driver"
+            } else if kind.contains("os") || kind.contains("package") || kind.contains("service") {
+                "os-package-system"
+            } else {
+                "other-core-context"
+            };
+            subdivisions
+                .entry(id)
+                .or_default()
+                .push(json!({"source_stream": c.source_stream, "event_id": c.event_id}));
+        }
+        core.subgroups = subdivisions
+            .into_iter()
+            .map(|(id, refs)| {
+                json!({
+                    "group_id":id,"event_count":refs.len(),"event_refs":refs,
+                    "interpretation":"partition-of-parent-events","causation":"not-inferred"
+                })
+            })
+            .collect();
+    }
     let mut result = groups
         .into_values()
         .map(|mut group| {
@@ -1447,10 +1508,14 @@ fn ensure_group<'a>(
             first_observed_at: None,
             last_observed_at: None,
             event_refs: Vec::new(),
+            subgroups: Vec::new(),
         })
 }
 
 fn candidate_group_id(candidate: &DiagnosticCandidate) -> &'static str {
+    if candidate.event_type.starts_with("project_environment_") {
+        return "build-dependency-inputs";
+    }
     match candidate.relevance.as_str() {
         "project" => {
             if candidate.source == "statememory-v2-developer" {
@@ -1459,7 +1524,7 @@ fn candidate_group_id(candidate: &DiagnosticCandidate) -> &'static str {
                 "project-state"
             }
         }
-        "project-runtime" => "runtime-toolchain",
+        "project-runtime" | "runtime-context" => "runtime-toolchain",
         "developer-context" => "build-dependency-inputs",
         "system-software" => "system-software-context",
         "system-context" => "system-context",
@@ -1579,6 +1644,8 @@ fn group_to_json(group: &DiagnosticGroup) -> Value {
         "first_observed_at": group.first_observed_at,
         "last_observed_at": group.last_observed_at,
         "event_refs": group.event_refs.iter().map(event_ref_to_json).collect::<Vec<_>>(),
+        "event_count": group.event_refs.len(),
+        "subgroups": group.subgroups,
         "interpretation": "candidate-change-group",
         "causation": "not-inferred",
     })
@@ -1595,6 +1662,8 @@ fn candidate_to_json(candidate: &DiagnosticCandidate) -> Value {
         "source": candidate.source,
         "relevance": candidate.relevance,
         "relation": candidate.relation,
+        "changed_fields": candidate.changed_fields,
+        "state_type": candidate.state_type,
     })
 }
 
@@ -2060,6 +2129,8 @@ mod tests {
             source: "statememory-v2-developer".to_owned(),
             relevance: "developer-context".to_owned(),
             relation: "observed-after-known-good".to_owned(),
+            changed_fields: Vec::new(),
+            state_type: None,
         }];
 
         let groups = build_diagnostic_groups(&diff, &candidates);

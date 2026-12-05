@@ -1239,12 +1239,18 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
         .as_ref()
         .map(|report| diagnostic_report_to_json(report, &database, &cfg.profiles))
         .transpose()?;
+    let current_evidence =
+        crate::diagnostic_current::current_evidence(&database, project_id, &cfg.profiles)
+            .map_err(|_| CliError::Usage("current diagnostic evidence unavailable".into()))?;
     authorizer.verify_current()?;
     Ok(CommandOutput {
         value: json!({
             "project": project_id,
             "diagnostic": diagnostic,
             "project_relationships": relationships,
+            "checkpoint_status": if report.is_some() {"known_good"} else {"absent"},
+            "comparison_performed": report.is_some(),
+            "current_evidence": current_evidence,
         }),
     })
 }
@@ -1259,9 +1265,10 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             "--project",
             "--success-source",
             "--observed-at",
+            "--limit",
         ],
         &[],
-        &["--latest", "--diff-latest"],
+        &["--latest", "--diff-latest", "--list"],
     )?;
 
     let db_override = options.one_path("--database");
@@ -1271,12 +1278,42 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
         .ok_or_else(|| CliError::Usage("project-checkpoint requires --project".to_owned()))?;
     let database = cfg.database_path;
 
-    if options.flag("--latest") && options.flag("--diff-latest") {
+    if ["--latest", "--diff-latest", "--list"]
+        .iter()
+        .filter(|f| options.flag(f))
+        .count()
+        > 1
+    {
         return Err(CliError::Usage(
             "--latest and --diff-latest are mutually exclusive".to_owned(),
         ));
     }
 
+    if options.one("--limit").is_some() && !options.flag("--list") {
+        return Err(CliError::Usage("--limit requires --list".into()));
+    }
+    if options.flag("--list") {
+        if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
+            return Err(CliError::Usage(
+                "--list cannot be combined with checkpoint creation".into(),
+            ));
+        }
+        let limit = options
+            .one("--limit")
+            .unwrap_or("20")
+            .parse::<usize>()
+            .map_err(|_| CliError::Usage("checkpoint list limit must be 1 through 100".into()))?;
+        let (checkpoints, truncated) =
+            crate::checkpoints::list_project_checkpoints(&database, project_id, limit)?;
+        let checkpoints = checkpoints
+            .iter()
+            .map(|c| project_checkpoint_to_json(c, &database, &cfg.profiles))
+            .collect::<Result<Vec<_>, _>>()?;
+        authorizer.verify_current()?;
+        return Ok(CommandOutput {
+            value: json!({"project":project_id,"checkpoints":checkpoints,"limit":limit,"truncated":truncated}),
+        });
+    }
     if options.flag("--diff-latest") {
         if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
             return Err(CliError::Usage(
@@ -2508,19 +2545,20 @@ fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
         args,
         &[
             "--config",
+            "--profile",
             "--database",
             "--projects-root",
             "--generated-root",
         ],
         &[],
-        &[],
+        &["--coverage"],
     )?;
     let config_path = options.one_path("--config");
     let database = options.one_path("--database");
     let projects = options.one_path("--projects-root");
     let generated = options.one_path("--generated-root");
 
-    let config = load_observer_config(
+    let mut config = load_observer_config(
         config_path.as_deref(),
         database.as_deref(),
         projects.as_deref(),
@@ -2532,24 +2570,71 @@ fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
     })?;
 
     crate::authorization::verify_config_source(&config)?;
-    let status = crate::doctor::get_status(&config)
+    let admission = if options.flag("--coverage") {
+        let authorizer = authorize_ordinary_query(&config, options.one("--profile"))?;
+        config.set_explicit_profiles(authorizer.authorized_profiles().to_vec());
+        Some(authorizer)
+    } else if options.one("--profile").is_some() {
+        return Err(CliError::Usage(
+            "status --profile requires --coverage".into(),
+        ));
+    } else {
+        None
+    };
+    let mut status = crate::doctor::get_status(&config)
         .map_err(|_| CliError::Usage("status read rejected".to_owned()))?;
+    if let Some(authorizer) = admission {
+        status["observation_coverage"] =
+            observation_coverage(&config.database_path, authorizer.authorized_profiles());
+        return finalize_ordinary_query(status, &authorizer);
+    }
     crate::authorization::verify_config_source(&config)?;
     Ok(CommandOutput { value: status })
 }
 
+fn observation_coverage(database: &Path, profiles: &[crate::profile::Profile]) -> Value {
+    match crate::correlation::coverage_limitations(database, profiles) {
+        Ok(limitations) => {
+            json!({"status":if limitations.is_empty(){"healthy"}else{"degraded"},"limitations":limitations})
+        }
+        Err(_) => json!({"status":"unavailable","reason_code":"coverage-read-unavailable"}),
+    }
+}
+
 fn execute_doctor(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database"], &[], &[])?;
-    let database = options
-        .one_path("--database")
+    let options = parse_options(args, &["--database", "--config", "--profile"], &[], &[])?;
+    if options.one("--config").is_none() && options.one("--profile").is_some() {
+        return Err(CliError::Usage("doctor --profile requires --config".into()));
+    }
+    let database = options.one_path("--database");
+    let admission = if let Some(config_path) = options.one_path("--config") {
+        let config =
+            load_observer_config(Some(&config_path), database.as_deref(), None, None, None)
+                .map_err(|_| {
+                    CliError::Usage("doctor configuration unavailable or invalid".into())
+                })?;
+        let authorizer = authorize_ordinary_query(&config, options.one("--profile"))?;
+        Some((config, authorizer))
+    } else {
+        None
+    };
+    let database = admission
+        .as_ref()
+        .map(|(c, _)| c.database_path.clone())
+        .or(database)
         .unwrap_or_else(default_database_path);
-
     let report = crate::doctor::run_doctor(&database)
-        .map_err(|e| CliError::Usage(format!("doctor check failed: {e}")))?;
-
-    Ok(CommandOutput {
-        value: report.to_json(),
-    })
+        .map_err(|_| CliError::Usage("doctor check unavailable".into()))?;
+    let mut value = report.to_json();
+    if let Some((_, authorizer)) = admission {
+        let coverage = observation_coverage(&database, authorizer.authorized_profiles());
+        if coverage["status"] != "healthy" && value["status"] == "healthy" {
+            value["status"] = json!("degraded");
+        }
+        value["observation_coverage"] = coverage;
+        return finalize_ordinary_query(value, &authorizer);
+    }
+    Ok(CommandOutput { value })
 }
 
 fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2847,7 +2932,7 @@ statememoryd toolchain-preview [--config PATH] [--database PATH] [--mise-executa
 statememoryd toolchain-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd context-preview [--config PATH] [--context-snapshot PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd context-scan [--config PATH] [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
-statememoryd project-checkpoint --project NAME [--config PATH] [--profile LIST] [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest)\n  \
+statememoryd project-checkpoint --project NAME [--config PATH] [--profile LIST] [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest | --list [--limit N])\n  \
 statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--config PATH] [--profile LIST] [--database PATH] [--observed-at RFC3339]\n  \
 statememoryd project-incidents --project NAME [--config PATH] [--profile LIST] [--database PATH] [--limit N]\n  \
 statememoryd project-diagnose --project NAME [--config PATH] [--profile LIST] [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  \
@@ -2856,8 +2941,8 @@ statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-m
 statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
 statememoryd vault-init [--vault PATH] [--config PATH]\n  \
 statememoryd version\n  \
-statememoryd status [--config PATH] [--database PATH]\n  \
-statememoryd doctor [--database PATH]\n  \
+statememoryd status [--config PATH] [--database PATH] [--coverage [--profile LIST]]\n  \
+statememoryd doctor [--database PATH] [--config PATH [--profile LIST]]\n  \
 statememoryd inventory [--database PATH] [--config PATH] [--profile LIST]\n  \
 statememoryd backup [--database PATH] [--destination PATH]\n  \
 statememoryd restore --backup-path PATH [--database PATH]\n  \
@@ -3734,6 +3819,7 @@ End-Date: 2026-08-18  18:33:04\n",
 
     #[test]
     fn doctor_and_status_subcommands_execute_cleanly() {
+        let _dependencies = crate::doctor::HealthyDependencies::new();
         let root = tempdir().unwrap();
         let db = root.path().join("test.db");
         initialize_database(&db).unwrap();

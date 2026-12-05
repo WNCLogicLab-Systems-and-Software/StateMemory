@@ -239,6 +239,44 @@ pub fn record_project_checkpoint(
 }
 
 /// Returns the latest provenance-qualified checkpoint, not an unqualified legacy baseline.
+/// Caller establishes Developer consent and revalidates policy before publication.
+pub fn list_project_checkpoints(
+    database_path: &Path,
+    project_id: &str,
+    limit: usize,
+) -> Result<(Vec<ProjectCheckpoint>, bool), CheckpointError> {
+    validate_v2_subject_text(project_id)
+        .map_err(|_| CheckpointError::Invalid("invalid project checkpoint subject"))?;
+    if !(1..=100).contains(&limit) {
+        return Err(CheckpointError::Invalid(
+            "checkpoint list limit must be 1 through 100",
+        ));
+    }
+    let c = open_database_read_only(database_path)?;
+    let exists: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='v2_checkpoints')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok((Vec::new(), false));
+    }
+    let mut statement=c.prepare(
+        "SELECT checkpoint_id,subject,observed_at,status,success_source,v1_revision,v2_revision,evidence_json,evidence_hash
+         FROM v2_checkpoints WHERE checkpoint_type='project' AND subject=?1
+           AND attribution_status='resolved' AND attribution_profile='developer'
+           AND CASE WHEN json_valid(evidence_json) THEN json_extract(evidence_json,'$.provenance_scope') END='developer-resolved-v1'
+         ORDER BY sm_time(observed_at) DESC,id DESC LIMIT ?2")?;
+    let rows = statement.query_map(
+        params![project_id, (limit + 1) as i64],
+        decode_checkpoint_row,
+    )?;
+    let mut rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let truncated = rows.len() > limit;
+    rows.truncate(limit);
+    Ok((rows, truncated))
+}
+
 pub fn latest_project_checkpoint(
     database_path: &Path,
     project_id: &str,
