@@ -420,6 +420,47 @@ fn decode_optional_json(value: Option<String>) -> rusqlite::Result<Option<Value>
     }
 }
 
+/// Retained visual activity: bounded canonical headers before payload decoding.
+/// At most32subjects per fixed state type and10events per subject for this date.
+pub(crate) fn visual_activity_for_subjects(
+    database: &Path,
+    date: &str,
+    profiles: &[Profile],
+    subjects: &[(String, String)],
+) -> Result<Vec<HistoryEvent>, StorageError> {
+    let c = open_database_read_only(database)?;
+    let scope = serde_json::to_string(&profiles.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    let mut query=c.prepare("SELECT id,occurred_at,recorded_at,event_type,category,subject,source,observation_type,confidence,
+        CASE WHEN coalesce(length(CAST(before_state AS BLOB)),0)+coalesce(length(CAST(after_state AS BLOB)),0)+coalesce(length(CAST(details AS BLOB)),0)<=131072 THEN before_state END,
+        CASE WHEN coalesce(length(CAST(before_state AS BLOB)),0)+coalesce(length(CAST(after_state AS BLOB)),0)+coalesce(length(CAST(details AS BLOB)),0)<=131072 THEN after_state END,
+        CASE WHEN coalesce(length(CAST(before_state AS BLOB)),0)+coalesce(length(CAST(after_state AS BLOB)),0)+coalesce(length(CAST(details AS BLOB)),0)<=131072 THEN details END,
+        attribution_profile,attribution_status,
+        coalesce(length(CAST(before_state AS BLOB)),0)+coalesce(length(CAST(after_state AS BLOB)),0)+coalesce(length(CAST(details AS BLOB)),0)
+        FROM events WHERE substr(occurred_at,1,10)=?1 AND category=?2 AND subject=?3
+        AND attribution_status='resolved' AND attribution_profile IN(SELECT value FROM json_each(?4))
+        AND attribution_profile=sm_v1_profile(event_type,category,source)
+        ORDER BY sm_time(occurred_at) DESC,id DESC LIMIT 10")?;
+    for (category, subject) in subjects.iter().take(64) {
+        let mut rows = query.query(params![date, category, subject, scope])?;
+        while let Some(row) = rows.next()? {
+            let size: usize = row.get(14)?;
+            bytes = bytes.saturating_add(size);
+            if size > 131072 || bytes > 1048576 {
+                return Err(StorageError::Invalid("visual activity byte limit"));
+            }
+            out.push(decode_event_row(row)?);
+        }
+    }
+    out.sort_by(|a, b| {
+        crate::chronology::parse(&a.occurred_at)
+            .cmp(&crate::chronology::parse(&b.occurred_at))
+            .then(a.id.cmp(&b.id))
+    });
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -75,6 +75,7 @@ pub struct ProjectCheckpointDiff {
     pub checkpoint_id: String,
     pub project_id: String,
     pub checkpoint_observed_at: String,
+    pub comparison_qualification: Value,
     pub project_state_changed: bool,
     pub project_environment_changed: bool,
     pub git_head_before: Option<String>,
@@ -340,15 +341,7 @@ pub(crate) fn project_context_checkpoint(
         return Ok(json!({"status":"absent","historical_comparison_performed":false}));
     };
     // Context metadata is a trusted schema boundary; legacy readers remain unchanged.
-    if cp.status != "known_good"
-        || !cp
-            .checkpoint_id
-            .strip_prefix("pcp-")
-            .is_some_and(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        || cp.observed_at.len() > 128
-        || crate::chronology::parse(&cp.observed_at).is_none()
-        || CheckpointSuccessSource::parse(&cp.success_source).is_err()
-    {
+    if !qualified_checkpoint_metadata(&cp) {
         return Err(CheckpointError::Invalid(
             "invalid context checkpoint metadata",
         ));
@@ -357,25 +350,59 @@ pub(crate) fn project_context_checkpoint(
     let environment = states
         .iter()
         .find(|r| r.state_type == "project_environment");
-    let project_changed = current
-        .map(|r| {
-            hash_json(&r.state)
-                .map(|h| Some(h.as_str()) != cp.evidence["project_state_hash"].as_str())
-        })
-        .transpose()?;
-    let environment_changed = environment
-        .map(|r| {
-            hash_json(&r.state)
-                .map(|h| Some(h.as_str()) != cp.evidence["project_environment_hash"].as_str())
-        })
-        .transpose()?;
-    let git_changed =
-        current.map(|r| project_git_head(&r.state).as_deref() != cp.evidence["git_head"].as_str());
+    let project_changed = qualified_state_change(
+        current.map(|r| &r.state),
+        &cp.evidence["project_state_hash"],
+    )?;
+    let environment_changed = qualified_state_change(
+        environment.map(|r| &r.state),
+        &cp.evidence["project_environment_hash"],
+    )?;
+    let git_changed = qualified_git_head(current.map(|r| &r.state))
+        .zip(qualified_hash(&cp.evidence["git_head"], 40))
+        .map(|(now, before)| now != before);
     Ok(
         json!({"status":"known_good","checkpoint_id":cp.checkpoint_id,"observed_at":cp.observed_at,"success_source":cp.success_source,
-        "historical_comparison_performed":current.is_some(),"project_state_changed":project_changed,"environment_state_changed":environment_changed,
+        "historical_comparison_performed":project_changed.is_some() || environment_changed.is_some() || git_changed.is_some(),"project_state_changed":project_changed,"environment_state_changed":environment_changed,
         "git_head_changed":git_changed,"runtime_comparison":"not-performed","comparison_scope":"available-project-environment-git-only"}),
     )
+}
+
+pub(crate) fn qualified_checkpoint_metadata(cp: &ProjectCheckpoint) -> bool {
+    !(cp.status != "known_good"
+        || !cp
+            .checkpoint_id
+            .strip_prefix("pcp-")
+            .is_some_and(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        || cp.observed_at.len() > 128
+        || crate::chronology::parse(&cp.observed_at).is_none()
+        || CheckpointSuccessSource::parse(&cp.success_source).is_err())
+}
+
+fn qualified_hash(value: &Value, size: usize) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+fn qualified_state(state: Option<&Value>) -> Option<&Value> {
+    state.filter(|s| {
+        s.is_object()
+            && crate::diagnostic_current::freshness(s, true) == "verification-recorded"
+            && s["complete"] != false
+            && s["incomplete"] != true
+    })
+}
+fn qualified_state_change(
+    state: Option<&Value>,
+    before: &Value,
+) -> Result<Option<bool>, CheckpointError> {
+    qualified_state(state)
+        .zip(qualified_hash(before, 64))
+        .map(|(now, before)| hash_json(now).map(|h| h != before))
+        .transpose()
+}
+fn qualified_git_head(state: Option<&Value>) -> Option<String> {
+    qualified_state(state).and_then(project_git_head)
 }
 
 pub fn compare_project_to_latest_checkpoint(
@@ -397,24 +424,31 @@ pub fn compare_project_to_checkpoint(
     let current_project = get_developer_observed_state(database_path, "project", project_id)?;
     let current_environment =
         get_developer_observed_state(database_path, "project_environment", project_id)?;
-    let current_runtime = runtime_evidence(database_path, project_id)?;
+    let (current_runtime, current_runtime_qualified) =
+        runtime_evidence_qualified(database_path, project_id)?;
+    let runtime_qualified = current_runtime_qualified
+        && checkpoint.evidence["runtime_evidence"]
+            .as_array()
+            .is_some_and(|rows| {
+                // Stored checkpoints have no truncation marker; a cap hit is ambiguous.
+                rows.len() < MAX_RUNTIME_EVIDENCE
+                    && rows.iter().all(|r| {
+                        r["runtime_id"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("runtime-"))
+                            .is_some_and(|s| {
+                                s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                            && qualified_hash(&r["state_hash"], 64).is_some()
+                    })
+            });
 
-    let project_hash_now = current_project.as_ref().map(hash_json).transpose()?;
-    let environment_hash_now = current_environment.as_ref().map(hash_json).transpose()?;
-    let project_hash_before = checkpoint
-        .evidence
-        .get("project_state_hash")
-        .and_then(Value::as_str);
-    let environment_hash_before = checkpoint
-        .evidence
-        .get("project_environment_hash")
-        .and_then(Value::as_str);
     let git_head_before = checkpoint
         .evidence
         .get("git_head")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    let git_head_now = current_project.as_ref().and_then(project_git_head);
+    let git_head_now = qualified_git_head(current_project.as_ref());
 
     let before_runtime = runtime_evidence_map(
         checkpoint
@@ -426,17 +460,17 @@ pub fn compare_project_to_checkpoint(
     );
     let now_runtime = runtime_evidence_map(&current_runtime);
 
-    let runtime_added = now_runtime
+    let mut runtime_added = now_runtime
         .iter()
         .filter(|(runtime_id, _)| !before_runtime.contains_key(*runtime_id))
         .map(|(_, value)| runtime_label(value))
         .collect::<Vec<_>>();
-    let runtime_removed = before_runtime
+    let mut runtime_removed = before_runtime
         .iter()
         .filter(|(runtime_id, _)| !now_runtime.contains_key(*runtime_id))
         .map(|(_, value)| runtime_label(value))
         .collect::<Vec<_>>();
-    let runtime_changed = now_runtime
+    let mut runtime_changed = now_runtime
         .iter()
         .filter_map(|(runtime_id, current)| {
             let before = before_runtime.get(runtime_id)?;
@@ -444,9 +478,27 @@ pub fn compare_project_to_checkpoint(
         })
         .collect::<Vec<_>>();
 
-    let project_state_changed = project_hash_now.as_deref() != project_hash_before;
-    let project_environment_changed = environment_hash_now.as_deref() != environment_hash_before;
-    let git_head_changed = git_head_now != git_head_before;
+    if !runtime_qualified {
+        runtime_added.clear();
+        runtime_removed.clear();
+        runtime_changed.clear();
+    }
+    let project_change = qualified_state_change(
+        current_project.as_ref(),
+        &checkpoint.evidence["project_state_hash"],
+    )?;
+    let environment_change = qualified_state_change(
+        current_environment.as_ref(),
+        &checkpoint.evidence["project_environment_hash"],
+    )?;
+    let git_change = git_head_now
+        .as_deref()
+        .zip(qualified_hash(&checkpoint.evidence["git_head"], 40))
+        .map(|(now, before)| now != before);
+    let comparison_qualification = json!({"project":project_change.is_some(),"environment":environment_change.is_some(),"git_head":git_change.is_some(),"runtime":runtime_qualified});
+    let project_state_changed = project_change.unwrap_or(false);
+    let project_environment_changed = environment_change.unwrap_or(false);
+    let git_head_changed = git_change.unwrap_or(false);
     let changed = project_state_changed
         || project_environment_changed
         || git_head_changed
@@ -458,6 +510,7 @@ pub fn compare_project_to_checkpoint(
         checkpoint_id: checkpoint.checkpoint_id.clone(),
         project_id: checkpoint.project_id.clone(),
         checkpoint_observed_at: checkpoint.observed_at.clone(),
+        comparison_qualification,
         project_state_changed,
         project_environment_changed,
         git_head_before,
@@ -541,6 +594,13 @@ pub fn get_project_checkpoint(
 }
 
 fn runtime_evidence(database_path: &Path, project_id: &str) -> Result<Vec<Value>, CheckpointError> {
+    runtime_evidence_qualified(database_path, project_id).map(|r| r.0)
+}
+fn runtime_evidence_qualified(
+    database_path: &Path,
+    project_id: &str,
+) -> Result<(Vec<Value>, bool), CheckpointError> {
+    let mut qualified = true;
     let mut evidence = list_developer_observed_states(database_path, "runtime")?
         .into_iter()
         .filter(|(_, state)| {
@@ -551,6 +611,7 @@ fn runtime_evidence(database_path: &Path, project_id: &str) -> Result<Vec<Value>
                     .unwrap_or(false)
         })
         .map(|(subject, state)| {
+            qualified &= qualified_state(Some(&state)).is_some();
             let name = state
                 .get("name")
                 .and_then(Value::as_str)
@@ -576,8 +637,9 @@ fn runtime_evidence(database_path: &Path, project_id: &str) -> Result<Vec<Value>
             .unwrap_or_default()
             .to_owned()
     });
+    qualified &= evidence.len() <= MAX_RUNTIME_EVIDENCE;
     evidence.truncate(MAX_RUNTIME_EVIDENCE);
-    Ok(evidence)
+    Ok((evidence, qualified))
 }
 
 fn project_git_head(project_state: &Value) -> Option<String> {
@@ -658,7 +720,7 @@ pub(crate) fn decode_checkpoint_row(
         )
     })?;
 
-    Ok(ProjectCheckpoint {
+    let checkpoint = ProjectCheckpoint {
         checkpoint_id: row.get(0)?,
         project_id: row.get(1)?,
         observed_at: row.get(2)?,
@@ -668,7 +730,18 @@ pub(crate) fn decode_checkpoint_row(
         v2_revision: row.get(6)?,
         evidence,
         evidence_hash,
-    })
+    };
+    if !qualified_checkpoint_metadata(&checkpoint) {
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unqualified checkpoint metadata",
+            )),
+        ));
+    }
+    Ok(checkpoint)
 }
 
 fn checkpoint_id(

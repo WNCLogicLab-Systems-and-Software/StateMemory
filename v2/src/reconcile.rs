@@ -179,6 +179,42 @@ pub fn refresh_visibility_projections(
     config: &ObserverConfig,
     observed_at: &str,
 ) -> Result<crate::generated_cleanup::ProfileCleanupReport, ReconcileError> {
+    let result = refresh_visibility_projections_inner(config, observed_at);
+    if result.is_err() {
+        // Failed retained acquisition must not leave a previously authorized managed
+        // projection visible. Existing ownership rules preserve explicit human conflicts.
+        crate::generated_cleanup::prune_disabled_profile_views_with_report(
+            &config.generated_root,
+            &[],
+        )
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?;
+        crate::snapshot::publish_current_snapshot_with_profiles(
+            &config.database_path,
+            &config.export_root().join("current-v1.json"),
+            observed_at,
+            Some(&[]),
+        )
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?;
+        crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+            &config.database_path,
+            &config.export_root().join("current-v2.json"),
+            observed_at,
+            Some(&[]),
+        )
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?;
+    }
+    result
+}
+fn refresh_visibility_projections_inner(
+    config: &ObserverConfig,
+    observed_at: &str,
+) -> Result<crate::generated_cleanup::ProfileCleanupReport, ReconcileError> {
     let mut daily_dates =
         std::collections::BTreeSet::from([observed_at.get(..10).unwrap_or(observed_at).to_owned()]);
     let failed = || ReconcileError {
@@ -283,6 +319,18 @@ pub fn refresh_visibility_projections(
         .filter(|r| r.state_type == "project_environment")
         .map(|r| r.state.clone())
         .collect();
+    let subjects: Vec<_> = retained
+        .iter()
+        .filter(|r| matches!(r.state_type.as_str(), "project" | "runtime"))
+        .map(|r| (r.state_type.clone(), r.subject.clone()))
+        .collect();
+    let activity = crate::history::visual_activity_for_subjects(
+        &config.database_path,
+        observed_at.get(..10).unwrap_or(observed_at),
+        &config.profiles,
+        &subjects,
+    )
+    .map_err(|_| failed())?;
     if config.profiles.contains(&Profile::Developer) {
         let metadata =
             crate::project_metadata::load_project_metadata(Some(&config.project_metadata_path))
@@ -292,7 +340,7 @@ pub fn refresh_visibility_projections(
             observed_at,
             &projects,
             &metadata,
-            &[],
+            &activity,
             &runtimes,
             &environments,
         )
@@ -302,7 +350,7 @@ pub fn refresh_visibility_projections(
                 &config.generated_root,
                 observed_at,
                 &runtimes,
-                &[],
+                &activity,
             )
             .map_err(|_| failed())?;
         }
@@ -468,6 +516,40 @@ pub fn refresh_visibility_projections(
         .map_err(|_| ReconcileError {
             code: "visibility_projection_refresh_failed",
         })?;
+    }
+    if !config.profiles.is_empty() {
+        let mut session = crate::generated_manifest::GeneratedSession::open(&config.generated_root)
+            .map_err(|_| failed())?;
+        for rel in [
+            "Projects/Dashboard.md",
+            "Daily/Today.md",
+            "Systems/Kubuntu Workstation.md",
+            "Systems/System Provenance.md",
+        ] {
+            let Some((path, _, entry)) = session
+                .check_owned_and_unmodified(Path::new(rel))
+                .map_err(|_| failed())?
+            else {
+                continue;
+            };
+            let text = session
+                .read_owned_file_string(&path)
+                .map_err(|_| failed())?;
+            let text=format!("{text}\n> partial retained reconstruction: at most32records per state type and10activity events per selected subject; counts describe selected evidence, not the whole inventory. No new collection.\n");
+            session
+                .stage_file(
+                    Path::new(rel),
+                    text.as_bytes(),
+                    &entry.resource_identity,
+                    &entry.profile,
+                    &entry.generated_at,
+                    false,
+                )
+                .map_err(|_| failed())?;
+        }
+        report
+            .privacy_conflicts
+            .extend(session.commit().map_err(|_| failed())?);
     }
     Ok(report)
 }

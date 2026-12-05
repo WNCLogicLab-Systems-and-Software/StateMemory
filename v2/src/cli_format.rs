@@ -121,6 +121,10 @@ fn render_project_diagnose(value: &Value) -> String {
                 .and_then(Value::as_bool)
         })
         .unwrap_or(diag.is_some());
+    let comparison_partial = diag
+        .and_then(|d| d.pointer("/diff/comparison_qualification"))
+        .and_then(Value::as_object)
+        .is_some_and(|q| q.values().any(|v| v != true));
     let causation = diag
         .and_then(|d| d.get("causation"))
         .and_then(Value::as_str)
@@ -137,6 +141,9 @@ fn render_project_diagnose(value: &Value) -> String {
     let _ = writeln!(out, "Checkpoint status: {ckpt_status}");
     if hist_comp {
         out.push_str("Historical comparison performed: yes\n");
+        if comparison_partial {
+            out.push_str("Comparison is partial; missing or unqualified inputs remain unknown.\n");
+        }
     } else {
         let _ = writeln!(
             out,

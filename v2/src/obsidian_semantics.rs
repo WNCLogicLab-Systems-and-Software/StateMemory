@@ -1263,10 +1263,56 @@ pub fn render_navigation_views(
             }
         }
         for (target, _, profile) in crate::vault_provision::NAVIGATION_DESTINATIONS {
-            if available.contains(*target) && !profile.is_some_and(|p| !profiles.contains(&p)) {
+            let usable =
+                available.contains(*target) && !profile.is_some_and(|p| !profiles.contains(&p));
+            let target = target.strip_suffix(".md").unwrap_or(target);
+            if usable {
+                let prefix = format!("<!-- sm-nav:{target}:");
+                // Only restore our reversible marker in eligible unchanged managed files.
+                while let Some(start) = text.find(&prefix) {
+                    let Some(end) = text[start..].find(" -->") else {
+                        break;
+                    };
+                    let end = start + end + 4;
+                    let marker = &text[start..end];
+                    let hex = &marker[prefix.len()..marker.len() - 4];
+                    if hex.len() > 4096
+                        || hex.len() % 2 != 0
+                        || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        break;
+                    }
+                    let bytes = (0..hex.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                        .collect::<Result<Vec<_>, _>>();
+                    let Ok(bytes) = bytes else {
+                        break;
+                    };
+                    let Ok(raw) = String::from_utf8(bytes) else {
+                        break;
+                    };
+                    if !raw.starts_with(&format!("[[Generated/{target}|"))
+                        && raw != format!("[[Generated/{target}]]")
+                    {
+                        break;
+                    }
+                    if !raw.ends_with("]]") || raw.chars().any(char::is_control) {
+                        break;
+                    }
+                    let label = raw[2..raw.len() - 2]
+                        .split_once('|')
+                        .map(|(_, l)| l)
+                        .unwrap_or("View");
+                    let unavailable =
+                        format!("{} (view unavailable){marker}", markdown_text(label));
+                    if !text.contains(&unavailable) {
+                        break;
+                    }
+                    text = text.replacen(&unavailable, &raw, 1);
+                }
                 continue;
             }
-            let target = target.strip_suffix(".md").unwrap_or(target);
             let prefix = format!("[[Generated/{target}");
             while let Some(start) = text.find(&prefix) {
                 let Some(end) = text[start..].find("]]") else {
@@ -1280,7 +1326,14 @@ pub fn render_navigation_views(
                     break;
                 }
                 let label = raw.split_once('|').map(|(_, l)| l).unwrap_or("View");
-                let replacement = format!("{} (view unavailable)", markdown_text(label));
+                let encoded = text.as_bytes()[start..end]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                let replacement = format!(
+                    "{} (view unavailable)<!-- sm-nav:{target}:{encoded} -->",
+                    markdown_text(label)
+                );
                 text.replace_range(start..end, &replacement);
             }
         }

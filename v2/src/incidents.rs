@@ -245,6 +245,9 @@ fn load_checkpoints_selected(
         params![project_id, bounded, if bounded { 32 } else { -1 }],
         |row| {
             let checkpoint = crate::checkpoints::decode_checkpoint_row(row)?;
+            if !crate::checkpoints::qualified_checkpoint_metadata(&checkpoint) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
             Ok(IncidentCheckpointRef {
                 checkpoint_id: checkpoint.checkpoint_id,
                 observed_at: checkpoint.observed_at,
