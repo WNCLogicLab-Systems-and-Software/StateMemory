@@ -134,6 +134,7 @@ def main() -> int:
 
         python_text = python_path.read_text(encoding="utf-8")
         rust_text = rust_path.read_text(encoding="utf-8")
+        python_text = normalize_v1_non_repository_presentation(python_text)
         rust_body = normalize_v2_presentation(rust_text)
         if python_text == rust_body:
             continue
@@ -170,6 +171,19 @@ def main() -> int:
         )
     )
     return 0
+
+
+def normalize_v1_non_repository_presentation(text: str) -> str:
+    """03C-05 approved presentation difference: confirmed non-repository is not clean.
+
+    Normalize only the frozen V1 representation of known non-repositories; keep
+    repository/unknown/dirty state and every other comparison byte unchanged.
+    """
+    import re
+    if "- Repository: **no**" in text:
+        text = text.replace("· **clean**", "· **not a Git repository**")
+        text = text.replace("- Worktree: **clean**", "- Worktree: **not a Git repository**")
+    return re.sub(r"(\| no \| — \| — \| )clean( \|)", r"\1not a Git repository\2", text)
 
 
 def strip_statememory_semantic_frontmatter(text: str) -> str:

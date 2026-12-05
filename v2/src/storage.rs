@@ -932,7 +932,7 @@ pub(crate) fn list_observed_states_bounded(
     profiles: &[Profile],
     limit: Option<usize>,
 ) -> StorageResult<BoundedObservedStates> {
-    list_observed_states_projection(database_path, profiles, limit, None)
+    list_observed_states_projection(database_path, profiles, limit, None, false)
 }
 
 pub(crate) fn project_context_states(
@@ -940,7 +940,7 @@ pub(crate) fn project_context_states(
     profiles: &[Profile],
     project: &str,
 ) -> StorageResult<BoundedObservedStates> {
-    list_observed_states_projection(database_path, profiles, Some(2), Some(project))
+    list_observed_states_projection(database_path, profiles, Some(2), Some(project), false)
 }
 
 fn list_observed_states_projection(
@@ -948,6 +948,7 @@ fn list_observed_states_projection(
     profiles: &[Profile],
     limit: Option<usize>,
     project_scope: Option<&str>,
+    visual: bool,
 ) -> StorageResult<BoundedObservedStates> {
     let mut connection = open_database_read_only(database_path)?;
     let transaction = connection.transaction()?;
@@ -970,7 +971,7 @@ fn list_observed_states_projection(
         } else {
             metadata.query([])?
         };
-        let sql = if project_scope.is_some() {
+        let sql = if project_scope.is_some() || visual {
             "SELECT observed_at,CASE WHEN length(CAST(state_json AS BLOB))<=131072 THEN state_json END FROM observed_states WHERE state_type=?1 AND subject=?2"
         } else {
             "SELECT observed_at,state_json FROM observed_states WHERE state_type=?1 AND subject=?2"
@@ -1024,7 +1025,7 @@ fn list_observed_states_projection(
                 .query_row(params![&state_type, &subject], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })?;
-            if project_scope.is_some() {
+            if project_scope.is_some() || visual {
                 context_bytes = context_bytes.saturating_add(raw.len());
                 if context_bytes > 1024 * 1024 {
                     return Err(StorageError::Invalid("context state byte limit exceeded"));
@@ -1348,6 +1349,22 @@ fn ensure_owned_by_current_user(path: &Path, message: &'static str) -> StorageRe
         return Err(StorageError::Security(message));
     }
     Ok(())
+}
+
+/// Fixed project headers for existing visual pages; no state payload acquisition.
+pub(crate) fn visual_project_subjects(db: &Path) -> StorageResult<Vec<String>> {
+    let c = open_database_read_only(db)?;
+    let mut q=c.prepare("SELECT CASE WHEN length(CAST(subject AS BLOB))<=256 THEN subject END FROM observed_states WHERE state_type='project' AND attribution_status='resolved' AND attribution_profile='developer' ORDER BY subject LIMIT 32")?;
+    let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StorageError::from)
+}
+
+pub(crate) fn visual_observed_states(
+    db: &Path,
+    profiles: &[Profile],
+) -> StorageResult<BoundedObservedStates> {
+    list_observed_states_projection(db, profiles, Some(32), None, true)
 }
 
 #[cfg(test)]

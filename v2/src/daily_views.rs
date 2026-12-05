@@ -38,7 +38,7 @@ pub fn render_daily_views_for_date(
     let today_path = generated_root.join("Daily").join("Today.md");
     let dated_path = generated_root.join("Daily").join(format!("{day_key}.md"));
 
-    let markdown = daily_markdown(
+    let mut markdown = daily_markdown(
         observed_at,
         day_key,
         projects,
@@ -48,6 +48,36 @@ pub fn render_daily_views_for_date(
     );
     let mut session = crate::generated_manifest::GeneratedSession::open(generated_root)
         .map_err(std::io::Error::from)?;
+    if projects.len() > 15 {
+        let mut hubs = Vec::new();
+        for (path, entry) in &session.manifest().files {
+            if path.starts_with("Projects/Categories/")
+                && entry.resource_identity.starts_with("project-category:")
+                && session
+                    .target_exists(Path::new(path))
+                    .map_err(std::io::Error::from)?
+            {
+                let label = Path::new(path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Category");
+                hubs.push(wikilink(
+                    &format!("Generated/{}", path.trim_end_matches(".md")),
+                    Some(label),
+                    false,
+                ));
+                if hubs.len() == 4 {
+                    break;
+                }
+            }
+        }
+        if !hubs.is_empty() {
+            markdown.push_str(&format!(
+                "\n## Available category hubs\n\n{}\n",
+                hubs.join(" · ")
+            ));
+        }
+    }
     let mut generated = Vec::new();
     if day_key == observed_at.get(..10).unwrap_or(observed_at) {
         let outcome1 = session
@@ -239,7 +269,7 @@ fn daily_markdown(
                 "- … and **{}** more active projects across categories:",
                 active_projects.len().saturating_sub(10)
             ));
-            lines.push("- [[Generated/Projects/Categories/Rust|Rust Projects]] · [[Generated/Projects/Categories/Node|Node Projects]] · [[Generated/Projects/Categories/Python|Python Projects]] · [[Generated/Projects/Categories/General|General Projects]]".to_owned());
+            lines.push("- Use the category hubs in [[Generated/Projects/Dashboard|Projects Dashboard]] or query [[Generated/Views/Projects.base|Projects Base]] for the complete catalog.".to_owned());
             lines.push(String::new());
             lines.push(format!(
                 "> [[Generated/Projects/Dashboard|View all {} projects in Projects Dashboard →]]",
@@ -297,16 +327,21 @@ fn project_summary(project: &Value) -> String {
     let git = project.get("git").and_then(Value::as_object);
     let is_repo = git
         .and_then(|git| git.get("is_repo"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !is_repo {
+        .and_then(Value::as_bool);
+    if is_repo == Some(false) {
         return format!("- **{link}** — {types}; not a Git repository");
     }
 
+    if is_repo.is_none() {
+        return format!(
+            "- {link} — {types}; Git repository status unknown (observation incomplete)"
+        );
+    }
     let branch = git
         .and_then(|git| git.get("branch"))
         .and_then(Value::as_str)
         .unwrap_or("detached");
+    let branch = crate::obsidian_semantics::markdown_text(branch);
     let commit = git
         .and_then(|git| git.get("head"))
         .and_then(Value::as_str)
@@ -314,17 +349,14 @@ fn project_summary(project: &Value) -> String {
     let commit = if commit == "—" {
         commit
     } else {
-        &commit[..commit.len().min(10)]
+        &commit[..commit
+            .char_indices()
+            .nth(10)
+            .map(|(i, _)| i)
+            .unwrap_or(commit.len())]
     };
-    let worktree = if git
-        .and_then(|git| git.get("dirty"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        "dirty"
-    } else {
-        "clean"
-    };
+    let commit = crate::obsidian_semantics::markdown_text(commit);
+    let worktree = crate::project_views::git_worktree_label(git);
     format!("- {link} — {types}; `{branch}` @ `{commit}`; {worktree}")
 }
 
@@ -401,17 +433,19 @@ fn event_detail(event: &HistoryEvent) -> String {
                     .get("branch")
                     .and_then(Value::as_str)
                     .unwrap_or("detached");
+                let branch = crate::obsidian_semantics::markdown_text(branch);
                 let commit = git.get("head").and_then(Value::as_str).unwrap_or("—");
                 let commit = if commit == "—" {
                     commit
                 } else {
-                    &commit[..commit.len().min(10)]
+                    &commit[..commit
+                        .char_indices()
+                        .nth(10)
+                        .map(|(i, _)| i)
+                        .unwrap_or(commit.len())]
                 };
-                let worktree = if git.get("dirty").and_then(Value::as_bool).unwrap_or(false) {
-                    "dirty"
-                } else {
-                    "clean"
-                };
+                let commit = crate::obsidian_semantics::markdown_text(commit);
+                let worktree = crate::project_views::git_worktree_label(Some(git));
                 return format!("`{branch}` @ `{commit}`, {worktree}");
             }
         }
@@ -559,7 +593,7 @@ fn project_types(project: &Value) -> String {
         .iter()
         .map(|item| {
             item.as_str()
-                .map(ToOwned::to_owned)
+                .map(crate::obsidian_semantics::markdown_text)
                 .unwrap_or_else(|| item.to_string())
         })
         .collect::<Vec<_>>()
@@ -567,11 +601,7 @@ fn project_types(project: &Value) -> String {
 }
 
 fn wikilink(target: &str, label: Option<&str>, table: bool) -> String {
-    match label {
-        None => format!("[[{target}]]"),
-        Some(label) if table => format!("[[{target}\\|{label}]]"),
-        Some(label) => format!("[[{target}|{label}]]"),
-    }
+    crate::obsidian_semantics::safe_wikilink(target, label, table)
 }
 
 fn event_time(value: &str) -> String {
@@ -826,6 +856,28 @@ mod tests {
             event_types: BTreeMap::new(),
         };
 
+        let metadata = projects
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap().to_owned(),
+                    crate::project_metadata::ProjectMetadata {
+                        category: "Rust".into(),
+                        status: "active".into(),
+                    },
+                )
+            })
+            .collect();
+        crate::project_views::render_project_metadata_views(
+            root.path(),
+            "2026-09-20T20:30:00-04:00",
+            &projects,
+            &metadata,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
         render_daily_views(
             root.path(),
             "2026-09-20T20:30:00-04:00",

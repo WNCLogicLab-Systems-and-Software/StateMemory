@@ -6,10 +6,20 @@ use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-fn git_worktree_label(git: Option<&serde_json::Map<String, Value>>) -> &'static str {
+pub(crate) fn git_worktree_label(git: Option<&serde_json::Map<String, Value>>) -> &'static str {
     let Some(git) = git else {
         return "unknown";
     };
+    if git
+        .get("last_known_good_preserved")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return "retained (observation incomplete)";
+    }
+    if git.get("is_repo").and_then(Value::as_bool) == Some(false) {
+        return "not a Git repository";
+    }
     let incomplete = git
         .get("probe_status")
         .and_then(Value::as_str)
@@ -151,6 +161,7 @@ fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
             .and_then(|git| git.get("branch"))
             .and_then(Value::as_str)
             .unwrap_or("—");
+        let branch = crate::obsidian_semantics::markdown_text(branch);
         let commit = git
             .and_then(|git| git.get("head"))
             .and_then(Value::as_str)
@@ -158,8 +169,13 @@ fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
         let commit = if commit == "—" {
             commit
         } else {
-            &commit[..commit.len().min(10)]
+            &commit[..commit
+                .char_indices()
+                .nth(10)
+                .map(|(i, _)| i)
+                .unwrap_or(commit.len())]
         };
+        let commit = crate::obsidian_semantics::markdown_text(commit);
         let worktree = git_worktree_label(git);
         let link = wikilink(
             &format!("Generated/Projects/Details/{name}"),
@@ -195,6 +211,7 @@ fn base_project_detail_markdown(
         .and_then(|git| git.get("branch"))
         .and_then(Value::as_str)
         .unwrap_or("—");
+    let branch = crate::obsidian_semantics::markdown_text(branch);
     let commit = git
         .and_then(|git| git.get("head"))
         .and_then(Value::as_str)
@@ -202,8 +219,13 @@ fn base_project_detail_markdown(
     let short_commit = if commit == "—" {
         commit
     } else {
-        &commit[..commit.len().min(10)]
+        &commit[..commit
+            .char_indices()
+            .nth(10)
+            .map(|(i, _)| i)
+            .unwrap_or(commit.len())]
     };
+    let short_commit = crate::obsidian_semantics::markdown_text(short_commit);
     let worktree = git_worktree_label(git);
     let repository = git_repository_label(git);
     let last_commit_at = git
@@ -218,9 +240,13 @@ fn base_project_detail_markdown(
         .get("path")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let commit = crate::obsidian_semantics::markdown_text(commit);
+    let remote = crate::obsidian_semantics::markdown_text(remote);
+    let location = crate::obsidian_semantics::markdown_text(location);
+    let last_commit_at = crate::obsidian_semantics::markdown_text(last_commit_at);
 
     let mut lines = vec![
-        format!("# 🛠 {name}"),
+        format!("# 🛠 {}",crate::obsidian_semantics::markdown_text(name)),
         String::new(),
         "[[Generated/Projects/Dashboard|← Projects]] · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]".to_owned(),
         String::new(),
@@ -304,11 +330,17 @@ fn base_project_event_summary(event: &HistoryEvent) -> String {
                     },
                 );
                 let commit = git.get("head").and_then(Value::as_str).unwrap_or("—");
+                let branch = crate::obsidian_semantics::markdown_text(branch);
                 let commit = if commit == "—" {
                     commit
                 } else {
-                    &commit[..commit.len().min(10)]
+                    &commit[..commit
+                        .char_indices()
+                        .nth(10)
+                        .map(|(i, _)| i)
+                        .unwrap_or(commit.len())]
                 };
+                let commit = crate::obsidian_semantics::markdown_text(commit);
                 let worktree = git_worktree_label(Some(git));
                 format!("`{branch}` @ `{commit}`, {worktree}")
             })
@@ -494,7 +526,7 @@ fn dashboard_markdown(
             format!("Open {category} ({count} projects) →")
         };
         lines.extend([
-            format!("## {category}"),
+            format!("## {}", crate::obsidian_semantics::markdown_text(category)),
             String::new(),
             wikilink(&category_link_target(category), Some(&label), false),
             String::new(),
@@ -542,7 +574,7 @@ fn category_markdown(
 ) -> String {
     let project_count = projects.len();
     let mut lines = vec![
-        format!("# 🗂 {category}"),
+        format!("# 🗂 {}",crate::obsidian_semantics::markdown_text(category)),
         String::new(),
         "[[Generated/Projects/Dashboard|← Project Dashboard]] · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]"
             .to_owned(),
@@ -611,6 +643,7 @@ fn project_detail_markdown(
         .and_then(|git| git.get("branch"))
         .and_then(Value::as_str)
         .unwrap_or("—");
+    let branch = crate::obsidian_semantics::markdown_text(branch);
     let commit = git
         .and_then(|git| git.get("head"))
         .and_then(Value::as_str)
@@ -618,8 +651,13 @@ fn project_detail_markdown(
     let short_commit = if commit == "—" {
         commit
     } else {
-        &commit[..commit.len().min(10)]
+        &commit[..commit
+            .char_indices()
+            .nth(10)
+            .map(|(i, _)| i)
+            .unwrap_or(commit.len())]
     };
+    let short_commit = crate::obsidian_semantics::markdown_text(short_commit);
     let worktree = git_worktree_label(git);
     let repository = git_repository_label(git);
     let last_commit_at = git
@@ -634,6 +672,10 @@ fn project_detail_markdown(
         .get("path")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let commit = crate::obsidian_semantics::markdown_text(commit);
+    let remote = crate::obsidian_semantics::markdown_text(remote);
+    let location = crate::obsidian_semantics::markdown_text(location);
+    let last_commit_at = crate::obsidian_semantics::markdown_text(last_commit_at);
 
     let top_link = if total_projects <= 30 {
         format!(
@@ -649,13 +691,19 @@ fn project_detail_markdown(
     };
 
     let mut lines = vec![
-        format!("# 🛠 {name}"),
+        format!("# 🛠 {}", crate::obsidian_semantics::markdown_text(name)),
         String::new(),
         top_link,
         String::new(),
         "> [!summary] Project".to_owned(),
-        format!("> Category: **{category}**"),
-        format!("> Status: **{status}**"),
+        format!(
+            "> Category: **{}**",
+            crate::obsidian_semantics::markdown_text(category)
+        ),
+        format!(
+            "> Status: **{}**",
+            crate::obsidian_semantics::markdown_text(status)
+        ),
         format!("> Type: **{types}**"),
         format!("> Git: `{branch}` @ `{short_commit}` · **{worktree}**"),
         String::new(),
@@ -740,7 +788,10 @@ fn project_provenance_lines(
                 .get("sha256")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let digest = &digest[..digest.len().min(12)];
+            let digest = crate::obsidian_semantics::markdown_text(
+                &digest.chars().take(12).collect::<String>(),
+            );
+            let path = crate::obsidian_semantics::markdown_text(path);
             let requirements =
                 requirements_summary(std::slice::from_ref(&Value::Object(descriptor.clone())));
             let suffix = if requirements == "—" {
@@ -804,6 +855,7 @@ fn project_table_row(project: &Value, status: &str) -> String {
         .and_then(|git| git.get("branch"))
         .and_then(Value::as_str)
         .unwrap_or("—");
+    let branch = crate::obsidian_semantics::markdown_text(branch);
     let commit = git
         .and_then(|git| git.get("head"))
         .and_then(Value::as_str)
@@ -811,8 +863,13 @@ fn project_table_row(project: &Value, status: &str) -> String {
     let commit = if commit == "—" {
         commit
     } else {
-        &commit[..commit.len().min(10)]
+        &commit[..commit
+            .char_indices()
+            .nth(10)
+            .map(|(i, _)| i)
+            .unwrap_or(commit.len())]
     };
+    let commit = crate::obsidian_semantics::markdown_text(commit);
     let worktree = git_worktree_label(git);
     let link = wikilink(
         &format!("Generated/Projects/Details/{name}"),
@@ -851,11 +908,17 @@ fn project_event_summary(event: &HistoryEvent) -> String {
                 },
             );
             let commit = git.get("head").and_then(Value::as_str).unwrap_or("—");
+            let branch = crate::obsidian_semantics::markdown_text(branch);
             let commit = if commit == "—" {
                 commit
             } else {
-                &commit[..commit.len().min(10)]
+                &commit[..commit
+                    .char_indices()
+                    .nth(10)
+                    .map(|(i, _)| i)
+                    .unwrap_or(commit.len())]
             };
+            let commit = crate::obsidian_semantics::markdown_text(commit);
             let worktree = git_worktree_label(Some(git));
             format!(" — `{branch}` @ `{commit}`, {worktree}")
         })
@@ -873,11 +936,16 @@ fn requirements_summary(descriptors: &[Value]) -> String {
         let mut items = requirements.iter().collect::<Vec<_>>();
         items.sort_by_key(|(left, _)| *left);
         for (kind, value) in items {
-            let value = value
-                .as_str()
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| value.to_string());
-            values.push(format!("{kind} {value}"));
+            if !matches!(kind.as_str(), "python" | "node" | "rust" | "go" | "java") {
+                continue;
+            }
+            let Some(value) = value.as_str() else {
+                continue;
+            };
+            values.push(format!(
+                "{kind} {}",
+                crate::obsidian_semantics::markdown_text(value)
+            ));
         }
     }
     if values.is_empty() {
@@ -905,7 +973,7 @@ fn project_types(project: &Value) -> String {
         .iter()
         .map(|item| {
             item.as_str()
-                .map(ToOwned::to_owned)
+                .map(crate::obsidian_semantics::markdown_text)
                 .unwrap_or_else(|| item.to_string())
         })
         .collect::<Vec<_>>()
@@ -961,11 +1029,7 @@ fn category_filename(category: &str) -> String {
 }
 
 fn wikilink(target: &str, label: Option<&str>, table: bool) -> String {
-    match label {
-        None => format!("[[{target}]]"),
-        Some(label) if table => format!("[[{target}\\|{label}]]"),
-        Some(label) => format!("[[{target}|{label}]]"),
-    }
+    crate::obsidian_semantics::safe_wikilink(target, label, table)
 }
 
 fn event_time(value: &str) -> String {

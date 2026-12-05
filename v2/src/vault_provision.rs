@@ -1,4 +1,3 @@
-use crate::computer_map::computer_map_canvas_content_with_profiles;
 use crate::generated_manifest::{
     ensure_confined_vault_directory, validate_generated_root, write_new_confined_vault_file,
     GeneratedSession, WriteOutcome,
@@ -492,50 +491,27 @@ pub fn provision_vault(
         "base:statememory",
         "core",
     )?;
-    stage_initial(
-        "Views/Projects.base",
-        projects_base_content().as_bytes(),
-        "base:projects",
-        "developer",
-    )?;
-    stage_initial(
-        "Views/Runtimes.base",
-        runtimes_base_content().as_bytes(),
-        "base:runtimes",
-        "developer",
-    )?;
-
-    let start_here_content = format!(
-        r#"---
-sm_schema: "statememory.obsidian.v1"
-sm_source: "statememory"
-sm_type: "orientation"
-sm_id: "orientation:start-here"
-sm_version: "2.0.0-preview"
-sm_status: "healthy"
-sm_generated: true
-sm_observed_at: "{now}"
-sm_last_verified: "{now}"
----
-
-# 🧭 StateMemory Knowledge Base
-
-Welcome to your local-first computer diagnostics, developer intelligence, and visual knowledge system.
-
-## 🗺 Interactive Visual Map
-- Open [[Generated/Computer Map.canvas|Computer Map Canvas]] for the 2D visual layout of your entire workstation.
-
-## 📊 Core Projections
-- [[Generated/Systems/Kubuntu Workstation|Kubuntu Workstation]]: Hardware, OS, CPU, memory, and displays.
-- [[Generated/Systems/System Provenance|System Provenance]]: Native package changes, upgrades, and system logs.
-- [[Generated/Projects/Dashboard|Project Dashboard]]: Tracked projects, Git repositories, and workspace health.
-- [[Generated/Daily/Today|Today's Daily Note]]: Active work and recent event log.
-
-## 📁 Native Tabular Bases
-- [[Generated/Views/StateMemory.base|Unified StateMemory Base]]
-- [[Generated/Views/Projects.base|Projects Base]]
-- [[Generated/Views/Runtimes.base|Runtimes Base]]
-"#
+    if active_profiles.contains(&Profile::Developer) {
+        stage_initial(
+            "Views/Projects.base",
+            projects_base_content().as_bytes(),
+            "base:projects",
+            "developer",
+        )?;
+        stage_initial(
+            "Views/Runtimes.base",
+            runtimes_base_content().as_bytes(),
+            "base:runtimes",
+            "developer",
+        )?;
+    }
+    let start_here_content = orientation_content(
+        &now,
+        active_profiles,
+        &std::collections::BTreeSet::from([
+            "Computer Map.canvas".to_owned(),
+            "Views/StateMemory.base".to_owned(),
+        ]),
     );
     stage_initial(
         "Start Here.md",
@@ -580,20 +556,22 @@ Hardware acceleration, Proton compatibility runtimes, and local gaming platform 
         )?;
     }
 
-    let canvas_content = computer_map_canvas_content_with_profiles(active_profiles);
-    stage_initial(
-        "Computer Map.canvas",
-        canvas_content.as_bytes(),
-        "canvas:computer-map",
-        "core",
-    )?;
-
     let conflicts = session.commit().map_err(std::io::Error::from)?;
     let conflict_full_paths: std::collections::BTreeSet<String> = conflicts
         .iter()
         .map(|c| c.full_path.to_string_lossy().into_owned())
         .collect();
     created_files.retain(|p| !conflict_full_paths.contains(p));
+    let canvas_missing = !generated_root.join("Computer Map.canvas").exists();
+    crate::obsidian_semantics::render_navigation_views(&generated_root, &now, active_profiles)?;
+    if canvas_missing {
+        created_files.push(
+            generated_root
+                .join("Computer Map.canvas")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
 
     Ok(VaultProvisionResult {
         status: "success".to_string(),
@@ -602,6 +580,77 @@ Hardware acceleration, Proton compatibility runtimes, and local gaming platform 
         created_files,
     })
 }
+
+/// Shared orientation: only a fixed destination inventory can become navigation.
+pub(crate) fn orientation_content(
+    stamp: &str,
+    profiles: &[Profile],
+    available: &std::collections::BTreeSet<String>,
+) -> String {
+    let mut text=format!("---\nsm_schema: \"statememory.obsidian.v1\"\nsm_source: \"statememory\"\nsm_type: \"orientation\"\nsm_id: \"orientation:start-here\"\nsm_version: \"2.0.0-preview\"\nsm_generated: true\nsm_observed_at: {}\nsm_last_verified: {}\n---\n\n# 🧭 StateMemory Knowledge Orientation\n\nYour computer. Remembered.\n\nObservation-only, local and provider-independent. SQLite is canonical; these are rebuildable views.\n\n## Quick Navigation\n\n",serde_json::to_string(stamp).unwrap(),serde_json::to_string(stamp).unwrap());
+    for (path, label, profile) in NAVIGATION_DESTINATIONS {
+        if profile.is_some_and(|p| !profiles.contains(&p)) {
+            text.push_str(&format!("- {label}: profile disabled.\n"));
+        } else if available.contains(*path) {
+            text.push_str(&format!("- [[Generated/{path}|{label}]]\n"));
+        } else {
+            text.push_str(&format!("- {label}: evidence/view not available.\n"));
+        }
+    }
+    text.push_str("\n## Evidence authority\n\nReconstruction is bounded to32project/runtime/environment records per type; larger catalogs may be partial. Missing evidence is not observed absence. Stored clocks are not proof of current verification. Investigative suggestions are not causal conclusions. Human-authored and human-modified files are preserved.\n");
+    text
+}
+pub(crate) const NAVIGATION_DESTINATIONS: &[(&str, &str, Option<Profile>)] = &[
+    ("Computer Map.canvas", "Interactive Computer Map", None),
+    ("Views/StateMemory.base", "StateMemory Base", None),
+    (
+        "Systems/Kubuntu Workstation.md",
+        "Workstation",
+        Some(Profile::Core),
+    ),
+    (
+        "Systems/System Provenance.md",
+        "System Provenance",
+        Some(Profile::Core),
+    ),
+    (
+        "Systems/Setup History.md",
+        "Setup History",
+        Some(Profile::Core),
+    ),
+    ("Systems/Hardware.md", "Hardware", Some(Profile::Core)),
+    ("Daily/Today.md", "Today", Some(Profile::Core)),
+    (
+        "Projects/Dashboard.md",
+        "Projects Dashboard",
+        Some(Profile::Developer),
+    ),
+    (
+        "Systems/Runtime Relationships.md",
+        "Runtime Relationships",
+        Some(Profile::Developer),
+    ),
+    (
+        "Views/Projects.base",
+        "Projects Base",
+        Some(Profile::Developer),
+    ),
+    (
+        "Views/Runtimes.base",
+        "Runtimes Base",
+        Some(Profile::Developer),
+    ),
+    (
+        "Systems/AI OS Evidence.md",
+        "AI OS Evidence",
+        Some(Profile::Ai),
+    ),
+    (
+        "Systems/Gaming Context.md",
+        "Gaming Context",
+        Some(Profile::Gaming),
+    ),
+];
 
 #[cfg(test)]
 mod tests {

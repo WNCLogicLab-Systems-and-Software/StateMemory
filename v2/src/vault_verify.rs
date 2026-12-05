@@ -111,12 +111,19 @@ impl From<std::io::Error> for VaultVerifyError {
 }
 
 pub fn verify_vault(generated_root: &Path) -> Result<VaultVerificationReport, VaultVerifyError> {
-    if !generated_root.is_dir() {
+    let requested_root = generated_root.to_string_lossy().into_owned();
+    let absolute = if generated_root.is_absolute() {
+        generated_root.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(generated_root)
+    };
+    let generated_root = absolute.as_path();
+    if crate::source_capture::validate_directory(generated_root, Path::new("")).is_err() {
         return Err(VaultVerifyError::NotFound(generated_root.to_path_buf()));
     }
 
     let mut report = VaultVerificationReport {
-        generated_root: generated_root.to_string_lossy().to_string(),
+        generated_root: requested_root,
         status: "clean".to_string(),
         total_files: 0,
         markdown_files: 0,
@@ -133,12 +140,14 @@ pub fn verify_vault(generated_root: &Path) -> Result<VaultVerificationReport, Va
     let mut all_files = Vec::new();
     let mut file_index = HashSet::new();
 
+    let mut visited_entries = 0;
     collect_vault_files(
         generated_root,
         generated_root,
         &mut all_files,
         &mut file_index,
         &mut report,
+        &mut visited_entries,
     );
 
     for path in &all_files {
@@ -156,6 +165,15 @@ pub fn verify_vault(generated_root: &Path) -> Result<VaultVerificationReport, Va
             verify_canvas_file(path, &rel_str, generated_root, &file_index, &mut report);
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("base") {
             report.base_files += 1;
+            match read_confined(generated_root, path) {
+                Ok(text)
+                    if text.lines().any(|l| l == "views:")
+                        && (text.contains("type: table") || text.contains("views:\n  []")) => {}
+                _ => report.frontmatter_issues.push(FrontmatterIssue {
+                    file: rel_str.clone(),
+                    issue: "invalid native Base structure".into(),
+                }),
+            }
         } else {
             report.other_files += 1;
         }
@@ -180,48 +198,99 @@ fn collect_vault_files(
     all_files: &mut Vec<PathBuf>,
     file_index: &mut HashSet<String>,
     report: &mut VaultVerificationReport,
+    visited_entries: &mut usize,
 ) {
-    #[cfg(unix)]
-    check_path_permissions(current_dir, true, report);
-
-    let entries = match fs::read_dir(current_dir) {
-        Ok(entries) => entries,
+    use std::os::fd::AsRawFd;
+    let relative = current_dir.strip_prefix(root).unwrap_or(Path::new(""));
+    if relative.components().count() > 16 || all_files.len() >= 4096 {
+        report.frontmatter_issues.push(FrontmatterIssue {
+            file: relative.to_string_lossy().into_owned(),
+            issue: "vault traversal limit exceeded".into(),
+        });
+        return;
+    }
+    let dir = match crate::source_capture::open_directory(root, relative) {
+        Ok(d) => d,
+        Err(_) => {
+            report.frontmatter_issues.push(FrontmatterIssue {
+                file: relative.to_string_lossy().into_owned(),
+                issue: "unsafe or unavailable directory".into(),
+            });
+            return;
+        }
+    };
+    let pinned = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        dir.as_raw_fd()
+    ));
+    let entries = match fs::read_dir(&pinned) {
+        Ok(e) => e,
         Err(_) => return,
     };
-
     for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_vault_files(root, &path, all_files, file_index, report);
-        } else if path.is_file() {
+        *visited_entries += 1;
+        if *visited_entries > 4096 {
+            report.frontmatter_issues.push(FrontmatterIssue {
+                file: relative.to_string_lossy().into_owned(),
+                issue: "entry limit exceeded".into(),
+            });
+            break;
+        }
+        let path = current_dir.join(entry.file_name());
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            report.frontmatter_issues.push(FrontmatterIssue {
+                file: path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned(),
+                issue: "symlink refused".into(),
+            });
+            continue;
+        }
+        if meta.is_dir() {
+            collect_vault_files(root, &path, all_files, file_index, report, visited_entries);
+        } else if meta.is_file() {
+            if all_files.len() >= 4096 {
+                report.frontmatter_issues.push(FrontmatterIssue {
+                    file: "vault".into(),
+                    issue: "file limit exceeded".into(),
+                });
+                break;
+            }
             #[cfg(unix)]
-            check_path_permissions(&path, false, report);
-
+            {
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o002 != 0 {
+                    report.permission_issues.push(PermissionIssue {
+                        path: path.to_string_lossy().into_owned(),
+                        mode,
+                        issue: "world-writable permissions".into(),
+                    });
+                }
+            }
             if let Ok(rel) = path.strip_prefix(root) {
-                let rel_str = rel.to_string_lossy().to_string();
-                file_index.insert(rel_str.clone());
-                file_index.insert(format!("Generated/{rel_str}"));
-                if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                    file_index.insert(file_name.to_string());
+                let name = rel.to_string_lossy().into_owned();
+                file_index.insert(name.clone());
+                file_index.insert(format!("Generated/{name}"));
+                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                    file_index.insert(name.into());
                 }
             }
             all_files.push(path);
         }
     }
 }
-
-#[cfg(unix)]
-fn check_path_permissions(path: &Path, _is_dir: bool, report: &mut VaultVerificationReport) {
-    if let Ok(metadata) = path.metadata() {
-        let mode = metadata.permissions().mode() & 0o777;
-        if (mode & 0o002) != 0 {
-            report.permission_issues.push(PermissionIssue {
-                path: path.to_string_lossy().to_string(),
-                mode,
-                issue: "world-writable permissions".to_string(),
-            });
-        }
-    }
+fn read_confined(root: &Path, path: &Path) -> Result<String, std::io::Error> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| std::io::Error::other("outside vault"))?;
+    String::from_utf8(crate::source_capture::capture(root, relative, 1_048_576)?)
+        .map_err(|_| std::io::Error::other("invalid vault text"))
 }
 
 fn verify_markdown_file(
@@ -231,7 +300,7 @@ fn verify_markdown_file(
     file_index: &HashSet<String>,
     report: &mut VaultVerificationReport,
 ) {
-    let content = match fs::read_to_string(path) {
+    let content = match read_confined(generated_root, path) {
         Ok(c) => c,
         Err(e) => {
             report.frontmatter_issues.push(FrontmatterIssue {
@@ -381,7 +450,7 @@ fn verify_frontmatter(content: &str, rel_path: &str, report: &mut VaultVerificat
             });
         }
         if let Some(verified) = fields.get("sm_last_verified") {
-            if validate_v2_timestamp_text(verified).is_err() {
+            if verified != "null" && validate_v2_timestamp_text(verified).is_err() {
                 has_issue = true;
                 report.frontmatter_issues.push(FrontmatterIssue {
                     file: rel_path.to_string(),
@@ -441,17 +510,27 @@ fn verify_single_wikilink(
         .trim_end_matches('\\')
         .trim();
 
-    // Intra-file links like [[#Section]] are always valid
-    if file_part.is_empty() {
-        return;
-    }
-
-    if !is_target_resolvable(file_part, generated_root, file_index) {
+    let anchor = target_part.split_once('#').map(|(_, a)| a);
+    let resolved = if file_part.is_empty() {
+        Some(generated_root.join(rel_path))
+    } else {
+        resolve_target(file_part, generated_root, file_index)
+    };
+    let valid = resolved.as_ref().is_some_and(|path| {
+        anchor.map_or(true, |heading| {
+            read_confined(generated_root, path).is_ok_and(|text| {
+                text.lines().any(|line| {
+                    line.starts_with('#') && line.trim_start_matches('#').trim() == heading
+                })
+            })
+        })
+    });
+    if !valid {
         report.broken_wikilinks.push(BrokenWikilink {
-            source_file: rel_path.to_string(),
-            target: file_part.to_string(),
+            source_file: rel_path.into(),
+            target: target_part.into(),
             raw_link: format!("[[{link_text}]]"),
-            reason: format!("target '{file_part}' not found in vault"),
+            reason: "exact file or heading target not found within vault".into(),
         });
     }
 }
@@ -463,7 +542,7 @@ fn verify_canvas_file(
     file_index: &HashSet<String>,
     report: &mut VaultVerificationReport,
 ) {
-    let content = match fs::read_to_string(path) {
+    let content = match read_confined(generated_root, path) {
         Ok(c) => c,
         Err(e) => {
             report.frontmatter_issues.push(FrontmatterIssue {
@@ -519,52 +598,45 @@ fn verify_canvas_file(
     }
 }
 
-fn is_target_resolvable(target: &str, generated_root: &Path, file_index: &HashSet<String>) -> bool {
-    // 1. Direct index match
-    if file_index.contains(target) {
-        return true;
+fn resolve_target(target: &str, root: &Path, index: &HashSet<String>) -> Option<PathBuf> {
+    let target = target.strip_prefix("Generated/").unwrap_or(target);
+    if target.is_empty()
+        || target.contains('\\')
+        || target.contains(':')
+        || Path::new(target)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
     }
-    if file_index.contains(&format!("{target}.md")) {
-        return true;
-    }
-    if file_index.contains(&format!("{target}.canvas")) {
-        return true;
-    }
-
-    // 2. Stripped Generated/ prefix
-    if let Some(stripped) = target.strip_prefix("Generated/") {
-        if file_index.contains(stripped)
-            || file_index.contains(&format!("{stripped}.md"))
-            || file_index.contains(&format!("{stripped}.canvas"))
-        {
-            return true;
+    for suffix in ["", ".md", ".canvas"] {
+        let rel = format!("{target}{suffix}");
+        if index.contains(&rel) {
+            let path = root.join(&rel);
+            if crate::source_capture::capture(root, Path::new(&rel), 1_048_576).is_ok() {
+                return Some(path);
+            }
         }
     }
-
-    // 3. Basename match
-    let basename = Path::new(target)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(target);
-    if file_index.contains(basename)
-        || file_index.contains(&format!("{basename}.md"))
-        || file_index.contains(&format!("{basename}.canvas"))
-    {
-        return true;
+    // Unqualified native links may resolve a unique basename, never a qualified wrong path.
+    if !target.contains('/') {
+        let mut matches = index.iter().filter(|p| {
+            p.contains('/')
+                && !p.starts_with("Generated/")
+                && Path::new(p)
+                    .file_name()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|n| n == target || n == format!("{target}.md"))
+        });
+        let only = matches.next()?;
+        if matches.next().is_none() {
+            return Some(root.join(only));
+        }
     }
-
-    // 4. Filesystem check relative to vault root (parent of generated_root) or generated_root
-    let vault_root = generated_root.parent().unwrap_or(generated_root);
-    let candidates = [
-        generated_root.join(target),
-        generated_root.join(format!("{target}.md")),
-        generated_root.join(format!("{target}.canvas")),
-        vault_root.join(target),
-        vault_root.join(format!("{target}.md")),
-        vault_root.join(format!("{target}.canvas")),
-    ];
-
-    candidates.iter().any(|p| p.exists())
+    None
+}
+fn is_target_resolvable(target: &str, root: &Path, index: &HashSet<String>) -> bool {
+    resolve_target(target, root, index).is_some()
 }
 
 #[cfg(test)]

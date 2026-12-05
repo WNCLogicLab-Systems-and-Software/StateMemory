@@ -219,29 +219,39 @@ fn load_checkpoints(
     connection: &Connection,
     project_id: &str,
 ) -> Result<Vec<IncidentCheckpointRef>, IncidentError> {
+    load_checkpoints_selected(connection, project_id, false)
+}
+fn load_checkpoints_selected(
+    connection: &Connection,
+    project_id: &str,
+    bounded: bool,
+) -> Result<Vec<IncidentCheckpointRef>, IncidentError> {
     let mut statement = connection.prepare(
         "
         SELECT checkpoint_id, subject, observed_at, status, success_source,
-               v1_revision, v2_revision, evidence_json, evidence_hash
+               v1_revision, v2_revision, CASE WHEN NOT ?2 OR length(CAST(evidence_json AS BLOB))<=131072 THEN evidence_json END, evidence_hash
         FROM v2_checkpoints
         WHERE checkpoint_type = 'project'
           AND attribution_status = 'resolved' AND attribution_profile = 'developer'
-          AND subject = ?
+          AND subject = ?1
           AND status = 'known_good'
           AND CASE WHEN json_valid(evidence_json) THEN
               json_extract(evidence_json, '$.provenance_scope')
               ELSE NULL END = 'developer-resolved-v1'
-        ORDER BY sm_time(observed_at) ASC, id ASC
+        ORDER BY CASE WHEN ?2 THEN sm_time(observed_at) END DESC, sm_time(observed_at) ASC, id ASC LIMIT ?3
         ",
     )?;
-    let rows = statement.query_map(params![project_id], |row| {
-        let checkpoint = crate::checkpoints::decode_checkpoint_row(row)?;
-        Ok(IncidentCheckpointRef {
-            checkpoint_id: checkpoint.checkpoint_id,
-            observed_at: checkpoint.observed_at,
-            success_source: checkpoint.success_source,
-        })
-    })?;
+    let rows = statement.query_map(
+        params![project_id, bounded, if bounded { 32 } else { -1 }],
+        |row| {
+            let checkpoint = crate::checkpoints::decode_checkpoint_row(row)?;
+            Ok(IncidentCheckpointRef {
+                checkpoint_id: checkpoint.checkpoint_id,
+                observed_at: checkpoint.observed_at,
+                success_source: checkpoint.success_source,
+            })
+        },
+    )?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -254,25 +264,35 @@ fn load_outcomes(
     connection: &Connection,
     project_id: &str,
 ) -> Result<Vec<IncidentFailureRef>, IncidentError> {
+    load_outcomes_selected(connection, project_id, false)
+}
+fn load_outcomes_selected(
+    connection: &Connection,
+    project_id: &str,
+    bounded: bool,
+) -> Result<Vec<IncidentFailureRef>, IncidentError> {
     let mut statement = connection.prepare(
         "
-        SELECT id, occurred_at, after_state
+        SELECT id, occurred_at, CASE WHEN NOT ?2 OR length(CAST(after_state AS BLOB))<=4096 THEN after_state END
         FROM v2_events
         WHERE event_type = 'project_outcome_observed'
           AND attribution_status = 'resolved' AND attribution_profile = 'developer'
           AND category = 'project'
-          AND subject = ?
+          AND subject = ?1
           AND source = 'statememory-v2-project-outcome'
-        ORDER BY sm_time(occurred_at) ASC, id ASC
+        ORDER BY CASE WHEN ?2 THEN sm_time(occurred_at) END DESC, sm_time(occurred_at) ASC, id ASC LIMIT ?3
         ",
     )?;
-    let rows = statement.query_map(params![project_id], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![project_id, bounded, if bounded { 32 } else { -1 }],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
 
     let mut result = Vec::new();
     for row in rows {
@@ -354,6 +374,34 @@ fn incident_to_json(incident: &ProjectIncident, visible_id: i64) -> Value {
         "observed_outcome_count": incident.observed_outcome_count,
         "interpretation": "derived-project-incident",
         "causation": "not-inferred",
+    })
+}
+
+pub(crate) fn visual_project_incidents(
+    db: &Path,
+    project: &str,
+) -> Result<ProjectIncidentIndex, IncidentError> {
+    let c = open_database_read_only(db)?;
+    if !has_table(&c, "v2_checkpoints")? || !has_table(&c, "v2_events")? {
+        return Ok(ProjectIncidentIndex {
+            project_id: project.into(),
+            incidents: Vec::new(),
+            truncated: false,
+        });
+    }
+    let mut checkpoints = load_checkpoints_selected(&c, project, true)?;
+    let mut outcomes = load_outcomes_selected(&c, project, true)?;
+    checkpoints.sort_by(|a, b| compare_timestamp(&a.observed_at, &b.observed_at));
+    outcomes.sort_by(|a, b| {
+        compare_timestamp(&a.observed_at, &b.observed_at).then(a.event_id.cmp(&b.event_id))
+    });
+    let mut incidents = derive_incidents(project, &checkpoints, &outcomes)?;
+    incidents.reverse();
+    incidents.truncate(4);
+    Ok(ProjectIncidentIndex {
+        project_id: project.into(),
+        incidents,
+        truncated: true,
     })
 }
 

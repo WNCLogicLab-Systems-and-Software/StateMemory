@@ -983,9 +983,19 @@ pub fn render_computer_map_canvas_with_profiles(
     profiles: &[Profile],
 ) -> std::io::Result<PathBuf> {
     let canvas_path = generated_root.join("Computer Map.canvas");
-    let content = computer_map_canvas_content_with_profiles(profiles);
     let mut session = crate::generated_manifest::GeneratedSession::open(generated_root)
         .map_err(std::io::Error::from)?;
+    let mut available = std::collections::BTreeSet::new();
+    for (path, _, profile) in crate::vault_provision::NAVIGATION_DESTINATIONS {
+        if !profile.is_some_and(|p| !profiles.contains(&p))
+            && session
+                .target_exists(Path::new(path))
+                .map_err(std::io::Error::from)?
+        {
+            available.insert((*path).to_owned());
+        }
+    }
+    let content = available_canvas_content(profiles, &available);
     let _ = session
         .stage_file(
             Path::new("Computer Map.canvas"),
@@ -1055,7 +1065,7 @@ pub fn computer_map_canvas_content_with_profiles(profiles: &[Profile]) -> String
         nodes.push(json!({
             "id": "runtimes",
             "type": "text",
-            "text": "## 🛠 Development Runtimes\n\nTracked runtime environments:\n- Python, Rust, Node/NVM, UV\n- Isolated Project Virtual Environments\n\n[[Generated/Systems/Kubuntu Workstation#Runtimes|View Runtimes in Workstation →]]",
+            "text": "## 🛠 Development Runtimes\n\nStored runtime and project-environment relationships.\nMissing and retained evidence remain explicit; activation is not inferred.\n\n[[Generated/Systems/Runtime Relationships#Runtime and environment relationships|View Runtime Relationships →]]",
             "x": -60,
             "y": 160,
             "width": 380,
@@ -1212,6 +1222,44 @@ fn table_exists(database_path: &Path, table: &str) -> Result<bool, StorageError>
         .optional()
         .map(|value| value.unwrap_or(false))
         .map_err(StorageError::from)
+}
+
+pub(crate) fn available_canvas_content(
+    profiles: &[Profile],
+    available: &std::collections::BTreeSet<String>,
+) -> String {
+    let mut canvas: Value =
+        serde_json::from_str(&computer_map_canvas_content_with_profiles(profiles))
+            .expect("fixed Canvas schema");
+    for node in canvas["nodes"].as_array_mut().unwrap() {
+        if node["type"] == "file" {
+            let exists = node["file"]
+                .as_str()
+                .and_then(|p| p.strip_prefix("Generated/"))
+                .is_some_and(|p| available.contains(p));
+            if !exists {
+                let name = node["id"].as_str().unwrap_or("view").to_owned();
+                node["type"] = json!("text");
+                node.as_object_mut().unwrap().remove("file");
+                node["text"]=json!(format!("{name}: evidence/view unavailable under the current profile. No observation is established."));
+            }
+        } else if node["id"] == "runtimes"
+            && !available.contains("Systems/Runtime Relationships.md")
+        {
+            node["text"]=json!("Runtime Relationships view unavailable; activation and compatibility are not inferred.");
+        }
+    }
+    let ids: std::collections::BTreeSet<String> = canvas["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str().map(str::to_owned))
+        .collect();
+    canvas["edges"].as_array_mut().unwrap().retain(|e| {
+        e["fromNode"].as_str().is_some_and(|id| ids.contains(id))
+            && e["toNode"].as_str().is_some_and(|id| ids.contains(id))
+    });
+    serde_json::to_string_pretty(&canvas).expect("fixed Canvas serialization")
 }
 
 #[cfg(test)]

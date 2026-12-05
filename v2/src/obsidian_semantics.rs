@@ -1,7 +1,6 @@
 use crate::bear_views::build_bear_presentation;
 use crate::collectors::context::{CONTEXT_COLLECTOR_ID, CONTEXT_STATE_SUBJECT, CONTEXT_STATE_TYPE};
 use crate::collectors::toolchain::{TOOLCHAIN_COLLECTOR_ID, TOOLCHAIN_STATE_TYPES};
-use crate::computer_map::computer_map_canvas_content_with_profiles;
 use crate::generated_manifest::{GeneratedSession, WriteOutcome};
 use crate::profile::{Profile, ALL_PROFILES};
 use crate::project_metadata::{metadata_for_project, ProjectMetadata};
@@ -36,7 +35,6 @@ enum SemanticType {
     BearPerformance,
     BearProvenance,
     BearConfiguration,
-    Orientation,
 }
 
 impl SemanticType {
@@ -58,7 +56,6 @@ impl SemanticType {
             Self::BearPerformance => "bear-performance",
             Self::BearProvenance => "bear-provenance",
             Self::BearConfiguration => "bear-configuration",
-            Self::Orientation => "orientation",
         }
     }
 }
@@ -310,40 +307,6 @@ pub fn render_obsidian_semantic_views_with_profiles(
         )?;
     }
 
-    let start_here_path = generated_root.join("Start Here.md");
-    write_owned_semantic_page(
-        &mut session,
-        generated_root,
-        &start_here_path,
-        Frontmatter {
-            semantic_type: Some(SemanticType::Orientation),
-            observed_at,
-            id: Some("orientation:start-here"),
-            version: Some("2.0.0-preview"),
-            last_verified: Some(observed_at),
-            status: Some("healthy"),
-            ..Frontmatter::default()
-        },
-        &start_here_markdown(observed_at),
-        &mut generated,
-    )?;
-
-    let canvas_path = generated_root.join("Computer Map.canvas");
-    let canvas_content = computer_map_canvas_content_with_profiles(profiles);
-    let canvas_outcome = session
-        .stage_file(
-            Path::new("Computer Map.canvas"),
-            canvas_content.as_bytes(),
-            "canvas:computer-map",
-            "core",
-            observed_at,
-            false,
-        )
-        .map_err(std::io::Error::from)?;
-    if canvas_outcome.is_managed() {
-        generated.push(canvas_path);
-    }
-
     let base_path = generated_root.join("Views").join("StateMemory.base");
     let base_content =
         crate::vault_provision::statememory_base_content_with_profiles(Some(profiles));
@@ -363,6 +326,12 @@ pub fn render_obsidian_semantic_views_with_profiles(
 
     let conflicts = session.commit().map_err(std::io::Error::from)?;
     crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut generated, &conflicts);
+
+    generated.extend(render_navigation_views(
+        generated_root,
+        observed_at,
+        profiles,
+    )?);
 
     Ok(generated)
 }
@@ -659,6 +628,15 @@ fn render_reconciliation_semantic_views(
         touched.push(base_path);
     }
 
+    if dev_enabled {
+        render_project_diagnostic_sections(
+            &mut session,
+            generated_root,
+            database_path,
+            profiles.unwrap_or(ALL_PROFILES),
+            observed_at,
+        )?;
+    }
     let conflicts = session.commit().map_err(std::io::Error::from)?;
     if base_created
         && !conflicts
@@ -668,6 +646,12 @@ fn render_reconciliation_semantic_views(
         generated_files += 1;
     }
     crate::generated_manifest::exclude_conflicted_paths(generated_root, &mut touched, &conflicts);
+
+    render_navigation_views(
+        generated_root,
+        observed_at,
+        profiles.unwrap_or(ALL_PROFILES),
+    )?;
 
     Ok(ReconciliationSemanticResult {
         status: "healthy",
@@ -694,15 +678,18 @@ pub fn render_hardware_inventory_views_safely_with_profiles(
         let mut touched = Vec::new();
         let mut generated_files = 0;
         if profiles.map(|p| p.contains(&Profile::Core)).unwrap_or(true) {
-            let records =
-                crate::v2_storage::scoped_projection_records(database_path, &[Profile::Core])?;
+            let records = crate::v2_storage::scoped_projection_records_filtered(
+                database_path,
+                &[Profile::Core],
+                Some(&crate::hardware_observation::is_hardware),
+            )?;
             let hardware:Vec<_>=records.states.into_iter().filter(|r|crate::hardware_observation::is_hardware(&r.state_type)).map(|r|serde_json::json!({"state_type":r.state_type,"subject":r.subject,"observed_at":r.observed_at,"first_observed_at":r.first_observed_at,"last_changed_at":r.last_changed_at,"last_verified_at":r.last_verified_at,"state":r.state})).collect();
             let hardware_coverage:Vec<_>=records.coverage.into_iter().filter(|r|crate::hardware_observation::is_hardware(&r.collector_id)).map(|r|serde_json::json!({"collector_id":r.collector_id,"status":r.coverage_status,"last_success_at":r.last_success_at,"last_attempt_at":r.last_attempt_at,"reason_code":r.reason_code})).collect();
-            if !hardware.is_empty() || !hardware_coverage.is_empty() {
+            {
                 let payload = serde_json::json!({"generated_at":observed_at,"states":hardware,"coverage":hardware_coverage});
                 let serialized = serde_json::to_string_pretty(&payload)
                     .map_err(|_| std::io::Error::other("hardware-view-serialization"))?;
-                let body=format!("# Hardware inventory\n\n[[Generated/Systems/Kubuntu Workstation|Workstation]]\n\nCore structural evidence. Retained fields and incomplete source status are explicit. Capacity is reported per device; partition and logical capacities are not additive. Opaque references identify observed topology, not permanent physical identity.\n\n```json\n{serialized}\n```\n");
+                let body = inventory_markdown("Hardware inventory", &payload);
                 if write_owned_semantic_page(
                     &mut session,
                     generated_root,
@@ -711,6 +698,9 @@ pub fn render_hardware_inventory_views_safely_with_profiles(
                         semantic_type: Some(SemanticType::Workstation),
                         observed_at,
                         id: Some("core-hardware-inventory"),
+                        version: Some("2.0.0-preview"),
+                        last_verified: None,
+                        status: Some("incomplete"),
                         domain: Some("core"),
                         ..Frontmatter::default()
                     },
@@ -773,15 +763,18 @@ pub fn render_runtime_relationship_views_safely_with_profiles(
             .map(|p| p.contains(&Profile::Developer))
             .unwrap_or(true)
         {
-            let records =
-                crate::v2_storage::scoped_projection_records(database_path, &[Profile::Developer])?;
+            let records = crate::v2_storage::scoped_projection_records_filtered(
+                database_path,
+                &[Profile::Developer],
+                Some(&|k| k.starts_with("developer-toolchain-")),
+            )?;
             let hardware:Vec<_>=records.states.into_iter().filter(|r|r.state_type.starts_with("developer-toolchain-")).map(|r|serde_json::json!({"state_type":r.state_type,"subject":r.subject,"observed_at":r.observed_at,"first_observed_at":r.first_observed_at,"last_changed_at":r.last_changed_at,"last_verified_at":r.last_verified_at,"state":r.state})).collect();
             let hardware_coverage:Vec<_>=records.coverage.into_iter().filter(|r|r.collector_id==TOOLCHAIN_COLLECTOR_ID).map(|r|serde_json::json!({"collector_id":r.collector_id,"status":r.coverage_status,"last_success_at":r.last_success_at,"last_attempt_at":r.last_attempt_at,"reason_code":r.reason_code})).collect();
-            if !hardware.is_empty() || !hardware_coverage.is_empty() {
+            {
                 let payload = serde_json::json!({"generated_at":observed_at,"states":hardware,"coverage":hardware_coverage});
                 let serialized = serde_json::to_string_pretty(&payload)
                     .map_err(|_| std::io::Error::other("hardware-view-serialization"))?;
-                let body=format!("# Runtime and environment relationships\n\nDeveloper structural evidence derived from existing collectors. PATH resolution describes this observer process, not project activation. Exact numeric release comparison only; unsupported requirements and unavailable or retained evidence remain explicit. Opaque references identify installation locations, not permanent identity. Causation is not inferred.\n\n```json\n{serialized}\n```\n");
+                let body = inventory_markdown("Runtime and environment relationships", &payload);
                 if write_owned_semantic_page(
                     &mut session,
                     generated_root,
@@ -790,6 +783,9 @@ pub fn render_runtime_relationship_views_safely_with_profiles(
                         semantic_type: Some(SemanticType::Workstation),
                         observed_at,
                         id: Some("developer-runtime-relationships"),
+                        version: Some("2.0.0-preview"),
+                        last_verified: None,
+                        status: Some("incomplete"),
                         domain: Some("developer"),
                         ..Frontmatter::default()
                     },
@@ -965,29 +961,6 @@ fn ai_os_evidence_markdown(input: &AiOsEvidenceInput<'_>) -> String {
     lines.join("\n")
 }
 
-fn start_here_markdown(observed_at: &str) -> String {
-    format!(
-        "# 🧭 StateMemory Knowledge Orientation\n\n\
-> [!summary] Welcome to StateMemory Computer Knowledge\n\
-> This vault is a local-first, observation-only computer knowledge repository generated by WNC LogicLab Systems Intelligence.\n\
-> All documents under `Generated/` are strictly projection artifacts derived from durable SQLite evidence.\n\n\
-## Quick Navigation\n\n\
-- 🗺 **[[Generated/Computer Map.canvas|Interactive Computer Map]]** — Visual topology of system hardware, runtimes, active projects, and AI evidence.\n\
-- 🗓 **[[Generated/Daily/Today|Today's Daily Note]]** — Directly observed changes recorded today, active work summary, and recent setup activity.\n\
-- 🗂 **[[Generated/Projects/Dashboard|Projects Dashboard]]** — Complete index of local repositories, Git branches, dirty worktrees, and project environments.\n\
-- 🖥 **[[Generated/Systems/Kubuntu Workstation|Workstation Details]]** — Core system specification including kernel, CPU, GPU, displays, storage, network, and desktop session.\n\
-- 📜 **[[Generated/Systems/System Provenance|System Provenance]]** — Baseline hardware evidence and chronological record of system evolution.\n\
-- 📦 **[[Generated/Systems/Setup History|Setup History]]** — Reconstructed software packages installed, upgraded, removed, or purged.\n\
-- 🧭 **[[Generated/Systems/AI OS Evidence|AI OS Evidence]]** — Durable context projection, developer toolchains, and local AI runtime evidence.\n\n\
----\n\n\
-## Operating Principles & Safety\n\n\
-1. **Observation-Only Authority**: StateMemory acts purely as a passive observer. It never modifies operating system configurations, installs software, or mutates development repositories without human direction.\n\
-2. **Deterministic & Private**: StateMemory runs completely on-device. No telemetry, tokens, passwords, keys, or source code contents are ever recorded or transmitted.\n\
-3. **Regenerable Projections**: Everything under `Generated/` can be safely recreated from the primary database at any time.\n\n\
-*Last observed: `{observed_at}`*\n"
-    )
-}
-
 fn nested_string<'a>(value: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {
     let mut current = value?;
     for key in path {
@@ -996,8 +969,24 @@ fn nested_string<'a>(value: Option<&'a Value>, path: &[&str]) -> Option<&'a str>
     current.as_str().filter(|value| !value.is_empty())
 }
 
-fn markdown_text(value: &str) -> String {
-    value.replace(['\r', '\n'], " ").replace('|', "\\|")
+pub(crate) fn markdown_text(value: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars().take(256) {
+        let n = c as u32;
+        if c.is_control()
+            || matches!(n,0x061c|0x200b..=0x200f|0x2028..=0x202e|0x2060..=0x206f|0xfeff)
+        {
+            out.push_str(&format!("\\u{{{n:04x}}}"));
+        } else if matches!(
+            c,
+            '&' | '<' | '[' | ']' | '|' | '`' | '*' | '_' | '#' | '!' | '\\'
+        ) {
+            out.push_str(&format!("&#{n};"));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn annotate(
@@ -1072,6 +1061,9 @@ fn render_frontmatter(input: &Frontmatter<'_>) -> String {
     push_optional(&mut lines, "sm_id", input.id);
     push_optional(&mut lines, "sm_version", input.version);
     push_optional(&mut lines, "sm_last_verified", input.last_verified);
+    if input.id.is_some() && input.last_verified.is_none() {
+        lines.push("sm_last_verified: null".into());
+    }
     push_optional(&mut lines, "sm_date", input.date);
     push_optional(&mut lines, "sm_project", input.project);
     push_optional(&mut lines, "sm_category", input.category);
@@ -1080,8 +1072,13 @@ fn render_frontmatter(input: &Frontmatter<'_>) -> String {
     if let Some(project_types) = &input.project_types {
         lines.push(format!(
             "sm_project_types: {}",
-            serde_json::to_string(project_types)
-                .expect("serializing string project types cannot fail")
+            serde_json::to_string(
+                &project_types
+                    .iter()
+                    .map(|s| markdown_text(s))
+                    .collect::<Vec<_>>()
+            )
+            .expect("serializing string project types cannot fail")
         ));
     }
 
@@ -1114,7 +1111,20 @@ fn push_optional(lines: &mut Vec<String>, key: &str, value: Option<&str>) {
 }
 
 fn yaml_string(value: &str) -> String {
-    serde_json::to_string(value).expect("serializing a string cannot fail")
+    let mut safe = String::new();
+    for c in value.chars() {
+        let n = c as u32;
+        if c == '[' || c == ']' {
+            safe.push_str(&format!("&#{n};"));
+        } else if c.is_control()
+            || matches!(n,0x061c|0x200b..=0x200f|0x2028..=0x202e|0x2060..=0x206f|0xfeff)
+        {
+            safe.push_str(&format!("\\u{{{n:04x}}}"));
+        } else {
+            safe.push(c);
+        }
+    }
+    serde_json::to_string(&safe).expect("serializing a string cannot fail")
 }
 
 pub fn without_owned_frontmatter(content: &str) -> Option<&str> {
@@ -1166,6 +1176,473 @@ fn category_filename(category: &str) -> String {
         "Uncategorized".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+/// Rebuild shared navigation from known confined destinations after evidence pages publish.
+pub fn render_navigation_views(
+    root: &Path,
+    stamp: &str,
+    profiles: &[Profile],
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut session = GeneratedSession::open(root).map_err(std::io::Error::from)?;
+    let mut available = std::collections::BTreeSet::from([
+        "Start Here.md".to_owned(),
+        "Computer Map.canvas".to_owned(),
+        "Views/StateMemory.base".to_owned(),
+    ]);
+    for (path, _, profile) in crate::vault_provision::NAVIGATION_DESTINATIONS {
+        if !profile.is_some_and(|p| !profiles.contains(&p))
+            && session
+                .target_exists(Path::new(path))
+                .map_err(std::io::Error::from)?
+        {
+            available.insert((*path).to_owned());
+        }
+    }
+    let mut staged = Vec::new();
+    let base = crate::vault_provision::statememory_base_content_with_profiles(Some(profiles));
+    staged.push((
+        "Views/StateMemory.base",
+        base,
+        "views:statememory-base",
+        "core",
+    ));
+    if profiles.contains(&Profile::Developer) {
+        staged.push((
+            "Views/Projects.base",
+            crate::vault_provision::projects_base_content().to_owned(),
+            "base:projects",
+            "developer",
+        ));
+        staged.push((
+            "Views/Runtimes.base",
+            crate::vault_provision::runtimes_base_content().to_owned(),
+            "base:runtimes",
+            "developer",
+        ));
+        available.insert("Views/Projects.base".into());
+        available.insert("Views/Runtimes.base".into());
+    }
+    // Repair only fixed cross-view navigation in eligible managed Markdown. Never adopt
+    // human/unmanifested files, infer observations, or traverse the filesystem.
+    let owned: Vec<_> = session
+        .manifest()
+        .files
+        .keys()
+        .filter(|p| p.ends_with(".md"))
+        .cloned()
+        .collect();
+    for rel in owned {
+        let Some((path, _, entry)) = session
+            .check_owned_and_unmodified(Path::new(&rel))
+            .map_err(std::io::Error::from)?
+        else {
+            continue;
+        };
+        let original = session
+            .read_owned_file_string(&path)
+            .map_err(std::io::Error::from)?;
+        let mut text = original.clone();
+        if !text.starts_with("---\n") {
+            let kind = if rel.starts_with("Daily/") {
+                Some(SemanticType::Daily)
+            } else if rel == "Systems/System Provenance.md" {
+                Some(SemanticType::Provenance)
+            } else if rel == "Systems/Setup History.md" {
+                Some(SemanticType::SetupHistory)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                text = render_frontmatter(&Frontmatter {
+                    semantic_type: Some(kind),
+                    observed_at: stamp,
+                    ..Frontmatter::default()
+                }) + &text;
+            }
+        }
+        for (target, _, profile) in crate::vault_provision::NAVIGATION_DESTINATIONS {
+            if available.contains(*target) && !profile.is_some_and(|p| !profiles.contains(&p)) {
+                continue;
+            }
+            let target = target.strip_suffix(".md").unwrap_or(target);
+            let prefix = format!("[[Generated/{target}");
+            while let Some(start) = text.find(&prefix) {
+                let Some(end) = text[start..].find("]]") else {
+                    break;
+                };
+                let end = start + end + 2;
+                let raw = &text[start + 2..end - 2];
+                if !raw.starts_with(&format!("Generated/{target}|"))
+                    && raw != format!("Generated/{target}")
+                {
+                    break;
+                }
+                let label = raw.split_once('|').map(|(_, l)| l).unwrap_or("View");
+                let replacement = format!("{} (view unavailable)", markdown_text(label));
+                text.replace_range(start..end, &replacement);
+            }
+        }
+        if text != original {
+            session
+                .stage_file(
+                    Path::new(&rel),
+                    text.as_bytes(),
+                    &entry.resource_identity,
+                    &entry.profile,
+                    &entry.generated_at,
+                    false,
+                )
+                .map_err(std::io::Error::from)?;
+        }
+    }
+    let orientation = crate::vault_provision::orientation_content(stamp, profiles, &available);
+    let canvas = crate::computer_map::available_canvas_content(profiles, &available);
+    staged.push((
+        "Start Here.md",
+        orientation,
+        "orientation:start-here",
+        "core",
+    ));
+    staged.push(("Computer Map.canvas", canvas, "canvas:computer-map", "core"));
+    let mut managed = Vec::new();
+    for (path, content, id, profile) in staged {
+        let outcome = session
+            .stage_file(
+                Path::new(path),
+                content.as_bytes(),
+                id,
+                profile,
+                stamp,
+                false,
+            )
+            .map_err(std::io::Error::from)?;
+        if outcome.is_managed() && matches!(path, "Start Here.md" | "Computer Map.canvas") {
+            managed.push(root.join(path));
+        }
+    }
+    let conflicts = session.commit().map_err(std::io::Error::from)?;
+    crate::generated_manifest::exclude_conflicted_paths(root, &mut managed, &conflicts);
+    Ok(managed)
+}
+
+fn inventory_markdown(title: &str, payload: &Value) -> String {
+    let mut out=format!("# {title}\n\nStored structural evidence; causation: not-inferred. Missing fields are unknown, not observed absence. Retained evidence is not current verification. PATH describes the observer, not project activation or compatibility. Capacities are per device, not additive.\n\n");
+    let states = payload["states"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if states.is_empty() {
+        out.push_str("No applicable observation recorded; evidence unavailable.\n\n");
+    }
+    let mut counts = BTreeMap::<&str, usize>::new();
+    let mut omitted = 0;
+    for row in states {
+        let kind = row["state_type"].as_str().unwrap_or("unknown");
+        let n = counts.entry(kind).or_default();
+        *n += 1;
+        if *n > 8 {
+            omitted += 1;
+            continue;
+        }
+        out.push_str(&format!(
+            "## {} {}\n\n| Field | Observed value |\n| --- | --- |\n",
+            markdown_text(kind),
+            n
+        ));
+        for key in ["observed_at", "last_verified_at", "last_changed_at"] {
+            out.push_str(&format!(
+                "| {key} | {} |\n",
+                markdown_text(row[key].as_str().unwrap_or("unknown"))
+            ));
+        }
+        out.push_str(&format!(
+            "| freshness | {} |\n",
+            crate::diagnostic_current::freshness(
+                &row["state"],
+                row["last_verified_at"].is_string()
+            )
+        ));
+        let state = &row["state"];
+        for key in [
+            "identity_status",
+            "component_ref",
+            "parent_component_ref",
+            "location_ref",
+            "parent_location_ref",
+            "device_kind",
+            "system_vendor",
+            "product_name",
+            "cpu_model",
+            "cpu_logical_threads",
+            "memory_total_kib",
+            "memory_capacity_basis",
+            "capacity_bytes",
+            "driver",
+            "drivers",
+            "vendor",
+            "model",
+            "tool",
+            "kind",
+            "manager",
+            "scope",
+            "project_id",
+            "version",
+            "requested_version",
+            "active_on_path",
+            "retained",
+            "probe_status",
+            "requirements",
+            "runtime_relationship",
+            "hardware_observation",
+        ] {
+            let v = &state[key];
+            if v.is_null() {
+                continue;
+            }
+            if let Some(map) = v.as_object() {
+                let fields: &[&str] = match key {
+                    "runtime_relationship" => &[
+                        "status",
+                        "association",
+                        "comparison_basis",
+                        "retained",
+                        "verified",
+                        "runtime_refs",
+                    ],
+                    "hardware_observation" => &["complete", "retained_fields", "sources"],
+                    "requirements" => &["python", "rust", "node", "go", "java"],
+                    _ => &[],
+                };
+                for field in fields {
+                    if let Some(v) = map.get(*field) {
+                        let value = if key == "runtime_relationship"
+                            && *field == "status"
+                            && matches!(
+                                v.as_str(),
+                                Some(
+                                    "declared_without_verified_runtime"
+                                        | "unsupported_requirement"
+                                        | "runtime_unavailable"
+                                        | "ambiguous_association"
+                                        | "missing_required_runtime"
+                                        | "observed_compatible"
+                                        | "observed_incompatible"
+                                )
+                            ) {
+                            v.as_str().unwrap().to_owned()
+                        } else {
+                            visual_scalar(v)
+                        };
+                        out.push_str(&format!("| {key}.{field} | {value} |\n"));
+                    }
+                }
+            } else {
+                out.push_str(&format!("| {key} | {} |\n", visual_scalar(v)));
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("## Source coverage\n\n| Source | Status | Last success | Last attempt |\n| --- | --- | --- | --- |\n");
+    let coverage = payload["coverage"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if coverage.is_empty() {
+        out.push_str("| applicable sources | not recorded / unknown | unknown | unknown |\n");
+    }
+    for r in coverage.iter().take(8) {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} |\n",
+            visual_scalar(&r["collector_id"]),
+            visual_scalar(&r["status"]),
+            visual_scalar(&r["last_success_at"]),
+            visual_scalar(&r["last_attempt_at"])
+        ));
+    }
+    out.push_str(&format!("\nPresentation limits:8records per type,8coverage rows,8nested values,256characters per value. Omitted records:{omitted}; excess coverage:{}; nested/string detail may be abbreviated. JSON companion retains its existing contract.\n",coverage.len().saturating_sub(8)));
+    out
+}
+fn visual_scalar(v: &Value) -> String {
+    match v {
+        Value::String(s) => {
+            let lower = s.to_ascii_lowercase();
+            if s.starts_with('/')
+                || s.contains("://")
+                || s.contains("\\")
+                || s.contains("~/")
+                || [
+                    "password",
+                    "token=",
+                    "secret=",
+                    "ghp_",
+                    "github_pat_",
+                    "sk-",
+                    "authorization",
+                ]
+                .iter()
+                .any(|x| lower.contains(x))
+            {
+                "[redacted-sensitive]".into()
+            } else {
+                markdown_text(s)
+            }
+        }
+        Value::Bool(_) | Value::Number(_) => v.to_string(),
+        Value::Array(a) => {
+            let mut parts: Vec<_> = a
+                .iter()
+                .take(8)
+                .filter(|v| !v.is_object() && !v.is_array())
+                .map(visual_scalar)
+                .collect();
+            if a.len() > 8 {
+                parts.push("[truncated]".into());
+            }
+            parts.join(", ")
+        }
+        Value::Object(m) => {
+            // Only source-status enum maps; no arbitrary observed keys/values.
+            [
+                "inventory",
+                "cpu",
+                "memory",
+                "platform",
+                "graphics",
+                "storage",
+            ]
+            .iter()
+            .filter_map(|k| {
+                m.get(*k)
+                    .filter(|v| v.is_string())
+                    .map(|v| format!("{k}:{}", visual_scalar(v)))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+        }
+        _ => "unknown".into(),
+    }
+}
+fn render_project_diagnostic_sections(
+    session: &mut GeneratedSession,
+    root: &Path,
+    db: &Path,
+    profiles: &[Profile],
+    _stamp: &str,
+) -> std::io::Result<()> {
+    let current = crate::storage::visual_project_subjects(db).map_err(std::io::Error::other)?;
+    for project in &current {
+        let rel = PathBuf::from("Projects/Details").join(format!("{project}.md"));
+        let Some((full, _, entry)) = session
+            .check_owned_and_unmodified(&rel)
+            .map_err(std::io::Error::from)?
+        else {
+            continue;
+        };
+        let original = session
+            .read_owned_file_string(&full)
+            .map_err(std::io::Error::from)?;
+        let body = original
+            .split("\n## Diagnostic evidence\n")
+            .next()
+            .unwrap_or(&original);
+        let mut text=String::from("\n## Diagnostic evidence\n\ncausation: not-inferred. Stored observations and derived relationships are evidence, not a diagnosis. Separate reader snapshots;32projects maximum, partial view.\n\n");
+        let checkpoint = crate::checkpoints::project_context_checkpoint(db, project, &[]);
+        let cp = checkpoint.as_ref().ok();
+        let status = cp
+            .and_then(|v| v["status"].as_str())
+            .unwrap_or("unavailable");
+        text.push_str(&format!("Known-good checkpoint: **{status}**. Historical comparison not performed by this view.\n\n"));
+        text.push_str("### Recent relevant changes and project outcomes\n\n| Stream | Stored time | Observation |\n| --- | --- | --- |\n");
+        for stream in ["v1", "v2"] {
+            let query = crate::timeline::OrdinaryTimelineQuery {
+                profiles,
+                since: None,
+                until: None,
+                limit: 8,
+                project: Some(project),
+                include_global_context: false,
+            };
+            match crate::timeline::project_context_timeline(db, query, stream) {
+                Ok(v) => {
+                    for row in v["events"].as_array().into_iter().flatten() {
+                        text.push_str(&format!(
+                            "| {stream} | {} | {} |\n",
+                            visual_scalar(&row["occurred_at"]),
+                            visual_scalar(&row["event_type"])
+                        ));
+                    }
+                    if v["truncated"] == true {
+                        text.push_str("\nRecent changes truncated.\n");
+                    }
+                }
+                Err(_) => text.push_str("\nRecent changes unavailable.\n"),
+            }
+        }
+        match crate::incidents::visual_project_incidents(db, project) {
+            Ok(index) => {
+                text.push_str("\n### Diagnostic incidents (derived, non-causal)\n\n");
+                if index.incidents.is_empty() {
+                    text.push_str("No incident derived from the bounded qualified inputs; incomplete history is not absence.\n");
+                }
+                for i in index.incidents.iter().take(4) {
+                    text.push_str(&format!(
+                        "- {}: {} outcome {} at {}.\n",
+                        markdown_text(&i.state),
+                        markdown_text(&i.failure.kind),
+                        markdown_text(&i.failure.status),
+                        markdown_text(&i.failure.observed_at)
+                    ));
+                }
+                text.push_str("Incident inputs limited to32checkpoints/32outcomes; relationship history may be incomplete.\n");
+            }
+            Err(_) => text.push_str("\nDiagnostic incidents unavailable.\n"),
+        }
+        text.push_str("\n### Source coverage and freshness\n\n");
+        match crate::correlation::context_coverage(db, profiles) {
+            Ok(rows) => {
+                for r in rows.iter().take(12) {
+                    text.push_str(&format!(
+                        "- {}: {}; {}.\n",
+                        visual_scalar(&r["collector_id"]),
+                        visual_scalar(&r["coverage_status"]),
+                        visual_scalar(&r["reason_code"])
+                    ));
+                }
+            }
+            Err(_) => text.push_str("Coverage unavailable.\n"),
+        }
+        text.push_str("\n### Suggested investigations\n\n- Verify missing or retained observations before drawing conclusions.\n- Compare recorded changes with a qualified checkpoint using the existing local project-diagnose command.\n- Review available Hardware and Runtime Relationships views; global hardware does not establish project compatibility.\n");
+        session
+            .stage_file(
+                &rel,
+                format!("{body}{text}").as_bytes(),
+                &entry.resource_identity,
+                &entry.profile,
+                &entry.generated_at,
+                false,
+            )
+            .map_err(std::io::Error::from)?;
+    }
+    let _ = root;
+    Ok(())
+}
+
+pub(crate) fn safe_wikilink(target: &str, label: Option<&str>, table: bool) -> String {
+    if target.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '[' | ']' | '#' | '|' | '\\' | ':')
+            || matches!(c as u32,0x061c|0x200b..=0x200f|0x2028..=0x202e|0x2060..=0x206f|0xfeff)
+    }) || target.starts_with('/')
+        || target.split('/').any(|p| p == "..")
+    {
+        return markdown_text(label.unwrap_or(target));
+    }
+    match label {
+        None => format!("[[{target}]]"),
+        Some(label) if table => format!("[[{target}\\|{}]]", markdown_text(label)),
+        Some(label) => format!("[[{target}|{}]]", markdown_text(label)),
     }
 }
 

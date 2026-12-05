@@ -181,10 +181,10 @@ pub fn refresh_visibility_projections(
 ) -> Result<crate::generated_cleanup::ProfileCleanupReport, ReconcileError> {
     let mut daily_dates =
         std::collections::BTreeSet::from([observed_at.get(..10).unwrap_or(observed_at).to_owned()]);
-    let failed = |_| ReconcileError {
+    let failed = || ReconcileError {
         code: "visibility_projection_refresh_failed",
     };
-    initialize_v2_extension(&config.database_path).map_err(failed)?;
+    initialize_v2_extension(&config.database_path).map_err(|_| failed())?;
     crate::snapshot::publish_current_snapshot_with_profiles(
         &config.database_path,
         &config.export_root().join("current-v1.json"),
@@ -263,6 +263,59 @@ pub fn refresh_visibility_projections(
                 code: "visibility_projection_refresh_failed",
             })?);
     }
+    // Presentation consumes canonical observation payloads, not wire envelopes.
+    // Keep profile filtering in the established reader before decoding.
+    let retained = crate::storage::visual_observed_states(&config.database_path, &config.profiles)
+        .map_err(|_| failed())?
+        .states;
+    let projects: Vec<_> = retained
+        .iter()
+        .filter(|r| r.state_type == "project")
+        .map(|r| r.state.clone())
+        .collect();
+    let runtimes: Vec<_> = retained
+        .iter()
+        .filter(|r| r.state_type == "runtime")
+        .map(|r| r.state.clone())
+        .collect();
+    let environments: Vec<_> = retained
+        .iter()
+        .filter(|r| r.state_type == "project_environment")
+        .map(|r| r.state.clone())
+        .collect();
+    if config.profiles.contains(&Profile::Developer) {
+        let metadata =
+            crate::project_metadata::load_project_metadata(Some(&config.project_metadata_path))
+                .map_err(|_| failed())?;
+        crate::project_views::render_project_metadata_views(
+            &config.generated_root,
+            observed_at,
+            &projects,
+            &metadata,
+            &[],
+            &runtimes,
+            &environments,
+        )
+        .map_err(|_| failed())?;
+        if config.profiles.contains(&Profile::Core) && !runtimes.is_empty() {
+            crate::runtime_views::render_runtime_views(
+                &config.generated_root,
+                observed_at,
+                &runtimes,
+                &[],
+            )
+            .map_err(|_| failed())?;
+        }
+        crate::obsidian_semantics::render_obsidian_semantic_views_with_profiles(
+            &config.generated_root,
+            observed_at,
+            &projects,
+            &runtimes,
+            Some(&metadata),
+            &config.profiles,
+        )
+        .map_err(|_| failed())?;
+    }
     if !config.profiles.is_empty() {
         let semantic = render_reconciliation_semantic_views_safely_with_profiles(
             &config.generated_root,
@@ -322,14 +375,6 @@ pub fn refresh_visibility_projections(
             .map_err(|_| ReconcileError {
                 code: "visibility_projection_refresh_failed",
             })?;
-            let projects = snapshot["states"]["projects"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let runtimes = snapshot["states"]["runtimes"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
             for day in daily_dates {
                 let events = crate::history::list_events_for_date_with_profiles(
                     &config.database_path,
@@ -343,8 +388,8 @@ pub fn refresh_visibility_projections(
                     &config.generated_root,
                     observed_at,
                     &day,
-                    projects,
-                    runtimes,
+                    &projects,
+                    &runtimes,
                     &events,
                     &summary,
                 )
@@ -403,12 +448,9 @@ pub fn refresh_visibility_projections(
             crate::system_provenance_views::render_system_provenance_view(
                 &config.generated_root,
                 observed_at,
-                runtimes,
-                projects,
-                snapshot["states"]["environments"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]),
+                &runtimes,
+                &projects,
+                &environments,
                 &coverage,
                 &provenance_events,
             )
@@ -416,6 +458,16 @@ pub fn refresh_visibility_projections(
                 code: "visibility_projection_refresh_failed",
             })?;
         }
+    }
+    if !config.profiles.is_empty() {
+        crate::obsidian_semantics::render_navigation_views(
+            &config.generated_root,
+            observed_at,
+            &config.profiles,
+        )
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?;
     }
     Ok(report)
 }
@@ -839,6 +891,16 @@ where
         );
     }
 
+    if !config.profiles.is_empty() {
+        crate::obsidian_semantics::render_navigation_views(
+            &config.generated_root,
+            observed_at,
+            &config.profiles,
+        )
+        .map_err(|_| ReconcileError {
+            code: "visibility_projection_refresh_failed",
+        })?;
+    }
     let snapshot_path = database_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
