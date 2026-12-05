@@ -101,3 +101,53 @@ Suggested Next Inspections:
 2. **Project-scoped alignment:** When `--limit` bounds `development.v1-project`, project-scoped sibling collections (`v1-project_environment`, `v1-runtime`, and `developer-*` project items) are filtered to the selected project subjects to avoid dangling references.
 3. **Nested array bounds & partial summaries:** When bounded, nested arrays inside item `state` are capped at `64` entries (`MAX_RELATIONSHIP_REFS_PER_ITEM`) with `"relationships_truncated": true`. `ai.toolchain-summary` includes `"partial": true` when `--limit` is specified or any collection is truncated.
 4. **Bounds metadata & byte cap:** Bounded responses include a root `"bounds"` object (`domains`, `limit`, `max_relationship_refs_per_item`, `truncated`, `truncated_collections`). Serialized outputs are verified against `8 MiB` (`MAX_COMPUTER_MAP_BYTES`).
+
+---
+
+## 4. 03C-03-C1 corrective acquisition boundary
+
+Protected 03C-03 candidate: `51da62bcf0388a0cdc804e2e1b486752c1601605`,
+tree `cb00c36e633827ba59649f18f7c9c6fddc11b7a8`. Chief disposition was
+`CORRECTION_REQUIRED — NARROW_QUERY_BOUND_FIX` for F-03C03-CS01. This correction
+preserves sections1–3 and implements their requested selection bounds before
+unnecessary state payload acquisition, for both Computer Map and Inventory.
+
+For explicit `--domain` or `--limit`, narrow extensions of the existing V1/V2
+readers enumerate authorized canonical state headers in existing binary
+`state_type, subject` order. Domain filtering precedes selection. Per-collection
+slots count only applicable selected records. Only selected keys fetch/deserialize
+state payloads. An additional authorized header establishes truncation without
+fetching or decoding its payload; complete headers may still be enumerated.
+
+When bounded V1 projects exist, their selected subjects constrain Developer
+siblings before payload decoding and collection slots. Association precedence is
+unchanged: `developer-project:` subject, V1 project/environment subject, string
+`state.project_id`, then string `state.project`. Machine-wide unassociated runtimes
+remain separate. A project restriction is not invented when there is no V1 project
+collection. Excluded sibling collections retain empty keys and truthful truncation.
+Core/other domains do not acquire Developer project-alignment semantics.
+
+If association is not encoded in the subject, SQLite extracts scalar project
+metadata through guarded JSON expressions. SQLite may inspect the stored JSON
+text internally for that association; this is not a constant-time database-work
+or zero-page-read guarantee. Full collection/header sorting and metadata scans
+can cost more than the requested result count. The bound concerns selected state
+payload acquisition/decoding and construction, with metadata-only lookahead.
+
+Selected malformed records retain errors. Current-schema selected V2 states and
+coverage retain the shared8MiB input budget,25,000-state ceiling and128-collector
+ceiling; per-collection bounds do not reset those budgets. Existing8MiB serialized
+output cap, nested64-reference cap, partial summaries and final authorization
+revalidation remain unchanged. Default requests without bounds retain their
+original reader paths and JSON. Legacy compatibility projection/clock behavior
+is reused without migration; broader legacy hardening remains separately gated.
+
+Native controls reproduce7failures/2passes on the protected implementation before
+correction, then14newcontrols and all7original03C03tests pass in focused synthetic
+qualification. This is local evidence, not Chief/owner acceptance. Full precommit
+and exact-commit qualification, carried157regressions, privacy screening, independent
+source review and exact identities are recorded in the separate C1review package.
+No separate authorization repetition campaign is required because shared admission
+and publication enforcement remain unchanged; the full authorization suite is run.
+Unknown host/machine exact-value screening remains NOT_SCANNED,23cumulative
+heuristics and prior process disclosures are retained. 03C-04 remains gated.

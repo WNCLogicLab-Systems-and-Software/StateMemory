@@ -180,8 +180,21 @@ pub fn build_computer_map_with_options(
     let need_ai = domain_selected("ai");
     let need_any_v2 = need_core || need_desktop || need_dev || need_gaming || need_ai;
 
+    let mut acquisition_v1_truncated = BTreeSet::new();
+    let mut selected_projects = None;
     let (v1_states, v1_coverage) = if need_dev {
-        let states = list_observed_state_records_with_profiles(database_path, active_profiles)?;
+        let states = if is_bounded {
+            let bounded = crate::storage::list_observed_states_bounded(
+                database_path,
+                active_profiles.unwrap_or(ALL_PROFILES),
+                options.limit_per_collection,
+            )?;
+            acquisition_v1_truncated = bounded.truncated_state_types;
+            selected_projects = bounded.selected_projects;
+            bounded.states
+        } else {
+            list_observed_state_records_with_profiles(database_path, active_profiles)?
+        };
         let coverage = list_collector_coverage_with_profiles(database_path, active_profiles)?
             .into_iter()
             .filter(|(_, attr)| {
@@ -247,7 +260,18 @@ pub fn build_computer_map_with_options(
             .collect()
     });
 
-    let scoped_v2 = if has_v2_states {
+    let mut acquisition_v2_truncated = BTreeSet::new();
+    let scoped_v2 = if has_v2_states && is_bounded {
+        let (records, truncated) = crate::v2_storage::scoped_projection_records_bounded(
+            database_path,
+            narrowed_v2_profiles.as_deref().unwrap_or(ALL_PROFILES),
+            domain_state_filter,
+            options.limit_per_collection,
+            selected_projects.as_ref(),
+        )?;
+        acquisition_v2_truncated = truncated;
+        Some(records)
+    } else if has_v2_states {
         match narrowed_v2_profiles.as_deref() {
             Some([]) => None,
             Some(profs) => Some(crate::v2_storage::scoped_projection_records_filtered(
@@ -455,6 +479,44 @@ pub fn build_computer_map_with_options(
     }
 
     let mut truncated_collections = BTreeSet::new();
+    // Preserve empty scoped collection keys as well as the existing truncation contract.
+    for state_type in acquisition_v1_truncated {
+        let key = format!("v1-{state_type}");
+        development_collections.entry(key.clone()).or_default();
+        truncated_collections.insert(format!("development.{key}"));
+    }
+    for state_type in acquisition_v2_truncated {
+        if state_type == "context-bjarki"
+            || state_type.starts_with("context-")
+            || state_type.starts_with("personal-desktop-")
+            || state_type.starts_with("desktop-")
+        {
+            if need_desktop {
+                desktop_collections.entry(state_type.clone()).or_default();
+                truncated_collections.insert(format!("desktop.{state_type}"));
+            }
+            if state_type == "context-bjarki" && need_ai && ai_enabled && desktop_enabled {
+                ai_collections.entry("context".into()).or_default();
+                truncated_collections.insert("ai.context".into());
+            }
+        } else {
+            let (domain, collections) = if state_type.starts_with("gaming-")
+                || Profile::Gaming.matches_state_type(&state_type)
+            {
+                ("gaming", &mut gaming_collections)
+            } else if state_type.starts_with("ai-") || Profile::Ai.matches_state_type(&state_type) {
+                ("ai", &mut ai_collections)
+            } else if state_type.starts_with("core-")
+                || Profile::Core.matches_state_type(&state_type)
+            {
+                ("core", &mut core_collections)
+            } else {
+                ("development", &mut development_collections)
+            };
+            collections.entry(state_type.clone()).or_default();
+            truncated_collections.insert(format!("{domain}.{state_type}"));
+        }
+    }
     sort_and_bound_collections(
         "core",
         &mut core_collections,

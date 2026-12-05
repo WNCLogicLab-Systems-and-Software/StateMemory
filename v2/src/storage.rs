@@ -4,7 +4,7 @@ use crate::profile::Profile;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -917,6 +917,135 @@ pub(crate) fn list_observed_state_records_with_profiles(
         });
     }
     Ok(result)
+}
+
+/// Requested collection bounds for the Computer Map/Inventory projection only.
+/// Metadata scans may visit more rows; JSON payloads are fetched only for selected keys.
+pub(crate) struct BoundedObservedStates {
+    pub states: Vec<ObservedStateRecord>,
+    pub truncated_state_types: BTreeSet<String>,
+    pub selected_projects: Option<BTreeSet<String>>,
+}
+
+pub(crate) fn list_observed_states_bounded(
+    database_path: &Path,
+    profiles: &[Profile],
+    limit: Option<usize>,
+) -> StorageResult<BoundedObservedStates> {
+    let mut connection = open_database_read_only(database_path)?;
+    let transaction = connection.transaction()?;
+    let has_attr = table_has_column(&transaction, "observed_states", "attribution_status")?;
+    let result = {
+        let sql = if has_attr {
+            "SELECT state_type,subject,attribution_profile,attribution_status FROM observed_states
+             WHERE state_type IN ('project','project_environment','runtime')
+               AND attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1))
+             ORDER BY state_type,subject"
+        } else {
+            "SELECT state_type,subject FROM observed_states
+             WHERE state_type IN ('project','project_environment','runtime') ORDER BY state_type,subject"
+        };
+        let scope =
+            serde_json::to_string(&profiles.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+        let mut metadata = transaction.prepare(sql)?;
+        let mut rows = if has_attr {
+            metadata.query([scope])?
+        } else {
+            metadata.query([])?
+        };
+        let mut payload = transaction.prepare(
+            "SELECT observed_at,state_json FROM observed_states WHERE state_type=?1 AND subject=?2",
+        )?;
+        let mut states = Vec::new();
+        let mut counts = BTreeMap::<String, usize>::new();
+        let mut truncated = BTreeSet::new();
+        let mut projects = BTreeSet::new();
+        while let Some(row) = rows.next()? {
+            let state_type: String = row.get(0)?;
+            let classified = classify_v1_state(&state_type);
+            let attribution = if has_attr {
+                let profile: Option<String> = row.get(2)?;
+                let status: Option<String> = row.get(3)?;
+                Attribution::from_db_fields(profile.as_deref(), status.as_deref())
+            } else {
+                classified
+            };
+            if attribution != classified || !attribution.is_visible_in_ordinary_view(profiles) {
+                continue;
+            }
+            let subject: String = row.get(1)?;
+            // A full collection needs only another authorized header to establish truncation.
+            if limit.is_some_and(|n| counts.get(&state_type).copied().unwrap_or(0) >= n) {
+                truncated.insert(state_type);
+                continue;
+            }
+            // Project sorts before project_environment/runtime. An absent project collection
+            // retains the established behavior: no invented project-selection restriction.
+            if limit.is_some() && !projects.is_empty() && state_type != "project" {
+                if let Some(project) =
+                    projection_project_id(&transaction, "observed_states", &state_type, &subject)?
+                {
+                    if !projects.contains(&project) {
+                        truncated.insert(state_type);
+                        continue;
+                    }
+                }
+            }
+            let (observed_at, raw): (String, String) = payload
+                .query_row(params![&state_type, &subject], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            let state = serde_json::from_str(&raw)?;
+            if state_type == "project" && limit.is_some() {
+                projects.insert(subject.clone());
+            }
+            *counts.entry(state_type.clone()).or_default() += 1;
+            states.push(ObservedStateRecord {
+                state_type,
+                subject,
+                observed_at,
+                state,
+                attribution,
+            });
+        }
+        BoundedObservedStates {
+            states,
+            truncated_state_types: truncated,
+            selected_projects: if projects.is_empty() {
+                None
+            } else {
+                Some(projects)
+            },
+        }
+    };
+    transaction.commit()?;
+    Ok(result)
+}
+
+/// Existing project association precedence, evaluated as scalar metadata only.
+/// SQLite may inspect JSON text internally; this is not a constant-time database-work claim.
+pub(crate) fn projection_project_id(
+    connection: &Connection,
+    table: &str,
+    state_type: &str,
+    subject: &str,
+) -> StorageResult<Option<String>> {
+    if let Some(project) = subject.strip_prefix("developer-project:") {
+        return Ok(Some(project.to_owned()));
+    }
+    if table == "observed_states" && matches!(state_type, "project" | "project_environment") {
+        return Ok(Some(subject.to_owned()));
+    }
+    if !matches!(table, "observed_states" | "v2_states") {
+        return Err(StorageError::Invalid("invalid projection state table"));
+    }
+    // No state_json column crosses this query boundary. Malformed association JSON
+    // does not silently discard a selected payload: absent association is unscoped,
+    // and selected payload decoding retains its established error behavior.
+    Ok(connection.query_row(&format!("SELECT CASE WHEN json_valid(state_json) THEN
+        CASE WHEN json_type(state_json,'$.project_id')='text' THEN json_extract(state_json,'$.project_id')
+             WHEN json_type(state_json,'$.project')='text' THEN json_extract(state_json,'$.project') END END
+        FROM {table} WHERE state_type=?1 AND subject=?2"),params![state_type,subject],|r|r.get(0))?)
 }
 
 pub fn delete_observed_state(

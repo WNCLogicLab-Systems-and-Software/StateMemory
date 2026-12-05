@@ -813,6 +813,138 @@ pub(crate) fn scoped_projection_records_filtered(
     }
 }
 
+/// Narrow projection extension: authorize/filter headers, select per collection,
+/// then acquire selected payloads. Lookahead and excluded projects never decode JSON.
+pub(crate) fn scoped_projection_records_bounded(
+    database_path: &Path,
+    profiles: &[Profile],
+    allow_state_type: Option<&dyn Fn(&str) -> bool>,
+    limit: Option<usize>,
+    selected_projects: Option<&std::collections::BTreeSet<String>>,
+) -> Result<(V2EvidenceRecords, std::collections::BTreeSet<String>), StorageError> {
+    let mut connection = open_database_read_only(database_path)?;
+    let transaction = connection.transaction()?;
+    let schema: (i64, Option<i64>) = transaction.query_row(
+        "SELECT COUNT(*),MAX(version) FROM v2_schema_version",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let legacy = matches!(schema.1, Some(1..=3));
+    if !legacy && schema != (1, Some(V2_EXTENSION_SCHEMA_VERSION)) {
+        return Err(StorageError::Invalid("unsupported raw V2 evidence schema"));
+    }
+    let has_attr = table_has_column(&transaction, "v2_states", "attribution_status")?;
+    let scope = serde_json::to_string(&profiles.iter().map(|p| p.as_str()).collect::<Vec<_>>())?;
+    let mut bytes = 0;
+    let mut truncated = std::collections::BTreeSet::new();
+    let states = {
+        let sql = if has_attr {
+            "SELECT state_type,subject,attribution_profile,attribution_status FROM v2_states
+             WHERE attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1)) ORDER BY state_type,subject"
+        } else {
+            "SELECT state_type,subject FROM v2_states ORDER BY state_type,subject"
+        };
+        let mut metadata = transaction.prepare(sql)?;
+        let mut rows = if has_attr {
+            metadata.query([&scope])?
+        } else {
+            metadata.query([])?
+        };
+        let attr_fields = if has_attr {
+            "attribution_profile,attribution_status"
+        } else {
+            "NULL,NULL"
+        };
+        let mut payload=transaction.prepare(&format!("SELECT state_type,subject,observed_at,state_json,
+            first_observed_at,last_changed_at,last_verified_at,{attr_fields} FROM v2_states WHERE state_type=?1 AND subject=?2"))?;
+        let mut result = Vec::new();
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        while let Some(row) = rows.next()? {
+            let state_type: String = row.get(0)?;
+            let classified = classify_v2_state(&state_type);
+            let attribution = if has_attr {
+                let profile: Option<String> = row.get(2)?;
+                let status: Option<String> = row.get(3)?;
+                Attribution::from_db_fields(profile.as_deref(), status.as_deref())
+            } else {
+                classified
+            };
+            if attribution != classified
+                || !attribution.is_visible_in_ordinary_view(profiles)
+                || !crate::profile::is_state_authorized(profiles, &state_type)
+                || allow_state_type.is_some_and(|p| !p(&state_type))
+            {
+                continue;
+            }
+            let subject: String = row.get(1)?;
+            if limit.is_some_and(|n| counts.get(&state_type).copied().unwrap_or(0) >= n) {
+                truncated.insert(state_type);
+                continue;
+            }
+            if let Some(projects) =
+                selected_projects.filter(|_| attribution.profile == Some(Profile::Developer))
+            {
+                if let Some(project) = crate::storage::projection_project_id(
+                    &transaction,
+                    "v2_states",
+                    &state_type,
+                    &subject,
+                )? {
+                    if !projects.contains(&project) {
+                        truncated.insert(state_type);
+                        continue;
+                    }
+                }
+            }
+            if !legacy && result.len() >= crate::v2_protocol::MAX_V2_RECORDS_PER_COLLECTOR {
+                return Err(StorageError::Invalid(
+                    "raw V2 evidence state limit exceeded",
+                ));
+            }
+            let mut selected = payload.query(params![&state_type, &subject])?;
+            let row = selected.next()?.ok_or(StorageError::Invalid(
+                "selected projection state unavailable",
+            ))?;
+            let record = if legacy {
+                decode_v2_state_row_projection(row, has_attr, true)?
+            } else {
+                count_raw_evidence_bytes(row, 9, &mut bytes)?;
+                let state = if state_type == crate::environment_projection::SESSION_STATE_TYPE {
+                    crate::environment_projection::unavailable_session_state()
+                } else {
+                    serde_json::from_str(&row.get::<_, String>(3)?)?
+                };
+                V2StateRecord {
+                    state_type: state_type.clone(),
+                    subject,
+                    observed_at: row.get(2)?,
+                    state,
+                    first_observed_at: row.get(4)?,
+                    last_changed_at: row.get(5)?,
+                    last_verified_at: row.get(6)?,
+                    attribution,
+                }
+            };
+            *counts.entry(state_type).or_default() += 1;
+            result.push(record);
+        }
+        result
+    };
+    let coverage = if legacy {
+        list_ordinary_v2_coverage(database_path)?
+            .into_iter()
+            .filter(|r| {
+                r.attribution.is_visible_in_ordinary_view(profiles)
+                    && crate::profile::is_collector_authorized(profiles, &r.collector_id)
+            })
+            .collect()
+    } else {
+        read_scoped_v2_coverage_tx(&transaction, profiles, &scope, &mut bytes)?
+    };
+    transaction.commit()?;
+    Ok((V2EvidenceRecords { states, coverage }, truncated))
+}
+
 /// Read an already-authorized ordinary scope in one read-only transaction.
 /// The caller must establish and revalidate current policy before exposure.
 /// This is not a CLI, historical-access mode, or a migration entry point.
