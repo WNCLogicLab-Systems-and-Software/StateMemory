@@ -281,6 +281,14 @@ pub fn latest_project_checkpoint(
     database_path: &Path,
     project_id: &str,
 ) -> Result<Option<ProjectCheckpoint>, CheckpointError> {
+    latest_project_checkpoint_projection(database_path, project_id, false)
+}
+
+fn latest_project_checkpoint_projection(
+    database_path: &Path,
+    project_id: &str,
+    context: bool,
+) -> Result<Option<ProjectCheckpoint>, CheckpointError> {
     validate_v2_subject_text(project_id)
         .map_err(|_| CheckpointError::Invalid("invalid project checkpoint subject"))?;
     let connection = open_database_read_only(database_path)?;
@@ -293,25 +301,81 @@ pub fn latest_project_checkpoint(
         return Ok(None);
     }
 
+    let payload = if context {
+        "CASE WHEN length(CAST(evidence_json AS BLOB))<=131072 THEN evidence_json END"
+    } else {
+        "evidence_json"
+    };
     connection
         .query_row(
-            "
+            &format!(
+                "
             SELECT checkpoint_id, subject, observed_at, status, success_source,
-                   v1_revision, v2_revision, evidence_json, evidence_hash
+                   v1_revision, v2_revision, {payload}, evidence_hash
             FROM v2_checkpoints
             WHERE checkpoint_type = 'project' AND subject = ?
               AND attribution_status = 'resolved' AND attribution_profile = 'developer'
-              AND CASE WHEN json_valid(evidence_json) THEN
+              AND (?2 OR CASE WHEN json_valid(evidence_json) THEN
                   json_extract(evidence_json, '$.provenance_scope')
-                  ELSE NULL END = 'developer-resolved-v1'
+                  ELSE NULL END = 'developer-resolved-v1')
             ORDER BY sm_time(observed_at) DESC, id DESC
             LIMIT 1
-            ",
-            params![project_id],
+            "
+            ),
+            params![project_id, context],
             decode_checkpoint_row,
         )
         .optional()
         .map_err(CheckpointError::from)
+}
+
+/// Compact producer compares available project/environment/Git facts only; runtime
+/// comparison is explicitly not performed, avoiding complete runtime acquisition.
+pub(crate) fn project_context_checkpoint(
+    database: &Path,
+    project: &str,
+    states: &[crate::storage::ObservedStateRecord],
+) -> Result<Value, CheckpointError> {
+    let Some(cp) = latest_project_checkpoint_projection(database, project, true)? else {
+        return Ok(json!({"status":"absent","historical_comparison_performed":false}));
+    };
+    // Context metadata is a trusted schema boundary; legacy readers remain unchanged.
+    if cp.status != "known_good"
+        || !cp
+            .checkpoint_id
+            .strip_prefix("pcp-")
+            .is_some_and(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        || cp.observed_at.len() > 128
+        || crate::chronology::parse(&cp.observed_at).is_none()
+        || CheckpointSuccessSource::parse(&cp.success_source).is_err()
+    {
+        return Err(CheckpointError::Invalid(
+            "invalid context checkpoint metadata",
+        ));
+    }
+    let current = states.iter().find(|r| r.state_type == "project");
+    let environment = states
+        .iter()
+        .find(|r| r.state_type == "project_environment");
+    let project_changed = current
+        .map(|r| {
+            hash_json(&r.state)
+                .map(|h| Some(h.as_str()) != cp.evidence["project_state_hash"].as_str())
+        })
+        .transpose()?;
+    let environment_changed = environment
+        .map(|r| {
+            hash_json(&r.state)
+                .map(|h| Some(h.as_str()) != cp.evidence["project_environment_hash"].as_str())
+        })
+        .transpose()?;
+    let git_changed =
+        current.map(|r| project_git_head(&r.state).as_deref() != cp.evidence["git_head"].as_str());
+    Ok(
+        json!({"status":"known_good","checkpoint_id":cp.checkpoint_id,"observed_at":cp.observed_at,"success_source":cp.success_source,
+        "historical_comparison_performed":current.is_some(),"project_state_changed":project_changed,"environment_state_changed":environment_changed,
+        "git_head_changed":git_changed,"runtime_comparison":"not-performed","comparison_scope":"available-project-environment-git-only"}),
+    )
 }
 
 pub fn compare_project_to_latest_checkpoint(

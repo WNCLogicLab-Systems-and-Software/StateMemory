@@ -932,6 +932,23 @@ pub(crate) fn list_observed_states_bounded(
     profiles: &[Profile],
     limit: Option<usize>,
 ) -> StorageResult<BoundedObservedStates> {
+    list_observed_states_projection(database_path, profiles, limit, None)
+}
+
+pub(crate) fn project_context_states(
+    database_path: &Path,
+    profiles: &[Profile],
+    project: &str,
+) -> StorageResult<BoundedObservedStates> {
+    list_observed_states_projection(database_path, profiles, Some(2), Some(project))
+}
+
+fn list_observed_states_projection(
+    database_path: &Path,
+    profiles: &[Profile],
+    limit: Option<usize>,
+    project_scope: Option<&str>,
+) -> StorageResult<BoundedObservedStates> {
     let mut connection = open_database_read_only(database_path)?;
     let transaction = connection.transaction()?;
     let has_attr = table_has_column(&transaction, "observed_states", "attribution_status")?;
@@ -953,9 +970,13 @@ pub(crate) fn list_observed_states_bounded(
         } else {
             metadata.query([])?
         };
-        let mut payload = transaction.prepare(
-            "SELECT observed_at,state_json FROM observed_states WHERE state_type=?1 AND subject=?2",
-        )?;
+        let sql = if project_scope.is_some() {
+            "SELECT observed_at,CASE WHEN length(CAST(state_json AS BLOB))<=131072 THEN state_json END FROM observed_states WHERE state_type=?1 AND subject=?2"
+        } else {
+            "SELECT observed_at,state_json FROM observed_states WHERE state_type=?1 AND subject=?2"
+        };
+        let mut payload = transaction.prepare(sql)?;
+        let mut context_bytes = 0usize;
         let mut states = Vec::new();
         let mut counts = BTreeMap::<String, usize>::new();
         let mut truncated = BTreeSet::new();
@@ -974,6 +995,14 @@ pub(crate) fn list_observed_states_bounded(
                 continue;
             }
             let subject: String = row.get(1)?;
+            if let Some(project) = project_scope {
+                if projection_project_id(&transaction, "observed_states", &state_type, &subject)?
+                    .as_deref()
+                    != Some(project)
+                {
+                    continue;
+                }
+            }
             // A full collection needs only another authorized header to establish truncation.
             if limit.is_some_and(|n| counts.get(&state_type).copied().unwrap_or(0) >= n) {
                 truncated.insert(state_type);
@@ -995,6 +1024,12 @@ pub(crate) fn list_observed_states_bounded(
                 .query_row(params![&state_type, &subject], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })?;
+            if project_scope.is_some() {
+                context_bytes = context_bytes.saturating_add(raw.len());
+                if context_bytes > 1024 * 1024 {
+                    return Err(StorageError::Invalid("context state byte limit exceeded"));
+                }
+            }
             let state = serde_json::from_str(&raw)?;
             if state_type == "project" && limit.is_some() {
                 projects.insert(subject.clone());

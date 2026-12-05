@@ -116,6 +116,14 @@ pub fn query_v1_ordinary_timeline(
     database_path: &Path,
     query: OrdinaryTimelineQuery<'_>,
 ) -> StorageResult<Value> {
+    query_v1_timeline(database_path, query, false)
+}
+
+fn query_v1_timeline(
+    database_path: &Path,
+    query: OrdinaryTimelineQuery<'_>,
+    context: bool,
+) -> StorageResult<Value> {
     validate_query(query)?;
     let connection = open_database_read_only(database_path)?;
     if query.profiles.is_empty() {
@@ -183,16 +191,31 @@ pub fn query_v1_ordinary_timeline(
         (scope_expr, String::new())
     };
 
+    let lower_op = if context { ">" } else { ">=" };
+    let field = |name: &str| {
+        if context {
+            format!("CASE WHEN length(CAST({name} AS BLOB))<=512 THEN {name} ELSE '[withheld-oversized]' END")
+        } else {
+            name.to_owned()
+        }
+    };
+    let occurred = field("occurred_at");
+    let event_type = field("event_type");
+    let category = field("category");
+    let subject = field("subject");
+    let source = field("source");
+    let confidence = field("confidence");
+    let observation_type = field("observation_type");
     let sql = format!(
         "
-        SELECT id, occurred_at, event_type, category, subject, source,
-               observation_type, confidence, attribution_profile,
+        SELECT id, {occurred}, {event_type}, {category}, {subject}, {source},
+               {observation_type}, {confidence}, attribution_profile,
                {context_scope_expr} AS context_scope
         FROM events
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?1))
           AND attribution_profile = sm_v1_profile(event_type, category, source)
-          AND (?2 IS NULL OR sm_time(occurred_at) >= sm_time(?2))
+          AND (?2 IS NULL OR sm_time(occurred_at) {lower_op} sm_time(?2))
           AND (?3 IS NULL OR sm_time(occurred_at) <= sm_time(?3))
           {project_filter_sql}
         ORDER BY sm_time(occurred_at) DESC, id DESC
@@ -242,7 +265,15 @@ pub fn query_v1_ordinary_timeline(
     let truncated = raw_rows.len() > query.limit;
     raw_rows.truncate(query.limit);
     let raw_ids: Vec<i64> = raw_rows.iter().map(|r| r.id).collect();
-    let ordinals = scoped_event_ordinals(database_path, "v1", query.profiles, &raw_ids)?;
+    let ordinals = if context {
+        raw_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i as i64 + 1))
+            .collect()
+    } else {
+        scoped_event_ordinals(database_path, "v1", query.profiles, &raw_ids)?
+    };
 
     let mut events = Vec::with_capacity(raw_rows.len());
     for row in raw_rows {
@@ -279,6 +310,14 @@ fn allowed_v2_state_type(state_type: &str) -> bool {
 pub fn query_v2_ordinary_timeline(
     database_path: &Path,
     query: OrdinaryTimelineQuery<'_>,
+) -> StorageResult<Value> {
+    query_v2_timeline(database_path, query, false)
+}
+
+fn query_v2_timeline(
+    database_path: &Path,
+    query: OrdinaryTimelineQuery<'_>,
+    context: bool,
 ) -> StorageResult<Value> {
     validate_query(query)?;
     let connection = open_database_read_only(database_path)?;
@@ -359,9 +398,23 @@ pub fn query_v2_ordinary_timeline(
         (scope_expr, String::new())
     };
 
+    let lower_op = if context { ">" } else { ">=" };
+    let field = |name: &str| {
+        if context {
+            format!("CASE WHEN length(CAST({name} AS BLOB))<=512 THEN {name} ELSE '[withheld-oversized]' END")
+        } else {
+            name.to_owned()
+        }
+    };
+    let occurred = field("occurred_at");
+    let event_type = field("event_type");
+    let category = field("category");
+    let subject = field("subject");
+    let source = field("source");
+    let confidence = field("confidence");
     let sql = format!(
         "
-        SELECT id, occurred_at, event_type, category, subject, source, confidence,
+        SELECT id, {occurred}, {event_type}, {category}, {subject}, {source}, {confidence},
                attribution_profile, {context_scope_expr} AS context_scope,
                CASE WHEN length(details) <= 65536 AND json_valid(details)
                     THEN CASE WHEN json_type(details, '$.changed_fields') = 'array'
@@ -373,7 +426,7 @@ pub fn query_v2_ordinary_timeline(
         WHERE attribution_status = 'resolved'
           AND attribution_profile IN (SELECT value FROM json_each(?1))
           AND attribution_profile = sm_v2_profile(event_type, category, source)
-          AND (?2 IS NULL OR sm_time(occurred_at) >= sm_time(?2))
+          AND (?2 IS NULL OR sm_time(occurred_at) {lower_op} sm_time(?2))
           AND (?3 IS NULL OR sm_time(occurred_at) <= sm_time(?3))
           {project_filter_sql}
         ORDER BY sm_time(occurred_at) DESC, id DESC
@@ -425,7 +478,15 @@ pub fn query_v2_ordinary_timeline(
     let truncated = raw_rows.len() > query.limit;
     raw_rows.truncate(query.limit);
     let raw_ids: Vec<i64> = raw_rows.iter().map(|r| r.id).collect();
-    let ordinals = scoped_event_ordinals(database_path, "v2", query.profiles, &raw_ids)?;
+    let ordinals = if context {
+        raw_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i as i64 + 1))
+            .collect()
+    } else {
+        scoped_event_ordinals(database_path, "v2", query.profiles, &raw_ids)?
+    };
 
     let mut events = Vec::with_capacity(raw_rows.len());
     for row in raw_rows {
@@ -461,4 +522,19 @@ pub fn query_v2_ordinary_timeline(
     }
 
     build_timeline_payload("v2", query, events, truncated)
+}
+
+/// Compact context reuses the ordinary selectors without global-prefix identities.
+pub(crate) fn project_context_timeline(
+    database: &Path,
+    query: OrdinaryTimelineQuery<'_>,
+    stream: &str,
+) -> StorageResult<Value> {
+    let mut value = match stream {
+        "v1" => query_v1_timeline(database, query, true)?,
+        "v2" => query_v2_timeline(database, query, true)?,
+        _ => return Err(StorageError::Invalid("invalid context stream")),
+    };
+    value["reference_scope"] = json!("project-local");
+    Ok(value)
 }

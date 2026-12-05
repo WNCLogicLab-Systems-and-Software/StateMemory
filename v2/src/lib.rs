@@ -3,6 +3,7 @@
 //! Rust is the accepted production implementation. The preserved Python V1
 //! line remains a regression/reference oracle, not live service authority.
 
+mod ai_context;
 pub mod apt_history;
 pub mod apt_logs;
 pub mod attribution;

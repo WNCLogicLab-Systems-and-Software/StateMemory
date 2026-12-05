@@ -189,7 +189,7 @@ fn allowed(k: &str) -> bool {
             | "causation"
     )
 }
-fn freshness(state: &Value, verified: bool) -> &'static str {
+pub(crate) fn freshness(state: &Value, verified: bool) -> &'static str {
     if state["runtime_relationship"]["retained"] == true
         || state["retained"] == true
         || state["last_known_good_preserved"] == true

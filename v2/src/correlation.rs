@@ -1275,6 +1275,35 @@ pub(crate) fn coverage_limitations(
     database_path: &Path,
     profiles: &[Profile],
 ) -> Result<Vec<Value>, CorrelationError> {
+    coverage_projection(database_path, profiles, false)
+}
+
+pub(crate) fn context_coverage(
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<Vec<Value>, CorrelationError> {
+    coverage_projection(database_path, profiles, true)
+}
+
+fn coverage_projection(
+    database_path: &Path,
+    profiles: &[Profile],
+    context: bool,
+) -> Result<Vec<Value>, CorrelationError> {
+    const IDS: &[&str] = &[
+        "projects",
+        "path",
+        "nvm",
+        "uv",
+        "rustup",
+        "project-python-environments",
+        "project-descriptors",
+        "developer-descriptors",
+        "developer-toolchains",
+        "core-os",
+        "core-hardware",
+        "core-graphics",
+    ];
     let connection = open_database_read_only(database_path)?;
     let mut limitations = Vec::new();
     let mut seen = BTreeSet::<(String, String)>::new();
@@ -1298,10 +1327,38 @@ pub(crate) fn coverage_limitations(
         } else {
             "last_success_at,NULL,NULL"
         };
+        let reason = if context {
+            "CASE WHEN length(CAST(reason_code AS BLOB))<=256 THEN reason_code ELSE 'reason-withheld' END"
+        } else {
+            "reason_code"
+        };
+        let status = if context {
+            "CASE WHEN length(coverage_status)<=32 THEN coverage_status ELSE 'unknown' END"
+        } else {
+            "coverage_status"
+        };
+        let clocks = if context {
+            clocks
+                .split(',')
+                .map(|field| {
+                    format!("CASE WHEN length(CAST({field} AS BLOB))<=128 THEN {field} END")
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            clocks.to_owned()
+        };
+        let selected = if context {
+            Some(serde_json::to_string(IDS).map_err(StorageError::from)?)
+        } else {
+            None
+        };
         let mut statement=connection.prepare(&format!(
-            "SELECT collector_id,coverage_status,reason_code,attribution_profile,{clocks} FROM {table}
-             WHERE attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?)) ORDER BY collector_id"))?;
-        let mut rows = statement.query([profile_scope_json(profiles)])?;
+            "SELECT collector_id,{status},{reason},attribution_profile,{clocks} FROM {table}
+             WHERE attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1))
+               AND (?2 IS NULL OR collector_id IN (SELECT value FROM json_each(?2))) ORDER BY collector_id"))?;
+        let mut rows =
+            statement.query(rusqlite::params![profile_scope_json(profiles), selected])?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let stored: String = row.get(3)?;
@@ -1323,7 +1380,7 @@ pub(crate) fn coverage_limitations(
             } else {
                 (status, reason)
             };
-            if status == "healthy" {
+            if status == "healthy" && !context {
                 continue;
             }
             let reason = crate::command_failure_projection::project_coverage_reason(&id, reason);
@@ -1361,6 +1418,9 @@ pub(crate) fn coverage_limitations(
         ("v2", "core-system-services", Profile::Core),
     ];
     for (stream, id, profile) in expected {
+        if context && !IDS.contains(&id) {
+            continue;
+        }
         if profiles.contains(&profile) && !seen.contains(&(stream.into(), id.into())) {
             limitations.push(json!({"stream":stream,"collector_id":id,"coverage_status":"unknown",
                 "reason_code":"coverage-not-recorded","freshness":"unknown","last_success_at":null,

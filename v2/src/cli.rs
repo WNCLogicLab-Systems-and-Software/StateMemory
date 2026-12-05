@@ -255,6 +255,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "historical-inspect" => execute_historical_inspect(&args[1..]),
         "computer-map" => execute_computer_map(&args[1..]),
         "evidence-preview" => execute_evidence_preview(&args[1..]),
+        "ai-context" => execute_ai_context(&args[1..]),
         "core-preview" => execute_core_preview(&args[1..]),
         "core-scan" => execute_core_scan(&args[1..]),
         "developer-preview" => execute_developer_preview(&args[1..]),
@@ -456,6 +457,96 @@ fn authorize_project_query(
     }
     let authorizer = CollectionAuthorizer::from_config(&config, false)?;
     Ok((config, authorizer))
+}
+
+fn execute_ai_context(args: &[String]) -> Result<CommandOutput, CliError> {
+    let denied = || CliError::Usage("ai-context request or export authorization denied".into());
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--project",
+            "--profile",
+            "--budget-bytes",
+            "--format",
+        ],
+        &[],
+        &["--authorize-export"],
+    )
+    .map_err(|_| denied())?;
+    if !options.flag("--authorize-export") {
+        return Err(denied());
+    }
+    let project = options.one("--project").ok_or_else(denied)?;
+    if project.is_empty()
+        || project.len() > 256
+        || crate::v2_protocol::validate_v2_subject_text(project).is_err()
+    {
+        return Err(denied());
+    }
+    let budget = match options.one("--budget-bytes") {
+        Some(n) => n.parse::<usize>().map_err(|_| denied())?,
+        None => crate::ai_context::DEFAULT_BUDGET,
+    };
+    if !(crate::ai_context::MIN_BUDGET..=crate::ai_context::MAX_BUDGET).contains(&budget) {
+        return Err(denied());
+    }
+    let prompt_safe = match options.one("--format") {
+        None | Some("json") => false,
+        Some("prompt-safe") => true,
+        _ => return Err(denied()),
+    };
+    let path = options
+        .one_path("--config")
+        .unwrap_or_else(crate::config::default_config_path);
+    crate::config::assert_dev_isolation(&path).map_err(|_| denied())?;
+    let config = load_observer_config(Some(&path), None, None, None, None).map_err(|_| denied())?;
+    let requested = match options.one("--profile") {
+        Some(raw) => ordinary_query_profiles(&config, Some(raw)).map_err(|_| denied())?,
+        None => config
+            .profiles
+            .iter()
+            .copied()
+            .filter(|p| {
+                matches!(
+                    p,
+                    crate::profile::Profile::Core | crate::profile::Profile::Developer
+                )
+            })
+            .collect(),
+    };
+    if !requested.contains(&crate::profile::Profile::Developer)
+        || requested.iter().any(|p| {
+            !matches!(
+                p,
+                crate::profile::Profile::Core | crate::profile::Profile::Developer
+            )
+        })
+    {
+        return Err(denied());
+    }
+    let scope = requested
+        .iter()
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let authorizer = authorize_ordinary_query(&config, Some(&scope)).map_err(|_| denied())?;
+    authorizer.verify_current().map_err(|_| denied())?;
+    let (value, encoded) = crate::ai_context::build(
+        &config.database_path,
+        project,
+        authorizer.authorized_profiles(),
+        budget,
+        prompt_safe,
+    )
+    .map_err(|_| CliError::Usage("ai-context evidence read or encoding unavailable".into()))?;
+    // Explicit invocation export admission remains local to this command. Final
+    // policy revalidation follows budget fitting/encoding and precedes stdout.
+    authorizer.verify_current().map_err(|_| denied())?;
+    Ok(CommandOutput {
+        value,
+        rendered_text: Some(encoded),
+    })
 }
 
 fn execute_evidence_preview(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -3085,6 +3176,7 @@ statememoryd history [--database PATH] [--config PATH] [--profile LIST] (--summa
 statememoryd v2-history [--database PATH] [--config PATH] [--profile LIST] (--summary | --events [--since RFC3339] [--until RFC3339] [--limit N] [--project NAME] [--include-global-context]) [--format json|text]\n  \
 statememoryd historical-inspect [--config PATH] [--database PATH] (--scope LIST | --unresolved | --all) [--surface summary|v2-summary|computer-map|events|states] [--limit N] [--audit-log PATH]\n  \
 statememoryd computer-map [--database PATH] [--config PATH] [--profile LIST] [--domain LIST] [--limit N] [--format json|text]\n  \
+statememoryd ai-context --project NAME --authorize-export [--config PATH] [--profile LIST] [--budget-bytes N] [--format json|prompt-safe]\n  \
 statememoryd evidence-preview [--config PATH] [--profile LIST]\n  \
 statememoryd core-preview [--config PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd core-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \

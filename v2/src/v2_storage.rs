@@ -822,6 +822,50 @@ pub(crate) fn scoped_projection_records_bounded(
     limit: Option<usize>,
     selected_projects: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<(V2EvidenceRecords, std::collections::BTreeSet<String>), StorageError> {
+    scoped_projection_records_selected(
+        database_path,
+        profiles,
+        allow_state_type,
+        limit,
+        selected_projects,
+        false,
+    )
+}
+
+pub(crate) fn project_context_records(
+    database_path: &Path,
+    profiles: &[Profile],
+    project: &str,
+) -> Result<(V2EvidenceRecords, std::collections::BTreeSet<String>), StorageError> {
+    let selected = std::collections::BTreeSet::from([project.to_owned()]);
+    let allowed = |kind: &str| {
+        matches!(
+            kind,
+            "developer-descriptors"
+                | "developer-toolchain-project-request"
+                | "core-os"
+                | "core-hardware"
+                | "core-graphics"
+        )
+    };
+    scoped_projection_records_selected(
+        database_path,
+        profiles,
+        Some(&allowed),
+        Some(2),
+        Some(&selected),
+        true,
+    )
+}
+
+fn scoped_projection_records_selected(
+    database_path: &Path,
+    profiles: &[Profile],
+    allow_state_type: Option<&dyn Fn(&str) -> bool>,
+    limit: Option<usize>,
+    selected_projects: Option<&std::collections::BTreeSet<String>>,
+    context: bool,
+) -> Result<(V2EvidenceRecords, std::collections::BTreeSet<String>), StorageError> {
     let mut connection = open_database_read_only(database_path)?;
     let transaction = connection.transaction()?;
     let schema: (i64, Option<i64>) = transaction.query_row(
@@ -830,6 +874,9 @@ pub(crate) fn scoped_projection_records_bounded(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let legacy = matches!(schema.1, Some(1..=3));
+    if context && legacy {
+        return Err(StorageError::Invalid("context requires current V2 schema"));
+    }
     if !legacy && schema != (1, Some(V2_EXTENSION_SCHEMA_VERSION)) {
         return Err(StorageError::Invalid("unsupported raw V2 evidence schema"));
     }
@@ -877,6 +924,20 @@ pub(crate) fn scoped_projection_records_bounded(
                 continue;
             }
             let subject: String = row.get(1)?;
+            if context && attribution.profile == Some(Profile::Developer) {
+                let association = crate::storage::projection_project_id(
+                    &transaction,
+                    "v2_states",
+                    &state_type,
+                    &subject,
+                )?;
+                if !association
+                    .as_ref()
+                    .is_some_and(|p| selected_projects.is_some_and(|projects| projects.contains(p)))
+                {
+                    continue;
+                }
+            }
             if limit.is_some_and(|n| counts.get(&state_type).copied().unwrap_or(0) >= n) {
                 truncated.insert(state_type);
                 continue;
@@ -908,7 +969,22 @@ pub(crate) fn scoped_projection_records_bounded(
             let record = if legacy {
                 decode_v2_state_row_projection(row, has_attr, true)?
             } else {
+                if context
+                    && row
+                        .get_ref(3)?
+                        .as_str()
+                        .map_err(|_| StorageError::Invalid("invalid context payload type"))?
+                        .len()
+                        > 131072
+                {
+                    return Err(StorageError::Invalid("context state byte limit exceeded"));
+                }
                 count_raw_evidence_bytes(row, 9, &mut bytes)?;
+                if context && bytes > 1024 * 1024 {
+                    return Err(StorageError::Invalid(
+                        "context aggregate byte limit exceeded",
+                    ));
+                }
                 let state = if state_type == crate::environment_projection::SESSION_STATE_TYPE {
                     crate::environment_projection::unavailable_session_state()
                 } else {
@@ -930,7 +1006,9 @@ pub(crate) fn scoped_projection_records_bounded(
         }
         result
     };
-    let coverage = if legacy {
+    let coverage = if context {
+        Vec::new()
+    } else if legacy {
         list_ordinary_v2_coverage(database_path)?
             .into_iter()
             .filter(|r| {
