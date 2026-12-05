@@ -549,18 +549,26 @@ pub fn list_v2_states(
 }
 
 pub fn list_all_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
-    list_all_v2_states_projection(database_path, false, None)
+    list_all_v2_states_projection(database_path, false, None, None)
 }
 
 /// Ordinary projection; never use for collector comparisons or historical inspection.
 pub fn list_ordinary_v2_states(database_path: &Path) -> Result<Vec<V2StateRecord>, StorageError> {
-    list_all_v2_states_projection(database_path, true, None)
+    list_all_v2_states_projection(database_path, true, None, None)
+}
+
+pub(crate) fn list_ordinary_v2_states_for_domains(
+    database_path: &Path,
+    allow_state_type: &dyn Fn(&str) -> bool,
+) -> Result<Vec<V2StateRecord>, StorageError> {
+    list_all_v2_states_projection(database_path, true, None, Some(allow_state_type))
 }
 
 fn list_all_v2_states_projection(
     database_path: &Path,
     ordinary: bool,
     profiles: Option<&[Profile]>,
+    allow_state_type: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "v2_states", "attribution_status")?;
@@ -582,8 +590,13 @@ fn list_all_v2_states_projection(
     };
     let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map([], |row| {
+        let state_type: String = row.get(0)?;
+        if let Some(predicate) = allow_state_type {
+            if !predicate(&state_type) {
+                return Ok(None);
+            }
+        }
         if let Some(profiles) = profiles {
-            let state_type: String = row.get(0)?;
             let classified = classify_v2_state(&state_type);
             let attr = if has_attr {
                 let p: Option<String> = row.get(7)?;
@@ -771,13 +784,22 @@ pub(crate) fn scoped_projection_records(
     database_path: &Path,
     profiles: &[Profile],
 ) -> Result<V2EvidenceRecords, StorageError> {
+    scoped_projection_records_filtered(database_path, profiles, None)
+}
+
+pub(crate) fn scoped_projection_records_filtered(
+    database_path: &Path,
+    profiles: &[Profile],
+    allow_state_type: Option<&dyn Fn(&str) -> bool>,
+) -> Result<V2EvidenceRecords, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let version: Option<i64> =
         connection.query_row("SELECT MAX(version) FROM v2_schema_version", [], |r| {
             r.get(0)
         })?;
     if matches!(version, Some(1..=3)) {
-        let states = list_all_v2_states_projection(database_path, true, Some(profiles))?;
+        let states =
+            list_all_v2_states_projection(database_path, true, Some(profiles), allow_state_type)?;
         let coverage = list_ordinary_v2_coverage(database_path)?
             .into_iter()
             .filter(|r| {
@@ -787,7 +809,7 @@ pub(crate) fn scoped_projection_records(
             .collect();
         Ok(V2EvidenceRecords { states, coverage })
     } else {
-        read_scoped_v2_evidence(database_path, profiles)
+        read_scoped_v2_evidence_filtered(database_path, profiles, allow_state_type)
     }
 }
 
@@ -798,6 +820,14 @@ pub(crate) fn scoped_projection_records(
 pub fn read_scoped_v2_evidence(
     database_path: &Path,
     profiles: &[Profile],
+) -> Result<V2EvidenceRecords, StorageError> {
+    read_scoped_v2_evidence_filtered(database_path, profiles, None)
+}
+
+fn read_scoped_v2_evidence_filtered(
+    database_path: &Path,
+    profiles: &[Profile],
+    allow_state_type: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<V2EvidenceRecords, StorageError> {
     let mut connection = open_database_read_only(database_path)?;
     let transaction = connection.transaction()?;
@@ -825,6 +855,11 @@ pub fn read_scoped_v2_evidence(
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
             let state_type: String = row.get(0)?;
+            if let Some(predicate) = allow_state_type {
+                if !predicate(&state_type) {
+                    continue;
+                }
+            }
             let profile: String = row.get(7)?;
             let attribution = Attribution::from_db_fields(Some(&profile), Some("resolved"));
             // Do not parse a payload whose stored attribution disagrees with

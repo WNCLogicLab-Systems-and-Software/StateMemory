@@ -399,14 +399,21 @@ pub fn get_inventory_with_profiles(
     database_path: &Path,
     profiles: Option<&[crate::profile::Profile]>,
 ) -> Result<Value, DoctorError> {
-    let map = crate::computer_map::build_computer_map_with_options(
+    get_inventory_with_options(
         database_path,
         &crate::computer_map::ComputerMapOptions {
             domains: None,
             limit_per_collection: None,
             profiles: profiles.map(|p| p.to_vec()),
         },
-    )?;
+    )
+}
+
+pub fn get_inventory_with_options(
+    database_path: &Path,
+    options: &crate::computer_map::ComputerMapOptions,
+) -> Result<Value, DoctorError> {
+    let map = crate::computer_map::build_computer_map_with_options(database_path, options)?;
     let now: DateTime<Utc> = SystemTime::now().into();
     Ok(json!({
         "authority": "observation-only",

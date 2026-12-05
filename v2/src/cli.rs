@@ -215,6 +215,29 @@ impl From<std::io::Error> for CliError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandOutput {
     pub value: Value,
+    pub rendered_text: Option<String>,
+}
+
+impl CommandOutput {
+    pub fn json(value: Value) -> Self {
+        Self {
+            value,
+            rendered_text: None,
+        }
+    }
+
+    pub fn formatted(command: &str, value: Value, format: crate::cli_format::OutputFormat) -> Self {
+        let rendered_text = match format {
+            crate::cli_format::OutputFormat::Json => None,
+            crate::cli_format::OutputFormat::Text => {
+                Some(crate::cli_format::render_command_text(command, &value))
+            }
+        };
+        Self {
+            value,
+            rendered_text,
+        }
+    }
 }
 
 pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -256,9 +279,7 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "pause" => execute_pause(&args[1..]),
         "resume" => execute_resume(&args[1..]),
         "purge" => execute_purge(&args[1..]),
-        "help" | "--help" | "-h" => Ok(CommandOutput {
-            value: json!({"help": usage()}),
-        }),
+        "help" | "--help" | "-h" => Ok(CommandOutput::json(json!({"help": usage()}))),
         other => Err(CliError::Usage(format!(
             "unsupported StateMemory V2 command: {other}\n{}",
             usage()
@@ -345,12 +366,49 @@ fn authorize_ordinary_query(
         .map_err(|_| CliError::Usage("ordinary evidence policy admission denied".to_owned()))
 }
 
-fn finalize_ordinary_query(
+fn parse_output_format(
+    options: &ParsedOptions,
+) -> Result<crate::cli_format::OutputFormat, CliError> {
+    match options.one("--format") {
+        Some(raw) => crate::cli_format::OutputFormat::parse(raw).map_err(CliError::Usage),
+        None => Ok(crate::cli_format::OutputFormat::Json),
+    }
+}
+
+fn parse_collection_limit(raw: &str) -> Result<usize, CliError> {
+    let limit = raw.parse::<usize>().map_err(|_| {
+        CliError::Usage("--limit must be a positive integer between 1 and 500".to_owned())
+    })?;
+    if limit == 0 || limit > crate::computer_map::MAX_COLLECTION_LIMIT {
+        return Err(CliError::Usage(format!(
+            "--limit must be between 1 and {}",
+            crate::computer_map::MAX_COLLECTION_LIMIT
+        )));
+    }
+    Ok(limit)
+}
+
+fn parse_timeline_limit(raw: &str) -> Result<usize, CliError> {
+    let limit = raw.parse::<usize>().map_err(|_| {
+        CliError::Usage("--limit must be a positive integer between 1 and 200".to_owned())
+    })?;
+    if limit == 0 || limit > crate::timeline::MAX_TIMELINE_LIMIT {
+        return Err(CliError::Usage(format!(
+            "--limit must be between 1 and {}",
+            crate::timeline::MAX_TIMELINE_LIMIT
+        )));
+    }
+    Ok(limit)
+}
+
+fn finalize_ordinary_query_with_format(
+    command: &str,
     value: Value,
     authorizer: &CollectionAuthorizer,
+    format: crate::cli_format::OutputFormat,
 ) -> Result<CommandOutput, CliError> {
     authorizer.verify_current()?;
-    Ok(CommandOutput { value })
+    Ok(CommandOutput::formatted(command, value, format))
 }
 
 fn admit_historical_query(config: &ObserverConfig, raw: Option<&str>) -> Result<(), CliError> {
@@ -475,7 +533,7 @@ fn finalize_evidence_preview(
     // Final recognized-policy boundary before returning output to main.
     // An uncooperative external editor can still race the final stdout write.
     authorizer.verify_current()?;
-    Ok(CommandOutput { value })
+    Ok(CommandOutput::json(value))
 }
 
 #[cfg(test)]
@@ -518,10 +576,20 @@ mod evidence_preview_policy_tests {
 fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--database", "--config", "--profile"],
-        &[],
+        &["--database", "--config", "--profile", "--limit", "--format"],
+        &["--domain"],
         &["--include-historical-disabled"],
     )?;
+    let format = parse_output_format(&options)?;
+    let domains = options
+        .many("--domain")
+        .map(crate::computer_map::parse_domains)
+        .transpose()
+        .map_err(CliError::Usage)?;
+    let limit_per_collection = options
+        .one("--limit")
+        .map(parse_collection_limit)
+        .transpose()?;
     let db_override = options.one_path("--database");
     let config_path = options.one_path("--config");
     let cfg = load_observer_config(
@@ -541,8 +609,8 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
         let mut value = crate::computer_map::build_computer_map_with_options(
             &database,
             &crate::computer_map::ComputerMapOptions {
-                domains: None,
-                limit_per_collection: None,
+                domains,
+                limit_per_collection,
                 profiles: None,
             },
         )?;
@@ -555,19 +623,19 @@ fn execute_computer_map(args: &[String]) -> Result<CommandOutput, CliError> {
             obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
         }
         crate::authorization::verify_config_source(&cfg)?;
-        return Ok(CommandOutput { value });
+        return Ok(CommandOutput::formatted("computer-map", value, format));
     }
 
     let authorizer = authorize_ordinary_query(&cfg, options.one("--profile"))?;
     let map_options = crate::computer_map::ComputerMapOptions {
-        domains: None,
-        limit_per_collection: None,
+        domains,
+        limit_per_collection,
         profiles: Some(authorizer.authorized_profiles().to_vec()),
     };
 
     let value = crate::computer_map::build_computer_map_with_options(&database, &map_options)
         .map_err(|_| CliError::Usage("computer-map evidence read rejected".to_owned()))?;
-    finalize_ordinary_query(value, &authorizer)
+    finalize_ordinary_query_with_format("computer-map", value, &authorizer, format)
 }
 
 fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -645,7 +713,7 @@ fn execute_historical_inspect(args: &[String]) -> Result<CommandOutput, CliError
         audit_log_path: audit_log.as_deref(),
     })?;
     crate::authorization::verify_config_source(&config)?;
-    Ok(CommandOutput { value })
+    Ok(CommandOutput::json(value))
 }
 
 fn execute_developer_preview(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -693,7 +761,7 @@ fn finalize_direct_preview(
         options.one("--profile"),
         false,
     )?;
-    Ok(CommandOutput { value })
+    Ok(CommandOutput::json(value))
 }
 
 fn verify_direct_publication_policy(
@@ -770,6 +838,7 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             false,
         )?;
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "authority": "observation-only",
                 "persisted": false,
@@ -809,6 +878,7 @@ fn execute_developer_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "authority": "observation-only",
             "persisted": true,
@@ -892,6 +962,7 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             false,
         )?;
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "authority": "observation-only",
                 "persisted": false,
@@ -929,6 +1000,7 @@ fn execute_toolchain_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "authority": "observation-only",
             "persisted": true,
@@ -1004,6 +1076,7 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             false,
         )?;
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "authority": "observation-only",
                 "persisted": false,
@@ -1037,6 +1110,7 @@ fn execute_context_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "authority": "observation-only",
             "persisted": true,
@@ -1111,6 +1185,7 @@ fn execute_project_outcome(args: &[String]) -> Result<CommandOutput, CliError> {
         .ok_or_else(|| CliError::Usage("diagnostic reference is no longer visible".to_owned()))?;
     authorizer.verify_current()?;
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "recorded": true,
             "reference_scope": "visible-profile-prefix",
@@ -1135,10 +1210,12 @@ fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError>
             "--database",
             "--project",
             "--limit",
+            "--format",
         ],
         &[],
         &[],
     )?;
+    let format = parse_output_format(&options)?;
     let db_override = options.one_path("--database");
     let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
@@ -1159,8 +1236,7 @@ fn execute_project_incidents(args: &[String]) -> Result<CommandOutput, CliError>
 
     let index = list_project_incidents(&database, project_id, limit)?;
     let value = incident_index_to_json(&index, &database, &cfg.profiles)?;
-    authorizer.verify_current()?;
-    Ok(CommandOutput { value })
+    finalize_ordinary_query_with_format("project-incidents", value, &authorizer, format)
 }
 
 fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1174,10 +1250,12 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
             "--checkpoint-id",
             "--limit",
             "--pre-failure-window-minutes",
+            "--format",
         ],
         &[],
         &[],
     )?;
+    let format = parse_output_format(&options)?;
     let db_override = options.one_path("--database");
     let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
     let project_id = options
@@ -1242,9 +1320,9 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
     let current_evidence =
         crate::diagnostic_current::current_evidence(&database, project_id, &cfg.profiles)
             .map_err(|_| CliError::Usage("current diagnostic evidence unavailable".into()))?;
-    authorizer.verify_current()?;
-    Ok(CommandOutput {
-        value: json!({
+    finalize_ordinary_query_with_format(
+        "project-diagnose",
+        json!({
             "project": project_id,
             "diagnostic": diagnostic,
             "project_relationships": relationships,
@@ -1252,7 +1330,9 @@ fn execute_project_diagnose(args: &[String]) -> Result<CommandOutput, CliError> 
             "comparison_performed": report.is_some(),
             "current_evidence": current_evidence,
         }),
-    })
+        &authorizer,
+        format,
+    )
 }
 
 fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -1266,10 +1346,12 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             "--success-source",
             "--observed-at",
             "--limit",
+            "--format",
         ],
         &[],
         &["--latest", "--diff-latest", "--list"],
     )?;
+    let format = parse_output_format(&options)?;
 
     let db_override = options.one_path("--database");
     let (cfg, authorizer) = authorize_project_query(&options, db_override.as_deref())?;
@@ -1309,10 +1391,12 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             .iter()
             .map(|c| project_checkpoint_to_json(c, &database, &cfg.profiles))
             .collect::<Result<Vec<_>, _>>()?;
-        authorizer.verify_current()?;
-        return Ok(CommandOutput {
-            value: json!({"project":project_id,"checkpoints":checkpoints,"limit":limit,"truncated":truncated}),
-        });
+        return finalize_ordinary_query_with_format(
+            "project-checkpoint",
+            json!({"project":project_id,"checkpoints":checkpoints,"limit":limit,"truncated":truncated}),
+            &authorizer,
+            format,
+        );
     }
     if options.flag("--diff-latest") {
         if options.one("--success-source").is_some() || options.one("--observed-at").is_some() {
@@ -1322,13 +1406,15 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             ));
         }
         let diff = compare_project_to_latest_checkpoint(&database, project_id)?;
-        authorizer.verify_current()?;
-        return Ok(CommandOutput {
-            value: json!({
+        return finalize_ordinary_query_with_format(
+            "project-checkpoint",
+            json!({
                 "project": project_id,
                 "diff": diff.as_ref().map(project_checkpoint_diff_to_json),
             }),
-        });
+            &authorizer,
+            format,
+        );
     }
 
     if options.flag("--latest") {
@@ -1342,13 +1428,15 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
             .as_ref()
             .map(|checkpoint| project_checkpoint_to_json(checkpoint, &database, &cfg.profiles))
             .transpose()?;
-        authorizer.verify_current()?;
-        return Ok(CommandOutput {
-            value: json!({
+        return finalize_ordinary_query_with_format(
+            "project-checkpoint",
+            json!({
                 "project": project_id,
                 "latest": latest,
             }),
-        });
+            &authorizer,
+            format,
+        );
     }
 
     let success_source = options
@@ -1374,13 +1462,15 @@ fn execute_project_checkpoint(args: &[String]) -> Result<CommandOutput, CliError
     )?;
 
     let checkpoint = project_checkpoint_to_json(&checkpoint, &database, &cfg.profiles)?;
-    authorizer.verify_current()?;
-    Ok(CommandOutput {
-        value: json!({
+    finalize_ordinary_query_with_format(
+        "project-checkpoint",
+        json!({
             "recorded": true,
             "checkpoint": checkpoint,
         }),
-    })
+        &authorizer,
+        format,
+    )
 }
 
 fn project_checkpoint_diff_to_json(diff: &ProjectCheckpointDiff) -> Value {
@@ -1447,6 +1537,7 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
             false,
         )?;
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "authority": "observation-only",
                 "persisted": false,
@@ -1480,6 +1571,7 @@ fn execute_core_scan(args: &[String]) -> Result<CommandOutput, CliError> {
     .map_err(|_| CliError::Usage("snapshot_publication_failed".to_owned()))?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "authority": "observation-only",
             "persisted": true,
@@ -1521,18 +1613,41 @@ fn execute_core_preview(args: &[String]) -> Result<CommandOutput, CliError> {
     )
 }
 
-fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
+fn execute_history_command(command: &str, args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--database", "--config", "--profile"],
+        &[
+            "--database",
+            "--config",
+            "--profile",
+            "--since",
+            "--until",
+            "--limit",
+            "--project",
+            "--format",
+        ],
         &[],
-        &["--summary", "--include-historical-disabled"],
+        &[
+            "--summary",
+            "--events",
+            "--include-global-context",
+            "--include-historical-disabled",
+        ],
     )?;
-    if !options.flag("--summary") {
-        return Err(CliError::Usage(
-            "v2-history currently requires --summary".to_owned(),
-        ));
+    let format = parse_output_format(&options)?;
+    let summary_flag = options.flag("--summary");
+    let events_flag = options.flag("--events");
+    if summary_flag && events_flag {
+        return Err(CliError::Usage(format!(
+            "{command}: --summary and --events are mutually exclusive"
+        )));
     }
+    if !summary_flag && !events_flag {
+        return Err(CliError::Usage(format!(
+            "{command} requires either --summary or --events"
+        )));
+    }
+
     let config_path = options.one_path("--config");
     let db_override = options.one_path("--database");
     let cfg = load_observer_config(
@@ -1547,6 +1662,55 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
     })?;
     let database = cfg.database_path.clone();
 
+    if events_flag {
+        if options.flag("--include-historical-disabled") {
+            return Err(CliError::Usage(format!(
+                "{command}: --events cannot be combined with --include-historical-disabled; use historical-inspect"
+            )));
+        }
+        let limit = options
+            .one("--limit")
+            .map(parse_timeline_limit)
+            .transpose()?
+            .unwrap_or(crate::timeline::DEFAULT_TIMELINE_LIMIT);
+        let since = options.one("--since");
+        let until = options.one("--until");
+        let project = options.one("--project");
+        let include_global_context = options.flag("--include-global-context");
+        if include_global_context && project.is_none() {
+            return Err(CliError::Usage(format!(
+                "{command}: --include-global-context requires --project"
+            )));
+        }
+        let authorizer = authorize_ordinary_query(&cfg, options.one("--profile"))?;
+        let query = crate::timeline::OrdinaryTimelineQuery {
+            profiles: authorizer.authorized_profiles(),
+            since,
+            until,
+            limit,
+            project,
+            include_global_context,
+        };
+        let value = if command == "v2-history" {
+            crate::timeline::query_v2_ordinary_timeline(&database, query)
+        } else {
+            crate::timeline::query_v1_ordinary_timeline(&database, query)
+        }
+        .map_err(|err| CliError::Usage(format!("{command} timeline query rejected: {err}")))?;
+        return finalize_ordinary_query_with_format(command, value, &authorizer, format);
+    }
+
+    if options.one("--since").is_some()
+        || options.one("--until").is_some()
+        || options.one("--limit").is_some()
+        || options.one("--project").is_some()
+        || options.flag("--include-global-context")
+    {
+        return Err(CliError::Usage(format!(
+            "{command}: --since, --until, --limit, --project, and --include-global-context require --events"
+        )));
+    }
+
     let historical = options.flag("--include-historical-disabled");
     let authorizer = if historical {
         admit_historical_query(&cfg, options.one("--profile"))?;
@@ -1558,9 +1722,15 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
         .as_ref()
         .map(CollectionAuthorizer::authorized_profiles);
 
-    let summary = crate::v2_history::summarize_v2_history_with_profiles(&database, profiles)
-        .map_err(|_| CliError::Usage("v2-history evidence read rejected".to_owned()))?;
-    let mut value = v2_history_summary_to_json(&summary);
+    let mut value = if command == "v2-history" {
+        let summary = crate::v2_history::summarize_v2_history_with_profiles(&database, profiles)
+            .map_err(|_| CliError::Usage("v2-history evidence read rejected".to_owned()))?;
+        v2_history_summary_to_json(&summary)
+    } else {
+        let summary = crate::history::summarize_history_with_profiles(&database, profiles)
+            .map_err(|_| CliError::Usage("history evidence read rejected".to_owned()))?;
+        summary_to_json(&summary)
+    };
     if historical {
         if let Some(obj) = value.as_object_mut() {
             obj.insert(
@@ -1572,69 +1742,19 @@ fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
         }
     }
     if let Some(authorizer) = authorizer {
-        finalize_ordinary_query(value, &authorizer)
+        finalize_ordinary_query_with_format(command, value, &authorizer, format)
     } else {
         crate::authorization::verify_config_source(&cfg)?;
-        Ok(CommandOutput { value })
+        Ok(CommandOutput::formatted(command, value, format))
     }
 }
 
+fn execute_v2_history(args: &[String]) -> Result<CommandOutput, CliError> {
+    execute_history_command("v2-history", args)
+}
+
 fn execute_history(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(
-        args,
-        &["--database", "--config", "--profile"],
-        &[],
-        &["--summary", "--include-historical-disabled"],
-    )?;
-    if !options.flag("--summary") {
-        return Err(CliError::Usage(
-            "history currently requires --summary".to_owned(),
-        ));
-    }
-    let config_path = options.one_path("--config");
-    let db_override = options.one_path("--database");
-    let cfg = load_observer_config(
-        config_path.as_deref(),
-        db_override.as_deref(),
-        None,
-        None,
-        None,
-    )
-    .map_err(|_| {
-        CliError::Usage("evidence query configuration unavailable or invalid".to_owned())
-    })?;
-    let database = cfg.database_path.clone();
-
-    let historical = options.flag("--include-historical-disabled");
-    let authorizer = if historical {
-        admit_historical_query(&cfg, options.one("--profile"))?;
-        None
-    } else {
-        Some(authorize_ordinary_query(&cfg, options.one("--profile"))?)
-    };
-    let profiles = authorizer
-        .as_ref()
-        .map(CollectionAuthorizer::authorized_profiles);
-
-    let summary = crate::history::summarize_history_with_profiles(&database, profiles)
-        .map_err(|_| CliError::Usage("history evidence read rejected".to_owned()))?;
-    let mut value = summary_to_json(&summary);
-    if historical {
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert(
-                "access_mode".to_owned(),
-                Value::String("explicit_historical".to_owned()),
-            );
-            obj.insert("retained_historical_evidence".to_owned(), Value::Bool(true));
-            obj.insert("requested_scope".to_owned(), json!({ "kind": "all" }));
-        }
-    }
-    if let Some(authorizer) = authorizer {
-        finalize_ordinary_query(value, &authorizer)
-    } else {
-        crate::authorization::verify_config_source(&cfg)?;
-        Ok(CommandOutput { value })
-    }
+    execute_history_command("history", args)
 }
 
 fn load_operation_config(
@@ -1803,6 +1923,7 @@ fn execute_scan(args: &[String]) -> Result<CommandOutput, CliError> {
         .collect::<Map<_, _>>();
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "changes": result.changes,
             "coverage": coverage,
@@ -2049,6 +2170,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             false,
         )?;
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "authority": "observation-only",
                 "persisted": false,
@@ -2072,6 +2194,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
 
     if OBSERVE_PAUSED.load(Ordering::Acquire) {
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "status": "skipped",
                 "reason": "observer_paused",
@@ -2086,6 +2209,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
             if let Ok(st) = crate::control_server::send_control_command(&control_sock, "status") {
                 if st.get("paused") == Some(&Value::Bool(true)) {
                     return Ok(CommandOutput {
+                        rendered_text: None,
                         value: json!({
                             "status": "skipped",
                             "reason": "observer_paused",
@@ -2108,6 +2232,7 @@ fn execute_reconcile(args: &[String]) -> Result<CommandOutput, CliError> {
     )
     .map_err(|error| CliError::Usage(error.to_string()))?;
     Ok(CommandOutput {
+        rendered_text: None,
         value: result.to_json(),
     })
 }
@@ -2168,6 +2293,7 @@ fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
     if options.flag("--dry-run") {
         let eligible = count_eligible(&candidates, history_start.as_deref())?;
         return Ok(CommandOutput {
+            rendered_text: None,
             value: json!({
                 "candidates": candidates.len(),
                 "dry_run": true,
@@ -2191,6 +2317,7 @@ fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
     )?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "considered": result.considered,
             "dry_run": false,
@@ -2228,6 +2355,7 @@ fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
     let paths = install_user_units(&executable, &unit_dir, interval_minutes, dry_run)?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "dry_run": dry_run,
             "files": paths
@@ -2308,6 +2436,7 @@ fn execute_observe(args: &[String]) -> Result<CommandOutput, CliError> {
     )?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "observer": "stopped",
             "authority": "observation-only",
@@ -2355,6 +2484,10 @@ impl ParsedOptions {
     fn one_path(&self, key: &str) -> Option<PathBuf> {
         self.one(key)
             .map(|value| expand_user_path(Path::new(value)))
+    }
+
+    fn many(&self, key: &str) -> Option<&[String]> {
+        self.many.get(key).map(Vec::as_slice)
     }
 
     fn flag(&self, key: &str) -> bool {
@@ -2482,6 +2615,7 @@ fn execute_vault_verify(args: &[String]) -> Result<CommandOutput, CliError> {
         .map_err(|e| CliError::Usage(format!("vault verification failed: {e}")))?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: report.to_json(),
     })
 }
@@ -2530,12 +2664,14 @@ fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
             .map_err(|e| CliError::Usage(format!("vault initialization failed: {e}")))?;
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: serde_json::to_value(&result).unwrap_or_else(|_| json!({"status": "success"})),
     })
 }
 
 fn execute_version(_args: &[String]) -> Result<CommandOutput, CliError> {
     Ok(CommandOutput {
+        rendered_text: None,
         value: crate::doctor::get_version(),
     })
 }
@@ -2549,10 +2685,12 @@ fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
             "--database",
             "--projects-root",
             "--generated-root",
+            "--format",
         ],
         &[],
         &["--coverage"],
     )?;
+    let format = parse_output_format(&options)?;
     let config_path = options.one_path("--config");
     let database = options.one_path("--database");
     let projects = options.one_path("--projects-root");
@@ -2586,10 +2724,10 @@ fn execute_status(args: &[String]) -> Result<CommandOutput, CliError> {
     if let Some(authorizer) = admission {
         status["observation_coverage"] =
             observation_coverage(&config.database_path, authorizer.authorized_profiles());
-        return finalize_ordinary_query(status, &authorizer);
+        return finalize_ordinary_query_with_format("status", status, &authorizer, format);
     }
     crate::authorization::verify_config_source(&config)?;
-    Ok(CommandOutput { value: status })
+    Ok(CommandOutput::formatted("status", status, format))
 }
 
 fn observation_coverage(database: &Path, profiles: &[crate::profile::Profile]) -> Value {
@@ -2602,7 +2740,13 @@ fn observation_coverage(database: &Path, profiles: &[crate::profile::Profile]) -
 }
 
 fn execute_doctor(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--config", "--profile"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &["--database", "--config", "--profile", "--format"],
+        &[],
+        &[],
+    )?;
+    let format = parse_output_format(&options)?;
     if options.one("--config").is_none() && options.one("--profile").is_some() {
         return Err(CliError::Usage("doctor --profile requires --config".into()));
     }
@@ -2632,13 +2776,28 @@ fn execute_doctor(args: &[String]) -> Result<CommandOutput, CliError> {
             value["status"] = json!("degraded");
         }
         value["observation_coverage"] = coverage;
-        return finalize_ordinary_query(value, &authorizer);
+        return finalize_ordinary_query_with_format("doctor", value, &authorizer, format);
     }
-    Ok(CommandOutput { value })
+    Ok(CommandOutput::formatted("doctor", value, format))
 }
 
 fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
-    let options = parse_options(args, &["--database", "--config", "--profile"], &[], &[])?;
+    let options = parse_options(
+        args,
+        &["--database", "--config", "--profile", "--limit", "--format"],
+        &["--domain"],
+        &[],
+    )?;
+    let format = parse_output_format(&options)?;
+    let domains = options
+        .many("--domain")
+        .map(crate::computer_map::parse_domains)
+        .transpose()
+        .map_err(CliError::Usage)?;
+    let limit_per_collection = options
+        .one("--limit")
+        .map(parse_collection_limit)
+        .transpose()?;
     let config_path = options.one_path("--config");
     let db_override = options.one_path("--database");
     let cfg = load_observer_config(
@@ -2653,12 +2812,14 @@ fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
     })?;
     let database = cfg.database_path.clone();
     let authorizer = authorize_ordinary_query(&cfg, options.one("--profile"))?;
-    let inventory = crate::doctor::get_inventory_with_profiles(
-        &database,
-        Some(authorizer.authorized_profiles()),
-    )
-    .map_err(|_| CliError::Usage("inventory evidence read rejected".to_owned()))?;
-    finalize_ordinary_query(inventory, &authorizer)
+    let map_options = crate::computer_map::ComputerMapOptions {
+        domains,
+        limit_per_collection,
+        profiles: Some(authorizer.authorized_profiles().to_vec()),
+    };
+    let inventory = crate::doctor::get_inventory_with_options(&database, &map_options)
+        .map_err(|_| CliError::Usage("inventory evidence read rejected".to_owned()))?;
+    finalize_ordinary_query_with_format("inventory", inventory, &authorizer, format)
 }
 
 fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2687,7 +2848,7 @@ fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
     let res = crate::doctor::backup_database(&database, &destination, allow_replace)
         .map_err(|e| CliError::Usage(format!("backup failed: {e}")))?;
 
-    Ok(CommandOutput { value: res })
+    Ok(CommandOutput::json(res))
 }
 
 fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2718,7 +2879,7 @@ fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
     let res = crate::doctor::restore_database(&backup_path, &database, allow_replace)
         .map_err(|e| CliError::Usage(format!("restore failed: {e}")))?;
 
-    Ok(CommandOutput { value: res })
+    Ok(CommandOutput::json(res))
 }
 
 fn validate_target_pid(pid: i32) -> Result<(), CliError> {
@@ -2797,7 +2958,7 @@ fn execute_pause(args: &[String]) -> Result<CommandOutput, CliError> {
     let val = crate::control_server::send_control_command(&sock, "pause")
         .map_err(|err| CliError::Usage(format!("failed to pause via control socket: {err}")))?;
     OBSERVE_PAUSED.store(true, Ordering::Release);
-    Ok(CommandOutput { value: val })
+    Ok(CommandOutput::json(val))
 }
 
 fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2812,7 +2973,7 @@ fn execute_resume(args: &[String]) -> Result<CommandOutput, CliError> {
     let val = crate::control_server::send_control_command(&sock, "resume")
         .map_err(|err| CliError::Usage(format!("failed to resume via control socket: {err}")))?;
     OBSERVE_PAUSED.store(false, Ordering::Release);
-    Ok(CommandOutput { value: val })
+    Ok(CommandOutput::json(val))
 }
 
 fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
@@ -2905,6 +3066,7 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
     }
 
     Ok(CommandOutput {
+        rendered_text: None,
         value: json!({
             "status": "purged",
             "database": database_path.to_string_lossy(),
@@ -2919,10 +3081,10 @@ fn usage() -> String {
 statememoryd scan [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd reconcile [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--project-metadata PATH] [--observed-at RFC3339] [--mise-executable PATH] [--context-snapshot PATH] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd reconstruct-apt [--config PATH] [--database PATH] [--apt-dir PATH | --apt-log PATH ...] [--utc-offset OFFSET] [--history-start RFC3339] [--recorded-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
-statememoryd history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
-statememoryd v2-history [--database PATH] [--config PATH] [--profile LIST] --summary\n  \
+statememoryd history [--database PATH] [--config PATH] [--profile LIST] (--summary | --events [--since RFC3339] [--until RFC3339] [--limit N] [--project NAME] [--include-global-context]) [--format json|text]\n  \
+statememoryd v2-history [--database PATH] [--config PATH] [--profile LIST] (--summary | --events [--since RFC3339] [--until RFC3339] [--limit N] [--project NAME] [--include-global-context]) [--format json|text]\n  \
 statememoryd historical-inspect [--config PATH] [--database PATH] (--scope LIST | --unresolved | --all) [--surface summary|v2-summary|computer-map|events|states] [--limit N] [--audit-log PATH]\n  \
-statememoryd computer-map [--database PATH] [--config PATH] [--profile LIST]\n  \
+statememoryd computer-map [--database PATH] [--config PATH] [--profile LIST] [--domain LIST] [--limit N] [--format json|text]\n  \
 statememoryd evidence-preview [--config PATH] [--profile LIST]\n  \
 statememoryd core-preview [--config PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd core-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
@@ -2932,18 +3094,18 @@ statememoryd toolchain-preview [--config PATH] [--database PATH] [--mise-executa
 statememoryd toolchain-scan [--config PATH] [--database PATH] [--observed-at RFC3339] [--mise-executable PATH] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
 statememoryd context-preview [--config PATH] [--context-snapshot PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd context-scan [--config PATH] [--database PATH] [--context-snapshot PATH] [--observed-at RFC3339] [--profile LIST] [--dry-run] [--acknowledge-privacy]\n  \
-statememoryd project-checkpoint --project NAME [--config PATH] [--profile LIST] [--database PATH] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest | --list [--limit N])\n  \
+statememoryd project-checkpoint --project NAME [--config PATH] [--profile LIST] [--database PATH] [--format json|text] (--success-source explicit-user|build-passed|tests-passed|build-and-tests-passed [--observed-at RFC3339] | --latest | --diff-latest | --list [--limit N])\n  \
 statememoryd project-outcome --project NAME --kind build|tests --status failed|degraded --source LABEL [--config PATH] [--profile LIST] [--database PATH] [--observed-at RFC3339]\n  \
-statememoryd project-incidents --project NAME [--config PATH] [--profile LIST] [--database PATH] [--limit N]\n  \
-statememoryd project-diagnose --project NAME [--config PATH] [--profile LIST] [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N]\n  \
+statememoryd project-incidents --project NAME [--config PATH] [--profile LIST] [--database PATH] [--limit N] [--format json|text]\n  \
+statememoryd project-diagnose --project NAME [--config PATH] [--profile LIST] [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N] [--format json|text]\n  \
 statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH] [--profile LIST] [--acknowledge-privacy]\n  \
 statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  \
 statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
 statememoryd vault-init [--vault PATH] [--config PATH]\n  \
 statememoryd version\n  \
-statememoryd status [--config PATH] [--database PATH] [--coverage [--profile LIST]]\n  \
-statememoryd doctor [--database PATH] [--config PATH [--profile LIST]]\n  \
-statememoryd inventory [--database PATH] [--config PATH] [--profile LIST]\n  \
+statememoryd status [--config PATH] [--database PATH] [--coverage [--profile LIST]] [--format json|text]\n  \
+statememoryd doctor [--database PATH] [--config PATH [--profile LIST]] [--format json|text]\n  \
+statememoryd inventory [--database PATH] [--config PATH] [--profile LIST] [--domain LIST] [--limit N] [--format json|text]\n  \
 statememoryd backup [--database PATH] [--destination PATH]\n  \
 statememoryd restore --backup-path PATH [--database PATH]\n  \
 statememoryd pause [--pid PID]\n  \

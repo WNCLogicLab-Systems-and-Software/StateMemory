@@ -9,11 +9,18 @@ fn main() {
 
     match cli::execute(&arguments) {
         Ok(output) => {
-            println!(
-                "{}",
-                serde_json::to_string(&output.value)
-                    .expect("StateMemory command output must serialize")
-            );
+            if let Some(text) = output.rendered_text {
+                print!("{text}");
+                if !text.ends_with('\n') {
+                    println!();
+                }
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string(&output.value)
+                        .expect("StateMemory command output must serialize")
+                );
+            }
         }
         Err(error) => {
             eprintln!("statememoryd: {error}");

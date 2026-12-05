@@ -749,7 +749,7 @@ fn list_v2_diagnostic_events(
     Ok(out)
 }
 
-fn diagnostic_field_allowed(field: &str) -> bool {
+pub(crate) fn diagnostic_field_allowed(field: &str) -> bool {
     field.len() <= 64
         && matches!(
             field,

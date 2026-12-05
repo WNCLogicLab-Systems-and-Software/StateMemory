@@ -688,3 +688,20 @@ and thus lacked ordinary consent. It now supplies explicit synthetic Core consen
 the existing total-zero assertion is preserved and an explicit no-V2-table
 assertion strengthens its original schema nonmutation purpose. The failed receipt
 is retained; later full qualification must establish the final result.
+
+## 03C-02B Owner Acceptance (Baseline for 03C-03)
+
+- **Accepted commit:** `2754c924cfb96418a631729554bb97b65cef4304`
+- **Accepted tree:** `c08b7c02700428f877d03172cb5784feeacb3199`
+- **Disposition:** Accepted with documented limitations (authorization via owner forwarding of Assignment `03C-03`; 63 PASS, 0 FAIL, 0 SKIP across both full verifiers, 731 primary Rust executions, 156 Python tests + 5 subtests, 150 named regressions, 40 authorization repetitions, 353 archive checksums, 331 packaged evidence hashes verified; historical qualification records remain unmodified).
+
+## 03C-03 — Human-Readable Standalone CLI and Bounded Evidence Queries
+
+Implemented and natively verified the authorized 03C-03 standalone developer-usability scope:
+
+- Added opt-in `--format json|text` across `project-diagnose`, `project-incidents`, `doctor`, `status`, `computer-map`, `inventory`, `project-checkpoint`, `history`, and `v2-history`, preserving existing default JSON outputs unchanged and rendering text strictly after admission and TOCTOU policy revalidation (`CommandOutput::rendered_text` + `v2/src/cli_format.rs`).
+- Added terminal-safe escaping (`sanitize_terminal_text`) across C0/DEL/C1, bidi overrides/isolates, and Unicode line/paragraph separators without mutating SQLite rows or JSON payloads, alongside non-causal (`causation: not-inferred`) diagnostic framing and `Suggested Next Inspections`.
+- Implemented bounded ordinary timelines (`history --events` / `v2-history --events`, `v2/src/timeline.rs`) with `--since`, `--until`, `--limit` (`1..=200`, default `50`), exact `--project` scoping before `LIMIT`, optional `--include-global-context`, `sm_time` DESC + `id DESC` ordering, pre-decode schema-4 attribution filtering, allowlisted projections, `512 KiB` response cap, conflict rejection, and read-only missing-table safety.
+- Implemented `--domain` (pre-decode domain & profile exclusion) and `--limit` (`1..=500`, project-scoped collection alignment, `64`-entry nested ref cap with `relationships_truncated`, `ai.toolchain-summary` `partial: true`, `bounds` metadata when bounded, `8 MiB` serialized cap) for `computer-map` and `inventory`.
+- Contract documented in `docs/v2/CLI_PRESENTATION_AND_QUERIES_03C03_CONTRACT.md`; accepted via 30-control native acceptance test suite (`v2/tests/cli_presentation_and_queries_03c03.rs`).
+

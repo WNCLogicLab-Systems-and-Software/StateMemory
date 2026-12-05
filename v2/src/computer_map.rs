@@ -7,10 +7,49 @@ use crate::storage::{
 use crate::v2_storage::{list_ordinary_v2_coverage, list_ordinary_v2_states};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub const VALID_DOMAINS: &[&str] = &[
+    "core",
+    "desktop",
+    "artifacts",
+    "development",
+    "gaming",
+    "ai",
+];
+pub const MAX_COLLECTION_LIMIT: usize = 500;
+pub const MAX_RELATIONSHIP_REFS_PER_ITEM: usize = 64;
+pub const MAX_COMPUTER_MAP_BYTES: usize = 8 * 1024 * 1024;
+
+pub fn parse_domains(raw: &[String]) -> Result<Vec<String>, String> {
+    if raw.is_empty() {
+        return Err("computer-map --domain must not be empty".to_owned());
+    }
+    let mut selected = BTreeSet::new();
+    for entry in raw {
+        if entry.trim().is_empty() {
+            return Err("computer-map --domain must not be empty".to_owned());
+        }
+        for token in entry.split(',') {
+            let domain = token.trim();
+            if domain.is_empty() {
+                return Err("computer-map --domain must not contain empty tokens".to_owned());
+            }
+            if !VALID_DOMAINS.contains(&domain) {
+                return Err(format!("unsupported computer-map domain: {domain}"));
+            }
+            selected.insert(domain);
+        }
+    }
+    Ok(VALID_DOMAINS
+        .iter()
+        .filter(|domain| selected.contains(**domain))
+        .map(|domain| (*domain).to_owned())
+        .collect())
+}
 
 const AI_V2_COVERAGE: &[&str] = &[
     "context-bjarki",
@@ -40,10 +79,81 @@ pub fn build_computer_map(database_path: &Path) -> Result<Value, StorageError> {
     build_computer_map_with_options(database_path, &ComputerMapOptions::default())
 }
 
+fn count_toolchain_state_types(
+    database_path: &Path,
+    ordinary: bool,
+) -> Result<BTreeMap<String, usize>, StorageError> {
+    let connection = open_database_read_only(database_path)?;
+    let has_attr =
+        crate::storage::table_has_column(&connection, "v2_states", "attribution_status")?;
+    let sql = if ordinary && has_attr {
+        "SELECT state_type, COUNT(*) FROM v2_states
+         WHERE attribution_status = 'resolved'
+           AND attribution_profile = 'developer'
+           AND substr(state_type, 1, 20) = 'developer-toolchain-'
+         GROUP BY state_type"
+    } else {
+        "SELECT state_type, COUNT(*) FROM v2_states
+         WHERE substr(state_type, 1, 20) = 'developer-toolchain-'
+         GROUP BY state_type"
+    };
+    let mut stmt = connection.prepare(sql)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        let (state_type, count) = row?;
+        if count > 0 {
+            counts.insert(state_type, count as usize);
+        }
+    }
+    Ok(counts)
+}
+
+fn domain_allowed_by_profiles(name: &str, requested_profiles: Option<&[Profile]>) -> bool {
+    let Some(requested_profiles) = requested_profiles else {
+        return true;
+    };
+    match name {
+        "core" => requested_profiles.contains(&Profile::Core),
+        "development" => requested_profiles.contains(&Profile::Developer),
+        "gaming" => requested_profiles.contains(&Profile::Gaming),
+        "ai" => requested_profiles.contains(&Profile::Ai),
+        "desktop" => requested_profiles.contains(&Profile::PersonalDesktop),
+        "artifacts" => {
+            requested_profiles.contains(&Profile::Developer)
+                || requested_profiles.contains(&Profile::Work)
+        }
+        _ => false,
+    }
+}
+
 pub fn build_computer_map_with_options(
     database_path: &Path,
     options: &ComputerMapOptions,
 ) -> Result<Value, StorageError> {
+    if let Some(limit) = options.limit_per_collection {
+        if limit == 0 || limit > MAX_COLLECTION_LIMIT {
+            return Err(StorageError::Invalid(
+                "computer-map --limit must be between 1 and 500",
+            ));
+        }
+    }
+    if let Some(requested_domains) = options.domains.as_ref() {
+        if requested_domains.is_empty() {
+            return Err(StorageError::Invalid(
+                "computer-map --domain must not be empty",
+            ));
+        }
+        for domain in requested_domains {
+            if !VALID_DOMAINS.contains(&domain.as_str()) {
+                return Err(StorageError::Invalid("unsupported computer-map domain"));
+            }
+        }
+    }
+
+    let is_bounded = options.domains.is_some() || options.limit_per_collection.is_some();
     let active_profiles = options.profiles.as_deref();
     let ai_enabled = active_profiles
         .map(|p| p.contains(&Profile::Ai))
@@ -55,38 +165,115 @@ pub fn build_computer_map_with_options(
         .map(|p| p.contains(&Profile::PersonalDesktop))
         .unwrap_or(true);
 
-    let v1_states = list_observed_state_records_with_profiles(database_path, active_profiles)?;
-    let v1_coverage_all = list_collector_coverage_with_profiles(database_path, active_profiles)?;
-    let v1_coverage: Vec<_> = v1_coverage_all
-        .into_iter()
-        .filter(|(_, attr)| {
-            active_profiles
-                .map(|p| attr.is_visible_in_ordinary_view(p))
+    let domain_selected = |name: &str| -> bool {
+        domain_allowed_by_profiles(name, active_profiles)
+            && options
+                .domains
+                .as_ref()
+                .map(|req| req.iter().any(|d| d == name))
                 .unwrap_or(true)
-        })
-        .map(|(record, _)| record)
-        .collect();
+    };
+    let need_core = domain_selected("core");
+    let need_desktop = domain_selected("desktop");
+    let need_dev = domain_selected("development");
+    let need_gaming = domain_selected("gaming");
+    let need_ai = domain_selected("ai");
+    let need_any_v2 = need_core || need_desktop || need_dev || need_gaming || need_ai;
 
-    let has_v2_states = table_exists(database_path, "v2_states")?;
-    let has_v2_coverage = table_exists(database_path, "v2_collector_coverage")?;
+    let (v1_states, v1_coverage) = if need_dev {
+        let states = list_observed_state_records_with_profiles(database_path, active_profiles)?;
+        let coverage = list_collector_coverage_with_profiles(database_path, active_profiles)?
+            .into_iter()
+            .filter(|(_, attr)| {
+                active_profiles
+                    .map(|p| attr.is_visible_in_ordinary_view(p))
+                    .unwrap_or(true)
+            })
+            .map(|(record, _)| record)
+            .collect();
+        (states, coverage)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let has_v2_states = need_any_v2 && table_exists(database_path, "v2_states")?;
+    let has_v2_coverage = need_any_v2 && table_exists(database_path, "v2_collector_coverage")?;
+
+    let state_type_for_domains = |state_type: &str| -> bool {
+        if state_type == "context-bjarki"
+            || state_type.starts_with("context-")
+            || state_type.starts_with("personal-desktop-")
+            || state_type.starts_with("desktop-")
+        {
+            return need_desktop
+                || (state_type == "context-bjarki" && need_ai && ai_enabled && desktop_enabled);
+        }
+        if state_type.starts_with("gaming-") || Profile::Gaming.matches_state_type(state_type) {
+            return need_gaming;
+        }
+        if state_type.starts_with("ai-") || Profile::Ai.matches_state_type(state_type) {
+            return need_ai;
+        }
+        if state_type.starts_with("core-") || Profile::Core.matches_state_type(state_type) {
+            return need_core;
+        }
+        if state_type.starts_with("developer-") || Profile::Developer.matches_state_type(state_type)
+        {
+            return need_dev;
+        }
+        false
+    };
+    let domain_state_filter: Option<&dyn Fn(&str) -> bool> = if options.domains.is_some() {
+        Some(&state_type_for_domains)
+    } else {
+        None
+    };
+
+    let narrowed_v2_profiles: Option<Vec<Profile>> = active_profiles.map(|profs| {
+        if options.domains.is_none() {
+            return profs.to_vec();
+        }
+        profs
+            .iter()
+            .copied()
+            .filter(|profile| match profile {
+                Profile::Core => need_core,
+                Profile::PersonalDesktop => need_desktop || need_ai,
+                Profile::Developer => need_dev,
+                Profile::Ai => need_ai,
+                Profile::Gaming => need_gaming,
+                Profile::Work => false,
+            })
+            .collect()
+    });
 
     let scoped_v2 = if has_v2_states {
-        active_profiles
-            .map(|p| crate::v2_storage::scoped_projection_records(database_path, p))
-            .transpose()?
+        match narrowed_v2_profiles.as_deref() {
+            Some([]) => None,
+            Some(profs) => Some(crate::v2_storage::scoped_projection_records_filtered(
+                database_path,
+                profs,
+                domain_state_filter,
+            )?),
+            None => None,
+        }
     } else {
         None
     };
     let v2_states = if let Some(records) = scoped_v2.as_ref() {
         records.states.clone()
-    } else if has_v2_states {
-        list_ordinary_v2_states(database_path)?
+    } else if has_v2_states && narrowed_v2_profiles.is_none() {
+        if let Some(filter) = domain_state_filter {
+            crate::v2_storage::list_ordinary_v2_states_for_domains(database_path, filter)?
+        } else {
+            list_ordinary_v2_states(database_path)?
+        }
     } else {
         Vec::new()
     };
     let v2_coverage: Vec<_> = if let Some(records) = scoped_v2 {
         records.coverage
-    } else if has_v2_coverage {
+    } else if has_v2_coverage && narrowed_v2_profiles.is_none() {
         list_ordinary_v2_coverage(database_path)?
             .into_iter()
             .filter(|record| {
@@ -104,36 +291,18 @@ pub fn build_computer_map_with_options(
     let mut development_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut ai_collections = BTreeMap::<String, Vec<Value>>::new();
     let mut gaming_collections = BTreeMap::<String, Vec<Value>>::new();
-    let mut toolchain_counts = BTreeMap::<String, usize>::new();
+    let mut toolchain_counts = if has_v2_states && need_ai && ai_enabled && dev_enabled && !need_dev
+    {
+        count_toolchain_state_types(database_path, active_profiles.is_some())?
+    } else {
+        BTreeMap::<String, usize>::new()
+    };
 
     for record in v2_states {
         if let Some(profs) = active_profiles {
             if !record.attribution.is_visible_in_ordinary_view(profs) {
                 continue;
             }
-        }
-        let item = json!({
-            "subject": record.subject,
-            "observed_at": record.observed_at,
-            "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
-        });
-
-        if record.state_type == "context-bjarki"
-            || record.state_type.starts_with("context-")
-            || record.state_type.starts_with("personal-desktop-")
-            || record.state_type.starts_with("desktop-")
-        {
-            if record.state_type == "context-bjarki" && ai_enabled && desktop_enabled {
-                ai_collections
-                    .entry("context".to_owned())
-                    .or_default()
-                    .push(context_map_summary(&item));
-            }
-            desktop_collections
-                .entry(record.state_type)
-                .or_default()
-                .push(item);
-            continue;
         }
 
         if record.state_type.starts_with("developer-toolchain-") {
@@ -142,53 +311,111 @@ pub fn build_computer_map_with_options(
                 .or_default() += 1;
         }
 
+        if record.state_type == "context-bjarki"
+            || record.state_type.starts_with("context-")
+            || record.state_type.starts_with("personal-desktop-")
+            || record.state_type.starts_with("desktop-")
+        {
+            if !need_desktop
+                && !(record.state_type == "context-bjarki"
+                    && need_ai
+                    && ai_enabled
+                    && desktop_enabled)
+            {
+                continue;
+            }
+            let item = json!({
+                "subject": record.subject,
+                "observed_at": record.observed_at,
+                "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
+            });
+            if record.state_type == "context-bjarki" && need_ai && ai_enabled && desktop_enabled {
+                ai_collections
+                    .entry("context".to_owned())
+                    .or_default()
+                    .push(context_map_summary(&item));
+            }
+            if need_desktop {
+                desktop_collections
+                    .entry(record.state_type)
+                    .or_default()
+                    .push(item);
+            }
+            continue;
+        }
+
         if record.state_type.starts_with("gaming-")
             || Profile::Gaming.matches_state_type(&record.state_type)
         {
-            gaming_collections
-                .entry(record.state_type)
-                .or_default()
-                .push(item);
+            if need_gaming {
+                gaming_collections
+                    .entry(record.state_type.clone())
+                    .or_default()
+                    .push(json!({
+                        "subject": record.subject,
+                        "observed_at": record.observed_at,
+                        "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
+                    }));
+            }
             continue;
         }
 
         if record.state_type.starts_with("ai-")
             || Profile::Ai.matches_state_type(&record.state_type)
         {
-            ai_collections
-                .entry(record.state_type)
-                .or_default()
-                .push(item);
+            if need_ai {
+                ai_collections
+                    .entry(record.state_type.clone())
+                    .or_default()
+                    .push(json!({
+                        "subject": record.subject,
+                        "observed_at": record.observed_at,
+                        "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
+                    }));
+            }
             continue;
         }
 
         if record.state_type.starts_with("core-")
             || Profile::Core.matches_state_type(&record.state_type)
         {
-            core_collections
-                .entry(record.state_type)
-                .or_default()
-                .push(item);
-        } else if record.state_type.starts_with("developer-")
-            || Profile::Developer.matches_state_type(&record.state_type)
+            if need_core {
+                core_collections
+                    .entry(record.state_type.clone())
+                    .or_default()
+                    .push(json!({
+                        "subject": record.subject,
+                        "observed_at": record.observed_at,
+                        "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
+                    }));
+            }
+            continue;
+        }
+        if need_dev
+            && (record.state_type.starts_with("developer-")
+                || Profile::Developer.matches_state_type(&record.state_type))
         {
             development_collections
-                .entry(record.state_type)
+                .entry(record.state_type.clone())
                 .or_default()
-                .push(item);
+                .push(json!({
+                    "subject": record.subject,
+                    "observed_at": record.observed_at,
+                    "state": crate::command_failure_projection::project_state(&record.state_type, record.state),
+                }));
         }
     }
 
-    if ai_enabled && dev_enabled && !toolchain_counts.is_empty() {
-        ai_collections.insert(
-            "toolchain-summary".to_owned(),
-            vec![json!({
-                "state_type_counts": toolchain_counts,
-            })],
-        );
+    if need_ai && ai_enabled && dev_enabled && !toolchain_counts.is_empty() {
+        let mut summary = serde_json::Map::new();
+        summary.insert("state_type_counts".to_owned(), json!(toolchain_counts));
+        if options.limit_per_collection.is_some() {
+            summary.insert("partial".to_owned(), Value::Bool(true));
+        }
+        ai_collections.insert("toolchain-summary".to_owned(), vec![Value::Object(summary)]);
     }
 
-    if ai_enabled {
+    if need_ai && ai_enabled {
         let bear = build_bear_presentation(database_path, 50)?;
         if bear.active_profile.is_some()
             || !bear.service_health.is_empty()
@@ -227,11 +454,51 @@ pub fn build_computer_map_with_options(
         }
     }
 
-    sort_collections(&mut core_collections, options.limit_per_collection);
-    sort_collections(&mut desktop_collections, options.limit_per_collection);
-    sort_collections(&mut development_collections, options.limit_per_collection);
-    sort_collections(&mut ai_collections, options.limit_per_collection);
-    sort_collections(&mut gaming_collections, options.limit_per_collection);
+    let mut truncated_collections = BTreeSet::new();
+    sort_and_bound_collections(
+        "core",
+        &mut core_collections,
+        options.limit_per_collection,
+        is_bounded,
+        &mut truncated_collections,
+    );
+    sort_and_bound_collections(
+        "desktop",
+        &mut desktop_collections,
+        options.limit_per_collection,
+        is_bounded,
+        &mut truncated_collections,
+    );
+    sort_and_bound_collections(
+        "development",
+        &mut development_collections,
+        options.limit_per_collection,
+        is_bounded,
+        &mut truncated_collections,
+    );
+    sort_and_bound_collections(
+        "ai",
+        &mut ai_collections,
+        options.limit_per_collection,
+        is_bounded,
+        &mut truncated_collections,
+    );
+    sort_and_bound_collections(
+        "gaming",
+        &mut gaming_collections,
+        options.limit_per_collection,
+        is_bounded,
+        &mut truncated_collections,
+    );
+    if is_bounded && !truncated_collections.is_empty() {
+        if let Some(items) = ai_collections.get_mut("toolchain-summary") {
+            for item in items {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("partial".to_owned(), Value::Bool(true));
+                }
+            }
+        }
+    }
 
     let core_coverage = v2_coverage
         .iter()
@@ -408,37 +675,44 @@ pub fn build_computer_map_with_options(
 
     let mut domains_value = serde_json::Map::new();
     for (name, domain_val) in all_domains {
-        if let Some(requested_profiles) = options.profiles.as_ref() {
-            let allowed = match name {
-                "core" => requested_profiles.contains(&Profile::Core),
-                "development" => requested_profiles.contains(&Profile::Developer),
-                "gaming" => requested_profiles.contains(&Profile::Gaming),
-                "ai" => requested_profiles.contains(&Profile::Ai),
-                "desktop" => requested_profiles.contains(&Profile::PersonalDesktop),
-                "artifacts" => {
-                    requested_profiles.contains(&Profile::Developer)
-                        || requested_profiles.contains(&Profile::Work)
-                }
-                _ => false,
-            };
-            if !allowed {
-                continue;
-            }
-        }
-        if let Some(requested) = options.domains.as_ref() {
-            if !requested.iter().any(|d| d == name) {
-                continue;
-            }
+        if !domain_selected(name) {
+            continue;
         }
         domains_value.insert(name.to_owned(), domain_val);
     }
 
-    Ok(json!({
-        "protocol": "logiclab-statememory-computer-map",
-        "schema_version": 1,
-        "authority": "observation-only",
-        "domains": Value::Object(domains_value)
-    }))
+    let mut root = serde_json::Map::new();
+    root.insert(
+        "protocol".to_owned(),
+        Value::String("logiclab-statememory-computer-map".to_owned()),
+    );
+    root.insert("schema_version".to_owned(), json!(1));
+    root.insert(
+        "authority".to_owned(),
+        Value::String("observation-only".to_owned()),
+    );
+    root.insert("domains".to_owned(), Value::Object(domains_value));
+    if is_bounded {
+        let truncated_list: Vec<String> = truncated_collections.into_iter().collect();
+        root.insert(
+            "bounds".to_owned(),
+            json!({
+                "domains": options.domains,
+                "limit": options.limit_per_collection,
+                "max_relationship_refs_per_item": MAX_RELATIONSHIP_REFS_PER_ITEM,
+                "truncated": !truncated_list.is_empty(),
+                "truncated_collections": truncated_list,
+            }),
+        );
+    }
+
+    let result = Value::Object(root);
+    if serde_json::to_vec(&result)?.len() > MAX_COMPUTER_MAP_BYTES {
+        return Err(StorageError::Invalid(
+            "computer-map serialized output exceeded 8 MiB limit",
+        ));
+    }
+    Ok(result)
 }
 
 fn context_map_summary(item: &Value) -> Value {
@@ -509,7 +783,57 @@ where
     }
 }
 
-fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>, limit: Option<usize>) {
+fn project_scoped_item_id(col_name: &str, item: &Value) -> Option<String> {
+    if let Some(subject) = item.get("subject").and_then(Value::as_str) {
+        if let Some(proj) = subject.strip_prefix("developer-project:") {
+            return Some(proj.to_owned());
+        }
+        if col_name == "v1-project_environment" || col_name == "v1-project" {
+            return Some(subject.to_owned());
+        }
+    }
+    item.pointer("/state/project_id")
+        .and_then(Value::as_str)
+        .or_else(|| item.pointer("/state/project").and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+}
+
+fn cap_nested_arrays(value: &mut Value, max_refs: usize, depth_remaining: usize) -> bool {
+    if depth_remaining == 0 {
+        return false;
+    }
+    let mut truncated = false;
+    match value {
+        Value::Array(items) => {
+            if items.len() > max_refs {
+                items.truncate(max_refs);
+                truncated = true;
+            }
+            for item in items.iter_mut() {
+                if cap_nested_arrays(item, max_refs, depth_remaining - 1) {
+                    truncated = true;
+                }
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                if cap_nested_arrays(val, max_refs, depth_remaining - 1) {
+                    truncated = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    truncated
+}
+
+fn sort_and_bound_collections(
+    domain_name: &str,
+    collections: &mut BTreeMap<String, Vec<Value>>,
+    limit: Option<usize>,
+    cap_nested: bool,
+    truncated_collections: &mut BTreeSet<String>,
+) {
     for values in collections.values_mut() {
         values.sort_by(|left, right| {
             let left_subject = left
@@ -522,8 +846,68 @@ fn sort_collections(collections: &mut BTreeMap<String, Vec<Value>>, limit: Optio
                 .unwrap_or_default();
             left_subject.cmp(right_subject)
         });
+    }
+
+    let selected_projects: Option<BTreeSet<String>> = if domain_name == "development" {
         if let Some(limit) = limit {
-            values.truncate(limit);
+            if let Some(projects) = collections.get_mut("v1-project") {
+                if !projects.is_empty() {
+                    if projects.len() > limit {
+                        projects.truncate(limit);
+                        truncated_collections.insert("development.v1-project".to_owned());
+                    }
+                    Some(
+                        projects
+                            .iter()
+                            .filter_map(|item| item.get("subject").and_then(Value::as_str))
+                            .map(ToOwned::to_owned)
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    for (col_name, values) in collections.iter_mut() {
+        if let Some(selected) = selected_projects.as_ref() {
+            if col_name != "v1-project" {
+                let before = values.len();
+                values.retain(|item| match project_scoped_item_id(col_name, item) {
+                    Some(proj_id) => selected.contains(&proj_id),
+                    None => true,
+                });
+                if values.len() < before {
+                    truncated_collections.insert(format!("{domain_name}.{col_name}"));
+                }
+            }
+        }
+        if let Some(limit) = limit {
+            if values.len() > limit {
+                values.truncate(limit);
+                truncated_collections.insert(format!("{domain_name}.{col_name}"));
+            }
+        }
+        if cap_nested {
+            for item in values.iter_mut() {
+                let nested_hit = item
+                    .get_mut("state")
+                    .map(|state| cap_nested_arrays(state, MAX_RELATIONSHIP_REFS_PER_ITEM, 8))
+                    .unwrap_or(false);
+                if nested_hit {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("relationships_truncated".to_owned(), Value::Bool(true));
+                    }
+                    truncated_collections.insert(format!("{domain_name}.{col_name}"));
+                }
+            }
         }
     }
 }
