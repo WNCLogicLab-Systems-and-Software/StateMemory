@@ -1,5 +1,6 @@
 use crate::storage::{
-    get_observed_state_conn, put_observed_state_conn, record_event_conn, NewEvent, StorageError,
+    get_observed_state_conn, open_database_read_write, put_observed_state_conn, record_event_conn,
+    NewEvent, StorageError,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Map, Value};
@@ -25,7 +26,7 @@ pub fn record_observation(
     source: &str,
     ignored_fields: &[&str],
 ) -> Result<ObservationResult, StorageError> {
-    let mut connection = Connection::open(database_path)?;
+    let mut connection = open_database_read_write(database_path)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = record_observation_tx(
         &tx,

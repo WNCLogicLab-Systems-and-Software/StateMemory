@@ -1,15 +1,17 @@
 use crate::storage::{
     current_revision, get_developer_observed_state, list_developer_observed_states,
-    open_database_read_only, StorageError,
+    open_database_read_only, open_database_read_write, StorageError,
 };
 use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
     validate_v2_timestamp_text,
 };
 use crate::v2_storage::{
-    initialize_v2_extension, record_v2_event, v2_current_revision, NewV2Event,
+    initialize_v2_extension, record_v2_event_conn, v2_current_revision, NewV2Event,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -179,8 +181,9 @@ pub fn record_project_checkpoint(
     );
 
     let attr = crate::attribution::classify_v2_checkpoint("project");
-    let connection = Connection::open(database_path)?;
-    let inserted = connection.execute(
+    let mut connection = open_database_read_write(database_path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let inserted = tx.execute(
         "
         INSERT INTO v2_checkpoints (
             checkpoint_id, checkpoint_type, subject, observed_at, status,
@@ -204,6 +207,8 @@ pub fn record_project_checkpoint(
     )? > 0;
 
     if !inserted {
+        tx.commit()?;
+        drop(connection);
         return get_project_checkpoint(database_path, &checkpoint_id)?.ok_or(
             CheckpointError::Invalid("checkpoint conflict did not resolve to durable row"),
         );
@@ -218,8 +223,8 @@ pub fn record_project_checkpoint(
         "baseline_v2_revision": v2_revision,
         "evidence_hash": evidence_hash,
     });
-    record_v2_event(
-        database_path,
+    record_v2_event_conn(
+        &tx,
         NewV2Event {
             occurred_at: request.observed_at,
             recorded_at: request.observed_at,
@@ -233,6 +238,8 @@ pub fn record_project_checkpoint(
             details: None,
         },
     )?;
+    tx.commit()?;
+    drop(connection);
 
     get_project_checkpoint(database_path, &checkpoint_id)?.ok_or(CheckpointError::Invalid(
         "checkpoint insert completed without durable row",

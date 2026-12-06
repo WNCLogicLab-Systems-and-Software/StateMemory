@@ -705,3 +705,20 @@ Implemented and natively verified the authorized 03C-03 standalone developer-usa
 - Implemented `--domain` (pre-decode domain & profile exclusion) and `--limit` (`1..=500`, project-scoped collection alignment, `64`-entry nested ref cap with `relationships_truncated`, `ai.toolchain-summary` `partial: true`, `bounds` metadata when bounded, `8 MiB` serialized cap) for `computer-map` and `inventory`.
 - Contract documented in `docs/v2/CLI_PRESENTATION_AND_QUERIES_03C03_CONTRACT.md`; accepted via 30-control native acceptance test suite (`v2/tests/cli_presentation_and_queries_03c03.rs`).
 
+## 03C-06-C1 Owner Acceptance (Baseline for Assignment 04)
+
+- **Accepted commit:** `3720b164f8942baeffa480b54f66f791a3c886ef`
+- **Accepted tree:** `c20b7a88abfc9f16ed65baf7329a8058fa7e07c1`
+- **Parent commit:** `59a28ac7e22b76249b62ea69a2834bee04ed4924`
+- **Disposition:** Accepted baseline for Assignment 04 (`SM04-ANTIGRAVITY-01`); historical qualification records remain unmodified.
+
+## Assignment 04 — Database Lifecycle, Integrity, Backup and Recovery
+
+Completed Assignment 04 (`SM04-ANTIGRAVITY-01`) implementation and native 30-control verification (`04-01` through `04-29` in `v2/tests/database_lifecycle_04.rs`, plus `04-30` full verifier and authorization qualification):
+
+- Hardened V1/V2 initialization and open gates (`v2/src/storage.rs`, `v2/src/v2_storage.rs`): non-symlink ancestor/leaf and regular-file/ownership checks, `"SQLite format 3\0"` header verification via `O_NOFOLLOW`, `TransactionBehavior::Immediate` schema admission with duplicate/partial/non-positive/future marker rejection, and `open_database_vacuum_source` for read-only `VACUUM INTO`.
+- Enforced single-transaction atomicity (`TransactionBehavior::Immediate`) in `v2/src/checkpoints.rs::record_project_checkpoint` and `v2/src/lifecycle.rs::record_removal`, and routed `v2/src/observation.rs::record_observation` through `open_database_read_write`.
+- Enforced pre-decode attribution/collector filtering across legacy V2 schemas `1..=3` in `v2/src/v2_storage.rs` (`list_ordinary_v2_coverage_with_profiles`, `list_all_v2_states_projection`) and `v2/src/correlation.rs::coverage_projection`.
+- Hardened `v2/src/doctor.rs` and `v2/src/cli.rs`: bounded interruptible `PRAGMA integrity_check(1)` (`DoctorOptions` / `"incomplete"` outcome), redacted SQLite diagnostics and CLI error messages, strict V1/V2 schema admission errors (`"failing"`), lifecycle path/alias/sidecar validation, `BackupFaultHooks` staging/parity/fsync/publish controls with atomic `hard_link` under `!allow_replace` and `"published_durability_unconfirmed"` on post-publish directory sync failure, and validated schema-preserving restore without unconditional V2 extension injection.
+- Documented contract in `docs/v2/DATABASE_LIFECYCLE_04_CONTRACT.md`.
+

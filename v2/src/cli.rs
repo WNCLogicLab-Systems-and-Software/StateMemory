@@ -2914,6 +2914,18 @@ fn execute_inventory(args: &[String]) -> Result<CommandOutput, CliError> {
     finalize_ordinary_query_with_format("inventory", inventory, &authorizer, format)
 }
 
+fn format_doctor_error(err: &crate::doctor::DoctorError) -> String {
+    match err {
+        crate::doctor::DoctorError::Sqlite(_) => {
+            "SQLite operation failed (details redacted)".to_string()
+        }
+        crate::doctor::DoctorError::Storage(crate::storage::StorageError::Sql(_)) => {
+            "SQLite storage operation failed (details redacted)".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
@@ -2938,7 +2950,7 @@ fn execute_backup(args: &[String]) -> Result<CommandOutput, CliError> {
 
     let allow_replace = options.flag("--allow-replace") || options.flag("--replace");
     let res = crate::doctor::backup_database(&database, &destination, allow_replace)
-        .map_err(|e| CliError::Usage(format!("backup failed: {e}")))?;
+        .map_err(|e| CliError::Usage(format!("backup failed: {}", format_doctor_error(&e))))?;
 
     Ok(CommandOutput::json(res))
 }
@@ -2969,7 +2981,7 @@ fn execute_restore(args: &[String]) -> Result<CommandOutput, CliError> {
         });
 
     let res = crate::doctor::restore_database(&backup_path, &database, allow_replace)
-        .map_err(|e| CliError::Usage(format!("restore failed: {e}")))?;
+        .map_err(|e| CliError::Usage(format!("restore failed: {}", format_doctor_error(&e))))?;
 
     Ok(CommandOutput::json(res))
 }

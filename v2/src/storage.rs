@@ -1,12 +1,13 @@
 use crate::attribution::{classify_v1_coverage, classify_v1_event, classify_v1_state, Attribution};
 use crate::coverage::{CoverageRecord, CoverageStatus, DeliveryMode};
 use crate::profile::Profile;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
@@ -91,7 +92,86 @@ impl From<serde_json::Error> for StorageError {
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+pub(crate) fn validate_no_symlink_ancestors(path: &Path) -> StorageResult<()> {
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new("/") {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(StorageError::Security(
+                        "StateMemory path must not traverse a symlink directory",
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(StorageError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_existing_sqlite_path(
+    database_path: &Path,
+    require_non_empty: bool,
+) -> StorageResult<()> {
+    validate_no_symlink_ancestors(database_path)?;
+    let metadata = match fs::symlink_metadata(database_path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if require_non_empty {
+                return Err(StorageError::Io(error));
+            }
+            return Ok(());
+        }
+        Err(error) => return Err(StorageError::Io(error)),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(StorageError::Security(
+            "StateMemory database path must not be a symlink",
+        ));
+    }
+    if !metadata.file_type().is_file() {
+        return Err(StorageError::Invalid(
+            "StateMemory database path must be a regular file",
+        ));
+    }
+    ensure_owned_by_current_user(
+        database_path,
+        "StateMemory database is not owned by the current user",
+    )?;
+    if metadata.len() == 0 {
+        if require_non_empty {
+            return Err(StorageError::Invalid(
+                "StateMemory database file is empty or not a SQLite database",
+            ));
+        }
+        return Ok(());
+    }
+    if metadata.len() < SQLITE_HEADER.len() as u64 {
+        return Err(StorageError::Invalid(
+            "StateMemory database file is not a valid SQLite database",
+        ));
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(database_path)?;
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header)?;
+    if &header != SQLITE_HEADER {
+        return Err(StorageError::Invalid(
+            "StateMemory database file does not have a valid SQLite header",
+        ));
+    }
+    Ok(())
+}
+
 pub fn open_database_read_only(database_path: &Path) -> StorageResult<Connection> {
+    validate_existing_sqlite_path(database_path, true)?;
     let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     crate::chronology::register(&connection)?;
@@ -100,7 +180,17 @@ pub fn open_database_read_only(database_path: &Path) -> StorageResult<Connection
     Ok(connection)
 }
 
+pub(crate) fn open_database_vacuum_source(database_path: &Path) -> StorageResult<Connection> {
+    validate_existing_sqlite_path(database_path, true)?;
+    let connection = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
+    crate::chronology::register(&connection)?;
+    crate::attribution::register_history_functions(&connection)?;
+    Ok(connection)
+}
+
 pub fn open_database_read_write(database_path: &Path) -> StorageResult<Connection> {
+    validate_existing_sqlite_path(database_path, false)?;
     let connection = Connection::open(database_path)?;
     connection.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
     crate::chronology::register(&connection)?;
@@ -143,6 +233,7 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
         "StateMemory database path has no parent",
     ))?;
 
+    validate_no_symlink_ancestors(database_path)?;
     if is_symlink(parent)? {
         return Err(StorageError::Security(
             "StateMemory database directory must not be a symlink",
@@ -150,6 +241,7 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
     }
 
     fs::create_dir_all(parent)?;
+    validate_no_symlink_ancestors(database_path)?;
     if is_symlink(parent)? {
         return Err(StorageError::Security(
             "StateMemory database directory must not be a symlink",
@@ -162,28 +254,60 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
     )?;
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
 
-    if is_symlink(database_path)? {
-        return Err(StorageError::Security(
-            "StateMemory database path must not be a symlink",
-        ));
-    }
-
-    if database_path.exists() {
-        ensure_owned_by_current_user(
-            database_path,
-            "StateMemory database is not owned by the current user",
-        )?;
+    validate_existing_sqlite_path(database_path, false)?;
+    let existed = fs::symlink_metadata(database_path).is_ok();
+    if existed {
         fs::set_permissions(database_path, fs::Permissions::from_mode(0o600))?;
     } else {
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(database_path)?;
     }
 
-    let connection = open_database_read_write(database_path)?;
-    connection.execute_batch(
+    let mut connection = open_database_read_write(database_path)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing_v1_tables: i64 = transaction.query_row(
+        "
+        SELECT COUNT(*)
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name IN (
+              'schema_version',
+              'events',
+              'software_instances',
+              'projects',
+              'snapshots',
+              'observed_states',
+              'collector_coverage'
+          )
+        ",
+        [],
+        |row| row.get(0),
+    )?;
+    if existing_v1_tables > 0 {
+        let has_schema_table: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_schema_table == 0 {
+            return Err(StorageError::Invalid(
+                "database has partial StateMemory schema without schema_version",
+            ));
+        }
+        let version_count: i64 =
+            transaction.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))?;
+        if version_count != 1 {
+            return Err(StorageError::Invalid(
+                "database schema_version table must contain exactly one row",
+            ));
+        }
+    }
+
+    transaction.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER NOT NULL
@@ -243,47 +367,64 @@ pub fn initialize_database(database_path: &Path) -> StorageResult<()> {
         ",
     )?;
 
-    let existing_version: Option<i64> = connection
-        .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| {
-            row.get(0)
-        })
-        .optional()?;
+    let schema_meta: (i64, Option<i64>, Option<i64>) = transaction.query_row(
+        "SELECT COUNT(*), MIN(version), MAX(version) FROM schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
 
-    match existing_version {
-        None => {
-            connection.execute(
+    match schema_meta {
+        (0, _, _) => {
+            transaction.execute(
                 "INSERT INTO schema_version (version) VALUES (?)",
                 params![SCHEMA_VERSION],
             )?;
         }
-        Some(current_version) if current_version > SCHEMA_VERSION => {
+        (count, _, _) if count != 1 => {
+            return Err(StorageError::Invalid(
+                "database schema_version table must contain exactly one row",
+            ));
+        }
+        (1, Some(min_version), Some(max_version)) if min_version <= 0 || max_version <= 0 => {
+            return Err(StorageError::Invalid(
+                "database schema version must be a positive integer",
+            ));
+        }
+        (1, _, Some(current_version)) if current_version > SCHEMA_VERSION => {
             return Err(StorageError::Invalid(
                 "database schema is newer than supported StateMemory V2 schema",
             ));
         }
-        Some(current_version) => {
-            if current_version < 3 && !table_has_column(&connection, "events", "source_event_id")? {
-                connection.execute("ALTER TABLE events ADD COLUMN source_event_id TEXT", [])?;
+        (1, _, Some(current_version)) => {
+            if current_version < 3 && !table_has_column(&transaction, "events", "source_event_id")?
+            {
+                transaction.execute("ALTER TABLE events ADD COLUMN source_event_id TEXT", [])?;
             }
             if current_version < 4 {
-                migrate_v1_to_schema4(&connection)?;
+                migrate_v1_to_schema4(&transaction)?;
             }
             if current_version < SCHEMA_VERSION {
-                connection.execute(
+                transaction.execute(
                     "UPDATE schema_version SET version = ?",
                     params![SCHEMA_VERSION],
                 )?;
             }
         }
+        _ => {
+            return Err(StorageError::Invalid(
+                "database schema_version is malformed",
+            ));
+        }
     }
 
-    connection.execute_batch(
+    transaction.execute_batch(
         "
         CREATE UNIQUE INDEX IF NOT EXISTS events_source_event_id_unique
         ON events(source, source_event_id)
         WHERE source_event_id IS NOT NULL;
         ",
     )?;
+    transaction.commit()?;
 
     Ok(())
 }
@@ -1090,6 +1231,14 @@ pub fn delete_observed_state(
     subject: &str,
 ) -> StorageResult<()> {
     let connection = open_database_read_write(database_path)?;
+    delete_observed_state_conn(&connection, state_type, subject)
+}
+
+pub(crate) fn delete_observed_state_conn(
+    connection: &Connection,
+    state_type: &str,
+    subject: &str,
+) -> StorageResult<()> {
     connection.execute(
         "DELETE FROM observed_states WHERE state_type = ? AND subject = ?",
         params![state_type, subject],
@@ -1334,7 +1483,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn is_symlink(path: &Path) -> StorageResult<bool> {
+pub(crate) fn is_symlink(path: &Path) -> StorageResult<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(metadata.file_type().is_symlink()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -1342,8 +1491,11 @@ fn is_symlink(path: &Path) -> StorageResult<bool> {
     }
 }
 
-fn ensure_owned_by_current_user(path: &Path, message: &'static str) -> StorageResult<()> {
-    let metadata = fs::metadata(path)?;
+pub(crate) fn ensure_owned_by_current_user(
+    path: &Path,
+    message: &'static str,
+) -> StorageResult<()> {
+    let metadata = fs::symlink_metadata(path)?;
     let current_uid = unsafe { libc::geteuid() };
     if metadata.uid() != current_uid {
         return Err(StorageError::Security(message));

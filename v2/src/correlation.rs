@@ -1323,10 +1323,25 @@ fn coverage_projection(
         if !exists {
             continue;
         }
+        let has_attr = crate::storage::table_has_column(&connection, table, "attribution_status")?;
         let clocks = if stream == "v2" {
-            "last_success_at,last_attempt_at,observed_at"
+            let has_last_success =
+                crate::storage::table_has_column(&connection, table, "last_success_at")?;
+            let has_last_attempt =
+                crate::storage::table_has_column(&connection, table, "last_attempt_at")?;
+            let success_col = if has_last_success {
+                "last_success_at"
+            } else {
+                "NULL"
+            };
+            let attempt_col = if has_last_attempt {
+                "last_attempt_at"
+            } else {
+                "NULL"
+            };
+            format!("{success_col},{attempt_col},observed_at")
         } else {
-            "last_success_at,NULL,NULL"
+            "last_success_at,NULL,NULL".to_string()
         };
         let reason = if context {
             "CASE WHEN length(CAST(reason_code AS BLOB))<=256 THEN reason_code ELSE 'reason-withheld' END"
@@ -1342,35 +1357,56 @@ fn coverage_projection(
             clocks
                 .split(',')
                 .map(|field| {
-                    format!("CASE WHEN length(CAST({field} AS BLOB))<=128 THEN {field} END")
+                    if field == "NULL" {
+                        "NULL".to_string()
+                    } else {
+                        format!("CASE WHEN length(CAST({field} AS BLOB))<=128 THEN {field} END")
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join(",")
         } else {
-            clocks.to_owned()
+            clocks
         };
         let selected = if context {
             Some(serde_json::to_string(IDS).map_err(StorageError::from)?)
         } else {
             None
         };
-        let mut statement=connection.prepare(&format!(
-            "SELECT collector_id,{status},{reason},attribution_profile,{clocks} FROM {table}
-             WHERE attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1))
-               AND (?2 IS NULL OR collector_id IN (SELECT value FROM json_each(?2))) ORDER BY collector_id"))?;
-        let mut rows =
-            statement.query(rusqlite::params![profile_scope_json(profiles), selected])?;
+        let mut statement = if has_attr {
+            connection.prepare(&format!(
+                "SELECT collector_id,{status},{reason},attribution_profile,{clocks} FROM {table}
+                 WHERE attribution_status='resolved' AND attribution_profile IN (SELECT value FROM json_each(?1))
+                   AND (?2 IS NULL OR collector_id IN (SELECT value FROM json_each(?2))) ORDER BY collector_id"
+            ))?
+        } else {
+            connection.prepare(&format!(
+                "SELECT collector_id,{status},{reason},NULL,{clocks} FROM {table}
+                 WHERE (?1 IS NULL OR collector_id IN (SELECT value FROM json_each(?1))) ORDER BY collector_id"
+            ))?
+        };
+        let mut rows = if has_attr {
+            statement.query(rusqlite::params![profile_scope_json(profiles), selected])?
+        } else {
+            statement.query(rusqlite::params![selected])?
+        };
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
-            let stored: String = row.get(3)?;
-            let attr =
-                crate::attribution::Attribution::from_db_fields(Some(&stored), Some("resolved"));
             let expected = if stream == "v2" {
                 crate::attribution::classify_v2_coverage(&id)
             } else {
                 crate::attribution::classify_v1_coverage(&id)
             };
-            if attr != expected || !crate::profile::is_collector_authorized(profiles, &id) {
+            let attr = if has_attr {
+                let stored: String = row.get(3)?;
+                crate::attribution::Attribution::from_db_fields(Some(&stored), Some("resolved"))
+            } else {
+                expected
+            };
+            if attr != expected
+                || !attr.is_visible_in_ordinary_view(profiles)
+                || !crate::profile::is_collector_authorized(profiles, &id)
+            {
                 continue;
             }
             seen.insert((stream.into(), id.clone()));

@@ -1,7 +1,9 @@
 use crate::observation::ObservationResult;
 use crate::storage::{
-    delete_observed_state, list_observed_states, record_event, NewEvent, StorageError,
+    delete_observed_state_conn, list_observed_states, open_database_read_write, record_event_conn,
+    NewEvent, StorageError,
 };
+use rusqlite::TransactionBehavior;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -18,8 +20,10 @@ pub fn record_removal(
     source: &str,
 ) -> Result<ObservationResult, StorageError> {
     let details = json!({"removed": true});
-    let event_id = record_event(
-        database_path,
+    let mut connection = open_database_read_write(database_path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let event_id = record_event_conn(
+        &tx,
         NewEvent {
             occurred_at: observed_at,
             recorded_at: observed_at,
@@ -36,7 +40,8 @@ pub fn record_removal(
         },
     )?;
 
-    delete_observed_state(database_path, state_type, subject)?;
+    delete_observed_state_conn(&tx, state_type, subject)?;
+    tx.commit()?;
     Ok(ObservationResult {
         changed: true,
         event_id: Some(event_id),

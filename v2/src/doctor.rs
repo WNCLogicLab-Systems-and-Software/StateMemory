@@ -1,20 +1,24 @@
 use crate::config::ObserverConfig;
 use crate::ipc::secure_runtime_directory;
-use crate::storage::{open_database_read_only, StorageError, DEFAULT_BUSY_TIMEOUT};
-use crate::v2_storage::initialize_v2_extension;
+use crate::storage::{
+    ensure_owned_by_current_user, is_symlink, open_database_read_only, open_database_vacuum_source,
+    validate_existing_sqlite_path, validate_no_symlink_ancestors, StorageError,
+};
 use crate::BUILD_INFO;
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DoctorCheck {
@@ -81,9 +85,32 @@ impl From<std::io::Error> for DoctorError {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct DoctorOptions {
+    pub integrity_timeout: Option<Duration>,
+    pub cancel_integrity: Option<Arc<AtomicBool>>,
+}
+
+impl Default for DoctorOptions {
+    fn default() -> Self {
+        Self {
+            integrity_timeout: Some(Duration::from_secs(30)),
+            cancel_integrity: None,
+        }
+    }
+}
+
 pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
+    run_doctor_with_options(database_path, &DoctorOptions::default())
+}
+
+pub fn run_doctor_with_options(
+    database_path: &Path,
+    options: &DoctorOptions,
+) -> Result<DoctorReport, DoctorError> {
     let mut checks = Vec::new();
     let mut has_error = false;
+    let mut has_incomplete = false;
     let mut has_warning = false;
 
     // 1. Binary dependencies
@@ -96,12 +123,24 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
         &mut has_warning,
     );
 
-    // 2. Database existence
-    if !database_path.is_file() {
+    // 2. Database existence and lifecycle path validation (never follow symlinks)
+    if let Err(err) = validate_lifecycle_path(database_path, true) {
+        let details = match err {
+            DoctorError::Storage(StorageError::Security(_)) | DoctorError::InvalidBackup(_) => {
+                format!(
+                    "database path unavailable or unsafe at {}",
+                    database_path.display()
+                )
+            }
+            _ => format!(
+                "database file not found or invalid at {}",
+                database_path.display()
+            ),
+        };
         checks.push(DoctorCheck {
             name: "database_exists".to_string(),
             status: "error".to_string(),
-            details: format!("database file not found at {}", database_path.display()),
+            details,
         });
         has_error = true;
     } else {
@@ -111,9 +150,9 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
             details: format!("found database at {}", database_path.display()),
         });
 
-        // 3. Database permissions
+        // 3. Database permissions (use symlink_metadata)
         #[cfg(unix)]
-        if let Ok(metadata) = database_path.metadata() {
+        if let Ok(metadata) = fs::symlink_metadata(database_path) {
             let mode = metadata.permissions().mode() & 0o777;
             if (mode & 0o077) != 0 {
                 checks.push(DoctorCheck {
@@ -131,52 +170,115 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
             }
         }
 
-        // 4. PRAGMA integrity_check
+        // 4. Bounded PRAGMA integrity_check(1)
         match open_database_read_only(database_path) {
             Ok(conn) => {
-                let integrity: Result<String, rusqlite::Error> =
-                    conn.query_row("PRAGMA integrity_check;", [], |row| row.get(0));
-                match integrity {
-                    Ok(val) if val == "ok" => {
-                        checks.push(DoctorCheck {
-                            name: "sqlite_integrity".to_string(),
-                            status: "ok".to_string(),
-                            details: "PRAGMA integrity_check passed".to_string(),
-                        });
-                    }
-                    Ok(val) => {
-                        checks.push(DoctorCheck {
-                            name: "sqlite_integrity".to_string(),
-                            status: "error".to_string(),
-                            details: format!("PRAGMA integrity_check returned '{val}'"),
-                        });
-                        has_error = true;
-                    }
-                    Err(e) => {
-                        checks.push(DoctorCheck {
-                            name: "sqlite_integrity".to_string(),
-                            status: "error".to_string(),
-                            details: format!("failed to run integrity check: {e}"),
-                        });
-                        has_error = true;
+                let immediate_cancel = options
+                    .cancel_integrity
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                    || options.integrity_timeout == Some(Duration::ZERO);
+                if immediate_cancel {
+                    checks.push(DoctorCheck {
+                        name: "sqlite_integrity".to_string(),
+                        status: "incomplete".to_string(),
+                        details:
+                            "PRAGMA integrity_check interrupted or timed out before completion"
+                                .to_string(),
+                    });
+                    has_incomplete = true;
+                } else {
+                    let interrupt_handle = conn.get_interrupt_handle();
+                    let finished = Arc::new(AtomicBool::new(false));
+                    let interrupted_by_watchdog = Arc::new(AtomicBool::new(false));
+                    let watchdog_finished = Arc::clone(&finished);
+                    let watchdog_interrupted = Arc::clone(&interrupted_by_watchdog);
+                    let cancel_flag = options.cancel_integrity.clone();
+                    let timeout = options.integrity_timeout;
+                    let watchdog = std::thread::spawn(move || {
+                        let started = Instant::now();
+                        while !watchdog_finished.load(Ordering::SeqCst) {
+                            let cancelled = cancel_flag
+                                .as_ref()
+                                .is_some_and(|flag| flag.load(Ordering::SeqCst));
+                            let timed_out = timeout.is_some_and(|limit| started.elapsed() >= limit);
+                            if cancelled || timed_out {
+                                watchdog_interrupted.store(true, Ordering::SeqCst);
+                                interrupt_handle.interrupt();
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    });
+
+                    let integrity: Result<String, rusqlite::Error> =
+                        conn.query_row("PRAGMA integrity_check(1);", [], |row| row.get(0));
+                    finished.store(true, Ordering::SeqCst);
+                    let _ = watchdog.join();
+
+                    match integrity {
+                        Ok(val) if val == "ok" => {
+                            checks.push(DoctorCheck {
+                                name: "sqlite_integrity".to_string(),
+                                status: "ok".to_string(),
+                                details: "PRAGMA integrity_check passed".to_string(),
+                            });
+                        }
+                        Ok(_) => {
+                            checks.push(DoctorCheck {
+                                name: "sqlite_integrity".to_string(),
+                                status: "error".to_string(),
+                                details:
+                                    "PRAGMA integrity_check reported database corruption (details redacted)"
+                                        .to_string(),
+                            });
+                            has_error = true;
+                        }
+                        Err(e)
+                            if interrupted_by_watchdog.load(Ordering::SeqCst)
+                                || matches!(
+                                    e.sqlite_error_code(),
+                                    Some(ErrorCode::OperationInterrupted)
+                                ) =>
+                        {
+                            checks.push(DoctorCheck {
+                                name: "sqlite_integrity".to_string(),
+                                status: "incomplete".to_string(),
+                                details: "PRAGMA integrity_check interrupted before completion"
+                                    .to_string(),
+                            });
+                            has_incomplete = true;
+                        }
+                        Err(_) => {
+                            checks.push(DoctorCheck {
+                                name: "sqlite_integrity".to_string(),
+                                status: "error".to_string(),
+                                details:
+                                    "PRAGMA integrity_check failed (database details redacted)"
+                                        .to_string(),
+                            });
+                            has_error = true;
+                        }
                     }
                 }
 
-                // 5. Schema versions
-                let v1_version: Result<i64, _> =
-                    conn.query_row("SELECT version FROM schema_version LIMIT 1;", [], |row| {
-                        row.get(0)
-                    });
-                match v1_version {
-                    Ok(3) | Ok(4) => {
-                        let v = v1_version.unwrap_or(4);
+                // 5. Strict V1 schema version admission
+                let v1_meta: Result<(i64, Option<i64>, Option<i64>), _> = conn.query_row(
+                    "SELECT COUNT(*), MIN(version), MAX(version) FROM schema_version;",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                );
+                match v1_meta {
+                    Ok((1, Some(min_v), Some(max_v)))
+                        if min_v == max_v && matches!(max_v, 3 | 4) =>
+                    {
                         checks.push(DoctorCheck {
                             name: "v1_schema_version".to_string(),
                             status: "ok".to_string(),
-                            details: format!("V1 schema_version is {v}"),
+                            details: format!("V1 schema_version is {max_v}"),
                         });
                     }
-                    Ok(v) => {
+                    Ok((1, _, Some(v))) => {
                         checks.push(DoctorCheck {
                             name: "v1_schema_version".to_string(),
                             status: "error".to_string(),
@@ -184,65 +286,141 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
                         });
                         has_error = true;
                     }
-                    Err(e) => {
+                    Ok((1, None, _)) | Ok((1, _, None)) => {
                         checks.push(DoctorCheck {
                             name: "v1_schema_version".to_string(),
                             status: "error".to_string(),
-                            details: format!("failed to query schema_version: {e}"),
+                            details: "schema_version row must not be NULL".to_string(),
+                        });
+                        has_error = true;
+                    }
+                    Ok((count, _, _)) => {
+                        checks.push(DoctorCheck {
+                            name: "v1_schema_version".to_string(),
+                            status: "error".to_string(),
+                            details: format!(
+                                "invalid schema_version row count {count}, expected 1"
+                            ),
+                        });
+                        has_error = true;
+                    }
+                    Err(_) => {
+                        checks.push(DoctorCheck {
+                            name: "v1_schema_version".to_string(),
+                            status: "error".to_string(),
+                            details: "failed to query valid V1 schema_version".to_string(),
                         });
                         has_error = true;
                     }
                 }
 
-                // V2 schema version
-                let v2_version: Result<i64, _> = conn.query_row(
-                    "SELECT version FROM v2_schema_version LIMIT 1;",
+                // 6. V2 extension schema admission (missing entirely is warning; malformed/unsupported is error)
+                let v2_tables_present: Result<i64, _> = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('v2_schema_version', 'v2_events', 'v2_states', 'v2_collector_coverage', 'v2_checkpoints');",
                     [],
                     |row| row.get(0),
                 );
-                match v2_version {
-                    Ok(v) if (1..=4).contains(&v) => {
-                        checks.push(DoctorCheck {
-                            name: "v2_schema_version".to_string(),
-                            status: "ok".to_string(),
-                            details: format!("V2 extension schema version is {v}"),
-                        });
-                    }
-                    Ok(v) => {
-                        checks.push(DoctorCheck {
-                            name: "v2_schema_version".to_string(),
-                            status: "warning".to_string(),
-                            details: format!("unexpected V2 schema version {v}"),
-                        });
-                        has_warning = true;
-                    }
-                    Err(e) => {
+                let has_v2_schema_table: Result<i64, _> = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'v2_schema_version';",
+                    [],
+                    |row| row.get(0),
+                );
+                match (v2_tables_present, has_v2_schema_table) {
+                    (Ok(0), _) => {
                         checks.push(DoctorCheck {
                             name: "v2_schema_version".to_string(),
                             status: "warning".to_string(),
-                            details: format!(
-                                "V2 extension schema table not found or uninitialized: {e}"
-                            ),
+                            details: "V2 extension schema is not initialized".to_string(),
                         });
                         has_warning = true;
+                    }
+                    (Ok(_), Ok(0)) => {
+                        checks.push(DoctorCheck {
+                            name: "v2_schema_version".to_string(),
+                            status: "error".to_string(),
+                            details: "partial V2 extension schema missing v2_schema_version"
+                                .to_string(),
+                        });
+                        has_error = true;
+                    }
+                    (Ok(_), Ok(_)) => {
+                        let v2_meta: Result<(i64, Option<i64>, Option<i64>), _> = conn.query_row(
+                            "SELECT COUNT(*), MIN(version), MAX(version) FROM v2_schema_version;",
+                            [],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        );
+                        match v2_meta {
+                            Ok((1, Some(min_v), Some(max_v)))
+                                if min_v == max_v && (1..=4).contains(&max_v) =>
+                            {
+                                checks.push(DoctorCheck {
+                                    name: "v2_schema_version".to_string(),
+                                    status: "ok".to_string(),
+                                    details: format!("V2 extension schema version is {max_v}"),
+                                });
+                            }
+                            Ok((1, _, Some(v))) => {
+                                checks.push(DoctorCheck {
+                                    name: "v2_schema_version".to_string(),
+                                    status: "error".to_string(),
+                                    details: format!("unsupported V2 extension schema version {v}"),
+                                });
+                                has_error = true;
+                            }
+                            Ok((1, None, _)) | Ok((1, _, None)) => {
+                                checks.push(DoctorCheck {
+                                    name: "v2_schema_version".to_string(),
+                                    status: "error".to_string(),
+                                    details: "v2_schema_version row must not be NULL".to_string(),
+                                });
+                                has_error = true;
+                            }
+                            Ok((count, _, _)) => {
+                                checks.push(DoctorCheck {
+                                    name: "v2_schema_version".to_string(),
+                                    status: "error".to_string(),
+                                    details: format!(
+                                        "invalid v2_schema_version row count {count}, expected 1"
+                                    ),
+                                });
+                                has_error = true;
+                            }
+                            Err(_) => {
+                                checks.push(DoctorCheck {
+                                    name: "v2_schema_version".to_string(),
+                                    status: "error".to_string(),
+                                    details: "failed to query valid V2 extension schema version"
+                                        .to_string(),
+                                });
+                                has_error = true;
+                            }
+                        }
+                    }
+                    _ => {
+                        checks.push(DoctorCheck {
+                            name: "v2_schema_version".to_string(),
+                            status: "error".to_string(),
+                            details: "failed to inspect V2 extension schema tables".to_string(),
+                        });
+                        has_error = true;
                     }
                 }
             }
-            Err(e) => {
+            Err(_) => {
                 checks.push(DoctorCheck {
                     name: "sqlite_open".to_string(),
                     status: "error".to_string(),
-                    details: format!("failed to open database read-only: {e}"),
+                    details: "failed to open database read-only (details redacted)".to_string(),
                 });
                 has_error = true;
             }
         }
     }
 
-    // 6. Runtime directory permissions
+    // 7. Runtime directory permissions
     if let Ok(runtime_dir) = secure_runtime_directory(None) {
         #[cfg(unix)]
-        if let Ok(metadata) = runtime_dir.metadata() {
+        if let Ok(metadata) = fs::symlink_metadata(&runtime_dir) {
             let mode = metadata.permissions().mode() & 0o777;
             if (mode & 0o077) != 0 {
                 checks.push(DoctorCheck {
@@ -263,6 +441,8 @@ pub fn run_doctor(database_path: &Path) -> Result<DoctorReport, DoctorError> {
 
     let overall_status = if has_error {
         "failing"
+    } else if has_incomplete {
+        "incomplete"
     } else if has_warning {
         "degraded"
     } else {
@@ -422,15 +602,347 @@ pub fn get_inventory_with_options(
     }))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DatabaseSnapshotCounts {
+    v1_events: i64,
+    v1_observed_states: i64,
+    v1_collector_coverage: i64,
+    v2_present: bool,
+    v2_events: i64,
+    v2_states: i64,
+    v2_collector_coverage: i64,
+    v2_checkpoints: i64,
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BackupFaultHooks {
+    pub fail_write: bool,
+    pub fail_validate: bool,
+    pub fail_sync: bool,
+    pub fail_publish: bool,
+    pub fail_post_publish_dir_sync: bool,
+    pub before_publish: Option<Box<dyn FnOnce() + Send>>,
+}
+
+fn validate_lifecycle_path(path: &Path, must_exist: bool) -> Result<(), DoctorError> {
+    if path.as_os_str().is_empty() {
+        return Err(DoctorError::InvalidBackup(
+            "database lifecycle path must not be empty".to_string(),
+        ));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(DoctorError::InvalidBackup(
+            "database lifecycle path must not contain '..' traversal segments".to_string(),
+        ));
+    }
+    let Some(file_name) = path.file_name() else {
+        return Err(DoctorError::InvalidBackup(
+            "database lifecycle path must name a file".to_string(),
+        ));
+    };
+    let file_name_str = file_name.to_string_lossy();
+    if file_name_str == "." || file_name_str == ".." {
+        return Err(DoctorError::InvalidBackup(
+            "database lifecycle path must name a regular file".to_string(),
+        ));
+    }
+    let parent = path.parent().ok_or_else(|| {
+        DoctorError::InvalidBackup("database lifecycle path has no parent directory".to_string())
+    })?;
+    if parent.as_os_str().is_empty() {
+        return Err(DoctorError::InvalidBackup(
+            "database lifecycle path must include a parent directory".to_string(),
+        ));
+    }
+    validate_no_symlink_ancestors(path)?;
+    if is_symlink(path)? {
+        return Err(DoctorError::InvalidBackup(
+            "database lifecycle path must not be a symlink".to_string(),
+        ));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(DoctorError::InvalidBackup(
+                    "database lifecycle path must be a regular file".to_string(),
+                ));
+            }
+            ensure_owned_by_current_user(
+                path,
+                "database lifecycle path is not owned by the current user",
+            )?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if must_exist {
+                return Err(DoctorError::InvalidBackup(format!(
+                    "database file not found at {}",
+                    path.display()
+                )));
+            }
+        }
+        Err(err) => return Err(DoctorError::Io(err)),
+    }
+    Ok(())
+}
+
+fn sidecar_paths(database_path: &Path) -> (PathBuf, PathBuf) {
+    let wal = PathBuf::from(format!("{}-wal", database_path.to_string_lossy()));
+    let shm = PathBuf::from(format!("{}-shm", database_path.to_string_lossy()));
+    (wal, shm)
+}
+
+fn validate_sidecar_if_present(path: &Path) -> Result<(), DoctorError> {
+    validate_no_symlink_ancestors(path)?;
+    if is_symlink(path)? {
+        return Err(DoctorError::InvalidBackup(
+            "database sidecar path must not be a symlink".to_string(),
+        ));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(DoctorError::InvalidBackup(
+                    "database sidecar path must be a regular file".to_string(),
+                ));
+            }
+            ensure_owned_by_current_user(
+                path,
+                "database sidecar path is not owned by the current user",
+            )?;
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(DoctorError::Io(err)),
+    }
+}
+
+fn paths_alias(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Ok(m_left), Ok(m_right)) = (fs::symlink_metadata(left), fs::symlink_metadata(right)) {
+        if m_left.dev() == m_right.dev() && m_left.ino() == m_right.ino() {
+            return true;
+        }
+    }
+    if let (Some(lp), Some(rp), Some(ln), Some(rn)) = (
+        left.parent(),
+        right.parent(),
+        left.file_name(),
+        right.file_name(),
+    ) {
+        if ln == rn {
+            if let (Ok(cl), Ok(cr)) = (fs::canonicalize(lp), fs::canonicalize(rp)) {
+                if cl == cr {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn paths_alias_or_sidecar(source: &Path, destination: &Path) -> bool {
+    let (wal, shm) = sidecar_paths(source);
+    paths_alias(source, destination)
+        || paths_alias(&wal, destination)
+        || paths_alias(&shm, destination)
+}
+
+fn table_exists(conn: &Connection, table: &str) -> Result<bool, DoctorError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1;",
+        [table],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn table_row_count(conn: &Connection, table: &str) -> Result<i64, DoctorError> {
+    let sql = format!("SELECT COUNT(*) FROM {table};");
+    Ok(conn.query_row(&sql, [], |row| row.get(0))?)
+}
+
+fn validate_database_schema(conn: &Connection) -> Result<DatabaseSnapshotCounts, DoctorError> {
+    for required in [
+        "schema_version",
+        "events",
+        "observed_states",
+        "collector_coverage",
+    ] {
+        if !table_exists(conn, required)? {
+            return Err(DoctorError::InvalidBackup(format!(
+                "database is missing required V1 table '{required}'"
+            )));
+        }
+    }
+    let v1_meta: (i64, Option<i64>, Option<i64>) = conn.query_row(
+        "SELECT COUNT(*), MIN(version), MAX(version) FROM schema_version;",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    match v1_meta {
+        (1, Some(min_v), Some(max_v)) if min_v == max_v && matches!(max_v, 3 | 4) => {}
+        (1, _, Some(v)) => {
+            return Err(DoctorError::InvalidBackup(format!(
+                "unexpected v1 schema version {v}; expected 3 or 4"
+            )));
+        }
+        (1, None, _) | (1, _, None) => {
+            return Err(DoctorError::InvalidBackup(
+                "schema_version row must not be NULL".to_string(),
+            ));
+        }
+        (count, _, _) => {
+            return Err(DoctorError::InvalidBackup(format!(
+                "invalid schema_version row count {count}; expected 1"
+            )));
+        }
+    }
+
+    let v1_events = table_row_count(conn, "events")?;
+    let v1_observed_states = table_row_count(conn, "observed_states")?;
+    let v1_collector_coverage = table_row_count(conn, "collector_coverage")?;
+
+    let v2_tables = [
+        "v2_schema_version",
+        "v2_events",
+        "v2_states",
+        "v2_collector_coverage",
+        "v2_checkpoints",
+    ];
+    let present_v2_tables = v2_tables
+        .iter()
+        .filter_map(|name| table_exists(conn, name).ok().filter(|exists| *exists))
+        .count();
+    if present_v2_tables == 0 {
+        return Ok(DatabaseSnapshotCounts {
+            v1_events,
+            v1_observed_states,
+            v1_collector_coverage,
+            v2_present: false,
+            v2_events: 0,
+            v2_states: 0,
+            v2_collector_coverage: 0,
+            v2_checkpoints: 0,
+        });
+    }
+    for required in v2_tables {
+        if !table_exists(conn, required)? {
+            return Err(DoctorError::InvalidBackup(format!(
+                "database has partial V2 schema missing '{required}'"
+            )));
+        }
+    }
+    let v2_meta: (i64, Option<i64>, Option<i64>) = conn.query_row(
+        "SELECT COUNT(*), MIN(version), MAX(version) FROM v2_schema_version;",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    match v2_meta {
+        (1, Some(min_v), Some(max_v)) if min_v == max_v && (1..=4).contains(&max_v) => {}
+        (1, _, Some(v)) => {
+            return Err(DoctorError::InvalidBackup(format!(
+                "unexpected v2 schema version {v}; expected 1..=4"
+            )));
+        }
+        (1, None, _) | (1, _, None) => {
+            return Err(DoctorError::InvalidBackup(
+                "v2_schema_version row must not be NULL".to_string(),
+            ));
+        }
+        (count, _, _) => {
+            return Err(DoctorError::InvalidBackup(format!(
+                "invalid v2_schema_version row count {count}; expected 1"
+            )));
+        }
+    }
+
+    Ok(DatabaseSnapshotCounts {
+        v1_events,
+        v1_observed_states,
+        v1_collector_coverage,
+        v2_present: true,
+        v2_events: table_row_count(conn, "v2_events")?,
+        v2_states: table_row_count(conn, "v2_states")?,
+        v2_collector_coverage: table_row_count(conn, "v2_collector_coverage")?,
+        v2_checkpoints: table_row_count(conn, "v2_checkpoints")?,
+    })
+}
+
+fn check_sqlite_integrity_redacted(conn: &Connection, label: &str) -> Result<(), DoctorError> {
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check(1);", [], |row| row.get(0))
+        .map_err(|_| DoctorError::InvalidBackup(format!("{label} integrity check failed")))?;
+    if integrity != "ok" {
+        return Err(DoctorError::InvalidBackup(format!(
+            "{label} failed PRAGMA integrity_check (details redacted)"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_private_parent_dir(path: &Path) -> Result<&Path, DoctorError> {
+    let parent = path.parent().ok_or_else(|| {
+        DoctorError::InvalidBackup("destination path has no parent directory".to_string())
+    })?;
+    validate_no_symlink_ancestors(path)?;
+    if is_symlink(parent)? {
+        return Err(DoctorError::InvalidBackup(
+            "destination parent directory must not be a symlink".to_string(),
+        ));
+    }
+    fs::create_dir_all(parent)?;
+    validate_no_symlink_ancestors(path)?;
+    if is_symlink(parent)? {
+        return Err(DoctorError::InvalidBackup(
+            "destination parent directory must not be a symlink".to_string(),
+        ));
+    }
+    ensure_owned_by_current_user(
+        parent,
+        "destination parent directory is not owned by the current user",
+    )?;
+    #[cfg(unix)]
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    Ok(parent)
+}
+
+fn sync_regular_file_nofollow(path: &Path) -> Result<(), DoctorError> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let file = options.open(path)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn sync_directory_nofollow(dir: &Path) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let file = options.open(dir)?;
+    file.sync_all()
+}
+
 pub fn backup_database(
     database_path: &Path,
     destination_path: &Path,
     allow_replace: bool,
 ) -> Result<Value, DoctorError> {
-    let _op_lock = crate::database_lock::acquire_operation_lock(database_path)
-        .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
-
-    backup_database_internal(database_path, destination_path, allow_replace)
+    backup_database_with_hooks(
+        database_path,
+        destination_path,
+        allow_replace,
+        BackupFaultHooks::default(),
+    )
 }
 
 pub fn backup_database_internal(
@@ -438,103 +950,159 @@ pub fn backup_database_internal(
     destination_path: &Path,
     allow_replace: bool,
 ) -> Result<Value, DoctorError> {
-    if !database_path.is_file() {
-        return Err(DoctorError::Storage(StorageError::Invalid(
-            "database file not found",
-        )));
-    }
+    backup_database_internal_with_hooks(
+        database_path,
+        destination_path,
+        allow_replace,
+        BackupFaultHooks::default(),
+    )
+}
 
-    if database_path == destination_path
-        || (database_path.exists()
-            && destination_path.exists()
-            && fs::canonicalize(database_path).ok() == fs::canonicalize(destination_path).ok())
-    {
+#[doc(hidden)]
+pub fn backup_database_with_hooks(
+    database_path: &Path,
+    destination_path: &Path,
+    allow_replace: bool,
+    hooks: BackupFaultHooks,
+) -> Result<Value, DoctorError> {
+    validate_lifecycle_path(database_path, true)?;
+    validate_existing_sqlite_path(database_path, true)?;
+    validate_lifecycle_path(destination_path, false)?;
+    if paths_alias_or_sidecar(database_path, destination_path) {
         return Err(DoctorError::InvalidBackup(
-            "cannot backup database onto itself".to_string(),
+            "cannot backup database onto itself or active sidecar".to_string(),
         ));
     }
-
-    if destination_path.exists() && !allow_replace {
+    if fs::symlink_metadata(destination_path).is_ok() && !allow_replace {
         return Err(DoctorError::InvalidBackup(format!(
             "destination path '{}' already exists; specify allow_replace to overwrite",
             destination_path.display()
         )));
     }
 
-    let parent = destination_path.parent().ok_or_else(|| {
-        DoctorError::InvalidBackup("destination path has no parent directory".to_string())
-    })?;
-    fs::create_dir_all(parent)?;
+    let _op_lock = crate::database_lock::acquire_operation_lock(database_path)
+        .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
 
-    // Unique temporary path in the same filesystem directory to enable atomic rename
-    let pid = std::process::id();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temp_destination = parent.join(format!(".statememory-backup-tmp-{pid}-{nonce}.db"));
+    backup_database_internal_with_hooks(database_path, destination_path, allow_replace, hooks)
+}
 
-    if temp_destination.exists() {
-        let _ = fs::remove_file(&temp_destination);
+fn backup_database_internal_with_hooks(
+    database_path: &Path,
+    destination_path: &Path,
+    allow_replace: bool,
+    hooks: BackupFaultHooks,
+) -> Result<Value, DoctorError> {
+    validate_lifecycle_path(database_path, true)?;
+    validate_existing_sqlite_path(database_path, true)?;
+    validate_lifecycle_path(destination_path, false)?;
+
+    if paths_alias_or_sidecar(database_path, destination_path) {
+        return Err(DoctorError::InvalidBackup(
+            "cannot backup database onto itself or active sidecar".to_string(),
+        ));
     }
 
-    let src = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    src.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
-    let temp_dest_str = temp_destination.to_str().ok_or_else(|| {
+    if fs::symlink_metadata(destination_path).is_ok() && !allow_replace {
+        return Err(DoctorError::InvalidBackup(format!(
+            "destination path '{}' already exists; specify allow_replace to overwrite",
+            destination_path.display()
+        )));
+    }
+
+    let src = open_database_vacuum_source(database_path)?;
+    check_sqlite_integrity_redacted(&src, "source database")?;
+    let _ = validate_database_schema(&src)?;
+
+    let parent = ensure_private_parent_dir(destination_path)?;
+    if fs::symlink_metadata(destination_path).is_ok() && !allow_replace {
+        return Err(DoctorError::InvalidBackup(format!(
+            "destination path '{}' already exists; specify allow_replace to overwrite",
+            destination_path.display()
+        )));
+    }
+
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".statememory-backup-stage-")
+        .tempdir_in(parent)?;
+    #[cfg(unix)]
+    fs::set_permissions(stage_dir.path(), fs::Permissions::from_mode(0o700))?;
+    let staged_destination = stage_dir.path().join("staged.db");
+
+    if hooks.fail_write {
+        let _ = fs::write(&staged_destination, b"partial-corrupt-stage");
+        drop(src);
+        return Err(DoctorError::InvalidBackup(
+            "backup staging write failed".to_string(),
+        ));
+    }
+
+    let staged_dest_str = staged_destination.to_str().ok_or_else(|| {
         DoctorError::InvalidBackup(
             "temporary destination path cannot convert to string".to_string(),
         )
     })?;
-
-    let backup_res = src.execute("VACUUM INTO ?;", [temp_dest_str]);
+    src.execute("VACUUM INTO ?;", [staged_dest_str])?;
     drop(src);
-    if let Err(err) = backup_res {
-        let _ = fs::remove_file(&temp_destination);
-        return Err(DoctorError::Sqlite(err));
-    }
 
     #[cfg(unix)]
-    let _ = fs::set_permissions(&temp_destination, fs::Permissions::from_mode(0o600));
+    fs::set_permissions(&staged_destination, fs::Permissions::from_mode(0o600))?;
 
-    // Verify integrity of created backup in temp location
-    let dst = Connection::open_with_flags(&temp_destination, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    dst.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
-    let integrity: String = dst.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+    if hooks.fail_validate {
+        return Err(DoctorError::InvalidBackup(
+            "backup staged validation failed".to_string(),
+        ));
+    }
+
+    let dst = open_database_read_only(&staged_destination)?;
+    check_sqlite_integrity_redacted(&dst, "staged backup")?;
+    let _ = validate_database_schema(&dst)?;
     drop(dst);
 
-    if integrity != "ok" {
-        let _ = fs::remove_file(&temp_destination);
-        return Err(DoctorError::InvalidBackup(format!(
-            "backup integrity check failed: {integrity}"
-        )));
+    if hooks.fail_sync {
+        return Err(DoctorError::InvalidBackup(
+            "staged backup durability sync failed".to_string(),
+        ));
+    }
+    sync_regular_file_nofollow(&staged_destination)?;
+
+    if let Some(before_publish) = hooks.before_publish {
+        before_publish();
     }
 
-    // Atomic publication
-    fs::rename(&temp_destination, destination_path).map_err(|e| {
-        let _ = fs::remove_file(&temp_destination);
-        DoctorError::Io(e)
-    })?;
-
-    #[cfg(unix)]
-    let _ = fs::set_permissions(destination_path, fs::Permissions::from_mode(0o600));
-
-    // Call fsync on destination before reporting success
-    if let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(destination_path)
-    {
-        let _ = file.sync_all();
+    if hooks.fail_publish {
+        return Err(DoctorError::InvalidBackup(
+            "backup publication failed".to_string(),
+        ));
     }
 
-    let bytes = fs::metadata(destination_path).map(|m| m.len()).unwrap_or(0);
+    validate_lifecycle_path(destination_path, false)?;
+    if allow_replace {
+        fs::rename(&staged_destination, destination_path)?;
+    } else {
+        fs::hard_link(&staged_destination, destination_path)?;
+    }
+    let _ = stage_dir.close();
+
+    let dir_sync_ok = if hooks.fail_post_publish_dir_sync {
+        false
+    } else {
+        sync_directory_nofollow(parent).is_ok()
+    };
+
+    let bytes = fs::symlink_metadata(destination_path)?.len();
+    let status = if dir_sync_ok {
+        "success"
+    } else {
+        "published_durability_unconfirmed"
+    };
 
     Ok(json!({
-        "status": "success",
+        "status": status,
+        "durability_confirmed": dir_sync_ok,
         "source": database_path.to_string_lossy(),
         "destination": destination_path.to_string_lossy(),
         "bytes": bytes,
-        "integrity": integrity,
+        "integrity": "ok",
     }))
 }
 
@@ -547,150 +1115,157 @@ pub fn restore_database(
     crate::config::assert_dev_isolation(target_database_path)
         .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
 
-    if !backup_path.is_file() {
-        return Err(DoctorError::InvalidBackup(format!(
-            "backup file not found at {}",
-            backup_path.display()
-        )));
-    }
+    validate_lifecycle_path(backup_path, true)?;
+    validate_existing_sqlite_path(backup_path, true)?;
+    validate_lifecycle_path(target_database_path, false)?;
 
-    if backup_path == target_database_path
-        || (backup_path.exists()
-            && target_database_path.exists()
-            && fs::canonicalize(backup_path).ok() == fs::canonicalize(target_database_path).ok())
-    {
+    let (wal_path, shm_path) = sidecar_paths(target_database_path);
+    validate_sidecar_if_present(&wal_path)?;
+    validate_sidecar_if_present(&shm_path)?;
+
+    if paths_alias_or_sidecar(backup_path, target_database_path) {
         return Err(DoctorError::InvalidBackup(
-            "cannot restore database onto backup file itself".to_string(),
+            "cannot restore database onto backup file itself or its sidecars".to_string(),
         ));
     }
 
-    if target_database_path.exists() && !allow_replace {
+    if !allow_replace
+        && (fs::symlink_metadata(target_database_path).is_ok()
+            || fs::symlink_metadata(&wal_path).is_ok()
+            || fs::symlink_metadata(&shm_path).is_ok())
+    {
         return Err(DoctorError::InvalidBackup(format!(
-            "target database path '{}' already exists; specify allow_replace to overwrite",
+            "target database path '{}' or sidecar already exists; specify allow_replace to overwrite",
             target_database_path.display()
         )));
     }
 
-    // Pre-validate backup
-    let src = Connection::open_with_flags(backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    src.busy_timeout(DEFAULT_BUSY_TIMEOUT)?;
-    let integrity: String = src.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
-    if integrity != "ok" {
-        return Err(DoctorError::InvalidBackup(format!(
-            "backup failed PRAGMA integrity_check: {integrity}"
-        )));
-    }
+    // Pre-validate backup before creating directories or acquiring target locks
+    let src = open_database_vacuum_source(backup_path)?;
+    check_sqlite_integrity_redacted(&src, "backup")?;
+    let source_counts = validate_database_schema(&src)?;
 
-    let v1_version: i64 =
-        src.query_row("SELECT version FROM schema_version LIMIT 1;", [], |r| {
-            r.get(0)
-        })?;
-    if !matches!(v1_version, 3 | 4) {
-        return Err(DoctorError::InvalidBackup(format!(
-            "unexpected v1 schema version {v1_version}; expected 3 or 4"
-        )));
-    }
+    let parent = ensure_private_parent_dir(target_database_path)?;
 
-    let parent = target_database_path.parent().ok_or_else(|| {
-        DoctorError::InvalidBackup("target database path has no parent directory".to_string())
-    })?;
-    fs::create_dir_all(parent)?;
-
-    // Acquire exclusive maintenance lock before touching target database
+    // Acquire exclusive maintenance lock before modifying target database
     let _maint_lock = crate::database_lock::acquire_maintenance_lock(target_database_path, true)
         .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
 
-    // Unique temporary path for atomic restore
+    validate_lifecycle_path(target_database_path, false)?;
+    validate_sidecar_if_present(&wal_path)?;
+    validate_sidecar_if_present(&shm_path)?;
+    if !allow_replace
+        && (fs::symlink_metadata(target_database_path).is_ok()
+            || fs::symlink_metadata(&wal_path).is_ok()
+            || fs::symlink_metadata(&shm_path).is_ok())
+    {
+        return Err(DoctorError::InvalidBackup(format!(
+            "target database path '{}' or sidecar already exists; specify allow_replace to overwrite",
+            target_database_path.display()
+        )));
+    }
+
     let pid = std::process::id();
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
 
-    // If target exists, take a consistent SQLite rollback backup before replacing
-    let rollback_path = if target_database_path.exists() {
-        let rollback_dest = parent.join(format!(".statememory-rollback-{pid}-{nonce}.db"));
-        backup_database_internal(target_database_path, &rollback_dest, true)?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(&rollback_dest, fs::Permissions::from_mode(0o600));
-        Some(rollback_dest)
-    } else {
-        None
-    };
-
-    let temp_target = parent.join(format!(".statememory-restore-tmp-{pid}-{nonce}.db"));
-
-    if temp_target.exists() {
-        let _ = fs::remove_file(&temp_target);
+    struct RollbackCleanup(Option<PathBuf>);
+    impl Drop for RollbackCleanup {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
-    let temp_target_str = temp_target.to_str().ok_or_else(|| {
+    // If target exists (implies allow_replace), save a rollback copy before replacing;
+    // remove the rollback file automatically if restore fails before publication.
+    let mut rollback_guard = if fs::symlink_metadata(target_database_path).is_ok() {
+        let rollback_dest = parent.join(format!(".statememory-rollback-{pid}-{nonce}.db"));
+        if backup_database_internal(target_database_path, &rollback_dest, true).is_err() {
+            validate_lifecycle_path(target_database_path, true)?;
+            fs::copy(target_database_path, &rollback_dest)?;
+            #[cfg(unix)]
+            fs::set_permissions(&rollback_dest, fs::Permissions::from_mode(0o600))?;
+            sync_regular_file_nofollow(&rollback_dest)?;
+        }
+        RollbackCleanup(Some(rollback_dest))
+    } else {
+        RollbackCleanup(None)
+    };
+
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".statememory-restore-stage-")
+        .tempdir_in(parent)?;
+    #[cfg(unix)]
+    fs::set_permissions(stage_dir.path(), fs::Permissions::from_mode(0o700))?;
+    let staged_target = stage_dir.path().join("staged.db");
+
+    let staged_target_str = staged_target.to_str().ok_or_else(|| {
         DoctorError::InvalidBackup(
             "temporary restore target path cannot convert to string".to_string(),
         )
     })?;
-
-    let restore_res = src.execute("VACUUM INTO ?;", [temp_target_str]);
+    src.execute("VACUUM INTO ?;", [staged_target_str])?;
     drop(src);
-    if let Err(err) = restore_res {
-        let _ = fs::remove_file(&temp_target);
-        return Err(DoctorError::Sqlite(err));
-    }
 
     #[cfg(unix)]
-    let _ = fs::set_permissions(&temp_target, fs::Permissions::from_mode(0o600));
+    fs::set_permissions(&staged_target, fs::Permissions::from_mode(0o600))?;
 
-    if let Err(err) = initialize_v2_extension(&temp_target) {
-        let _ = fs::remove_file(&temp_target);
-        return Err(DoctorError::Storage(err));
+    // Verify staged database integrity, schema fidelity, and exact logical counts before touching target
+    let staged_conn = open_database_read_only(&staged_target)?;
+    check_sqlite_integrity_redacted(&staged_conn, "staged restore target")?;
+    let staged_counts = validate_database_schema(&staged_conn)?;
+    drop(staged_conn);
+    if staged_counts != source_counts {
+        return Err(DoctorError::InvalidBackup(
+            "staged restore logical record counts do not match backup".to_string(),
+        ));
     }
 
-    // Checkpoint and clean up any stale WAL/SHM sidecars of target database before replacement
-    if target_database_path.exists() {
-        if let Ok(conn) =
-            Connection::open_with_flags(target_database_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    sync_regular_file_nofollow(&staged_target)?;
+
+    // Only under allow_replace, quiesce existing target WAL and remove target sidecars after staging succeeds
+    if allow_replace {
+        if fs::symlink_metadata(target_database_path).is_ok() {
+            if let Ok(conn) = crate::storage::open_database_read_write(target_database_path) {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        }
+        if fs::symlink_metadata(&wal_path).is_ok() {
+            validate_sidecar_if_present(&wal_path)?;
+            fs::remove_file(&wal_path)?;
+        }
+        if fs::symlink_metadata(&shm_path).is_ok() {
+            validate_sidecar_if_present(&shm_path)?;
+            fs::remove_file(&shm_path)?;
         }
     }
-    let wal_path = PathBuf::from(format!("{}-wal", target_database_path.to_string_lossy()));
-    let shm_path = PathBuf::from(format!("{}-shm", target_database_path.to_string_lossy()));
-    if wal_path.exists() {
-        let _ = fs::remove_file(&wal_path);
+
+    validate_lifecycle_path(target_database_path, false)?;
+    if allow_replace {
+        fs::rename(&staged_target, target_database_path)?;
+    } else {
+        fs::hard_link(&staged_target, target_database_path)?;
     }
-    if shm_path.exists() {
-        let _ = fs::remove_file(&shm_path);
-    }
+    let rollback_path = rollback_guard.0.take();
+    let _ = stage_dir.close();
 
-    // Atomic publication to target
-    fs::rename(&temp_target, target_database_path).map_err(|e| {
-        let _ = fs::remove_file(&temp_target);
-        DoctorError::Io(e)
-    })?;
+    sync_regular_file_nofollow(target_database_path)?;
+    let dir_sync_ok = sync_directory_nofollow(parent).is_ok();
 
-    #[cfg(unix)]
-    let _ = fs::set_permissions(target_database_path, fs::Permissions::from_mode(0o600));
-
-    // Call fsync on restored database
-    if let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(target_database_path)
-    {
-        let _ = file.sync_all();
-    }
-
-    // Call fsync on parent directory to ensure directory entry durability
-    if let Ok(dir_file) = fs::File::open(parent) {
-        let _ = dir_file.sync_all();
-    }
-
-    let bytes = fs::metadata(target_database_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let bytes = fs::symlink_metadata(target_database_path)?.len();
+    let status = if dir_sync_ok {
+        "success"
+    } else {
+        "published_durability_unconfirmed"
+    };
 
     let mut res_map = json!({
-        "status": "success",
+        "status": status,
+        "durability_confirmed": dir_sync_ok,
         "restored_from": backup_path.to_string_lossy(),
         "database": target_database_path.to_string_lossy(),
         "bytes": bytes,
@@ -743,6 +1318,7 @@ impl Drop for HealthyDependencies {
 mod tests {
     use super::*;
     use crate::storage::initialize_database;
+    use crate::v2_storage::initialize_v2_extension;
     use std::path::PathBuf;
     use tempfile::tempdir;
 

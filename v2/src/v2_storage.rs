@@ -10,7 +10,7 @@ use crate::v2_protocol::{
     validate_v2_label_text, validate_v2_structural_object, validate_v2_subject_text,
     validate_v2_timestamp_text,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -54,8 +54,47 @@ pub struct NewV2Event<'a> {
 }
 
 pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError> {
-    let connection = open_database_read_write(database_path)?;
-    connection.execute_batch(
+    let mut connection = open_database_read_write(database_path)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing_v2_tables: i64 = transaction.query_row(
+        "
+        SELECT COUNT(*)
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name IN (
+              'v2_schema_version',
+              'v2_events',
+              'v2_states',
+              'v2_collector_coverage',
+              'v2_checkpoints'
+          )
+        ",
+        [],
+        |row| row.get(0),
+    )?;
+    if existing_v2_tables > 0 {
+        let has_schema_table: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'v2_schema_version'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_schema_table == 0 {
+            return Err(StorageError::Invalid(
+                "database has partial V2 extension schema without v2_schema_version",
+            ));
+        }
+        let version_count: i64 =
+            transaction.query_row("SELECT COUNT(*) FROM v2_schema_version", [], |row| {
+                row.get(0)
+            })?;
+        if version_count != 1 {
+            return Err(StorageError::Invalid(
+                "v2_schema_version table must contain exactly one row",
+            ));
+        }
+    }
+
+    transaction.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS v2_schema_version (
             version INTEGER NOT NULL
@@ -124,60 +163,70 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
         ",
     )?;
 
-    let version: Option<i64> = connection
-        .query_row("SELECT version FROM v2_schema_version LIMIT 1", [], |row| {
-            row.get(0)
-        })
-        .optional()?;
+    let schema_meta: (i64, Option<i64>, Option<i64>) = transaction.query_row(
+        "SELECT COUNT(*), MIN(version), MAX(version) FROM v2_schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
 
-    match version {
-        None => {
-            connection.execute(
+    match schema_meta {
+        (0, _, _) => {
+            transaction.execute(
                 "INSERT INTO v2_schema_version (version) VALUES (?)",
                 params![V2_EXTENSION_SCHEMA_VERSION],
             )?;
         }
-        Some(current) if current > V2_EXTENSION_SCHEMA_VERSION => {
+        (count, _, _) if count != 1 => {
+            return Err(StorageError::Invalid(
+                "v2_schema_version table must contain exactly one row",
+            ));
+        }
+        (1, Some(min_v), Some(max_v)) if min_v <= 0 || max_v <= 0 => {
+            return Err(StorageError::Invalid(
+                "V2 extension schema version must be a positive integer",
+            ));
+        }
+        (1, _, Some(current)) if current > V2_EXTENSION_SCHEMA_VERSION => {
             return Err(StorageError::Invalid(
                 "V2 extension schema is newer than supported",
             ));
         }
-        Some(current) if current < V2_EXTENSION_SCHEMA_VERSION => {
+        (1, _, Some(current)) if current < V2_EXTENSION_SCHEMA_VERSION => {
             if current < 3 {
-                if !table_has_column(&connection, "v2_collector_coverage", "last_success_at")? {
-                    connection.execute(
+                if !table_has_column(&transaction, "v2_collector_coverage", "last_success_at")? {
+                    transaction.execute(
                         "ALTER TABLE v2_collector_coverage ADD COLUMN last_success_at TEXT",
                         [],
                     )?;
                 }
-                if !table_has_column(&connection, "v2_collector_coverage", "last_attempt_at")? {
-                    connection.execute(
+                if !table_has_column(&transaction, "v2_collector_coverage", "last_attempt_at")? {
+                    transaction.execute(
                         "ALTER TABLE v2_collector_coverage ADD COLUMN last_attempt_at TEXT",
                         [],
                     )?;
                 }
-                connection.execute(
+                transaction.execute(
                     "UPDATE v2_collector_coverage SET
                         last_attempt_at = observed_at,
                         last_success_at = CASE WHEN coverage_status = 'healthy' THEN observed_at ELSE NULL END
                      WHERE last_attempt_at IS NULL",
                     [],
                 )?;
-                if !table_has_column(&connection, "v2_states", "first_observed_at")? {
-                    connection.execute(
+                if !table_has_column(&transaction, "v2_states", "first_observed_at")? {
+                    transaction.execute(
                         "ALTER TABLE v2_states ADD COLUMN first_observed_at TEXT",
                         [],
                     )?;
                 }
-                if !table_has_column(&connection, "v2_states", "last_changed_at")? {
-                    connection
+                if !table_has_column(&transaction, "v2_states", "last_changed_at")? {
+                    transaction
                         .execute("ALTER TABLE v2_states ADD COLUMN last_changed_at TEXT", [])?;
                 }
-                if !table_has_column(&connection, "v2_states", "last_verified_at")? {
-                    connection
+                if !table_has_column(&transaction, "v2_states", "last_verified_at")? {
+                    transaction
                         .execute("ALTER TABLE v2_states ADD COLUMN last_verified_at TEXT", [])?;
                 }
-                connection.execute(
+                transaction.execute(
                     "UPDATE v2_states SET
                         first_observed_at = observed_at,
                         last_changed_at = observed_at,
@@ -187,16 +236,22 @@ pub fn initialize_v2_extension(database_path: &Path) -> Result<(), StorageError>
                 )?;
             }
             if current < 4 {
-                migrate_v2_to_schema4(&connection)?;
+                migrate_v2_to_schema4(&transaction)?;
             }
-            connection.execute(
+            transaction.execute(
                 "UPDATE v2_schema_version SET version = ?",
                 params![V2_EXTENSION_SCHEMA_VERSION],
             )?;
         }
-        Some(_) => {}
+        (1, _, Some(_)) => {}
+        _ => {
+            return Err(StorageError::Invalid(
+                "V2 extension schema version is malformed",
+            ));
+        }
     }
 
+    transaction.commit()?;
     Ok(())
 }
 
@@ -572,23 +627,42 @@ fn list_all_v2_states_projection(
 ) -> Result<Vec<V2StateRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "v2_states", "attribution_status")?;
-    let sql = if has_attr {
-        "
-        SELECT state_type, subject, observed_at, state_json,
-               first_observed_at, last_changed_at, last_verified_at,
-               attribution_profile, attribution_status
-        FROM v2_states
-        ORDER BY state_type ASC, subject ASC
-        "
+    let first_col = if table_has_column(&connection, "v2_states", "first_observed_at")? {
+        "first_observed_at"
     } else {
-        "
-        SELECT state_type, subject, observed_at, state_json,
-               first_observed_at, last_changed_at, last_verified_at
-        FROM v2_states
-        ORDER BY state_type ASC, subject ASC
-        "
+        "NULL"
     };
-    let mut statement = connection.prepare(sql)?;
+    let changed_col = if table_has_column(&connection, "v2_states", "last_changed_at")? {
+        "last_changed_at"
+    } else {
+        "NULL"
+    };
+    let verified_col = if table_has_column(&connection, "v2_states", "last_verified_at")? {
+        "last_verified_at"
+    } else {
+        "NULL"
+    };
+    let sql = if has_attr {
+        format!(
+            "
+            SELECT state_type, subject, observed_at, state_json,
+                   {first_col}, {changed_col}, {verified_col},
+                   attribution_profile, attribution_status
+            FROM v2_states
+            ORDER BY state_type ASC, subject ASC
+            "
+        )
+    } else {
+        format!(
+            "
+            SELECT state_type, subject, observed_at, state_json,
+                   {first_col}, {changed_col}, {verified_col}
+            FROM v2_states
+            ORDER BY state_type ASC, subject ASC
+            "
+        )
+    };
+    let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map([], |row| {
         let state_type: String = row.get(0)?;
         if let Some(predicate) = allow_state_type {
@@ -690,6 +764,80 @@ pub fn list_ordinary_v2_coverage(
         .collect())
 }
 
+fn list_ordinary_v2_coverage_with_profiles(
+    database_path: &Path,
+    profiles: &[Profile],
+) -> Result<Vec<V2CoverageRecord>, StorageError> {
+    let connection = open_database_read_only(database_path)?;
+    let has_attr = table_has_column(&connection, "v2_collector_coverage", "attribution_status")?;
+    let has_last_success =
+        table_has_column(&connection, "v2_collector_coverage", "last_success_at")?;
+    let has_last_attempt =
+        table_has_column(&connection, "v2_collector_coverage", "last_attempt_at")?;
+    let meta_sql = if has_attr {
+        "SELECT collector_id, attribution_profile, attribution_status
+         FROM v2_collector_coverage
+         ORDER BY collector_id ASC"
+    } else {
+        "SELECT collector_id
+         FROM v2_collector_coverage
+         ORDER BY collector_id ASC"
+    };
+    let mut meta_stmt = connection.prepare(meta_sql)?;
+    let mut meta_rows = meta_stmt.query([])?;
+    let last_success_col = if has_last_success {
+        "last_success_at"
+    } else {
+        "NULL"
+    };
+    let last_attempt_col = if has_last_attempt {
+        "last_attempt_at"
+    } else {
+        "NULL"
+    };
+    let payload_sql = format!(
+        "SELECT coverage_status, observed_at, reason_code, {last_success_col}, {last_attempt_col}
+         FROM v2_collector_coverage
+         WHERE collector_id = ?1"
+    );
+    let mut payload_stmt = connection.prepare(&payload_sql)?;
+    let mut result = Vec::new();
+    while let Some(row) = meta_rows.next()? {
+        let collector_id: String = row.get(0)?;
+        let classified = classify_v2_coverage(&collector_id);
+        let attribution = if has_attr {
+            let p: Option<String> = row.get(1)?;
+            let s: Option<String> = row.get(2)?;
+            Attribution::from_db_fields(p.as_deref(), s.as_deref())
+        } else {
+            classified
+        };
+        if !attribution.is_visible_in_ordinary_view(profiles)
+            || attribution != classified
+            || !crate::profile::is_collector_authorized(profiles, &collector_id)
+        {
+            continue;
+        }
+        let record = payload_stmt.query_row(params![&collector_id], |payload| {
+            let observed_at: String = payload.get(1)?;
+            let last_attempt_at: Option<String> = payload.get(4)?;
+            Ok(crate::environment_projection::project_coverage(
+                V2CoverageRecord {
+                    collector_id: collector_id.clone(),
+                    coverage_status: payload.get(0)?,
+                    observed_at: observed_at.clone(),
+                    reason_code: payload.get(2)?,
+                    last_success_at: payload.get(3)?,
+                    last_attempt_at: last_attempt_at.or(Some(observed_at)),
+                    attribution,
+                },
+            ))
+        })?;
+        result.push(record);
+    }
+    Ok(result)
+}
+
 pub fn list_v2_coverage(database_path: &Path) -> Result<Vec<V2CoverageRecord>, StorageError> {
     let connection = open_database_read_only(database_path)?;
     let has_attr = table_has_column(&connection, "v2_collector_coverage", "attribution_status")?;
@@ -755,17 +903,10 @@ pub(crate) fn scoped_v2_coverage(
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if matches!(schema.1, Some(1..=3)) {
+    if schema.0 == 1 && matches!(schema.1, Some(1..=3)) {
         drop(transaction);
         drop(connection);
-        return Ok(list_ordinary_v2_coverage(database_path)?
-            .into_iter()
-            .filter(|r| {
-                r.attribution.is_visible_in_ordinary_view(profiles)
-                    && classify_v2_coverage(&r.collector_id) == r.attribution
-                    && crate::profile::is_collector_authorized(profiles, &r.collector_id)
-            })
-            .collect());
+        return list_ordinary_v2_coverage_with_profiles(database_path, profiles);
     }
     if schema != (1, Some(V2_EXTENSION_SCHEMA_VERSION)) {
         return Err(StorageError::Invalid("unsupported raw V2 evidence schema"));
@@ -793,20 +934,15 @@ pub(crate) fn scoped_projection_records_filtered(
     allow_state_type: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<V2EvidenceRecords, StorageError> {
     let connection = open_database_read_only(database_path)?;
-    let version: Option<i64> =
-        connection.query_row("SELECT MAX(version) FROM v2_schema_version", [], |r| {
-            r.get(0)
-        })?;
-    if matches!(version, Some(1..=3)) {
+    let schema: (i64, Option<i64>) = connection.query_row(
+        "SELECT COUNT(*), MAX(version) FROM v2_schema_version",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if schema.0 == 1 && matches!(schema.1, Some(1..=3)) {
         let states =
             list_all_v2_states_projection(database_path, true, Some(profiles), allow_state_type)?;
-        let coverage = list_ordinary_v2_coverage(database_path)?
-            .into_iter()
-            .filter(|r| {
-                r.attribution.is_visible_in_ordinary_view(profiles)
-                    && crate::profile::is_collector_authorized(profiles, &r.collector_id)
-            })
-            .collect();
+        let coverage = list_ordinary_v2_coverage_with_profiles(database_path, profiles)?;
         Ok(V2EvidenceRecords { states, coverage })
     } else {
         read_scoped_v2_evidence_filtered(database_path, profiles, allow_state_type)
@@ -873,7 +1009,7 @@ fn scoped_projection_records_selected(
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let legacy = matches!(schema.1, Some(1..=3));
+    let legacy = schema.0 == 1 && matches!(schema.1, Some(1..=3));
     if context && legacy {
         return Err(StorageError::Invalid("context requires current V2 schema"));
     }
@@ -1009,13 +1145,7 @@ fn scoped_projection_records_selected(
     let coverage = if context {
         Vec::new()
     } else if legacy {
-        list_ordinary_v2_coverage(database_path)?
-            .into_iter()
-            .filter(|r| {
-                r.attribution.is_visible_in_ordinary_view(profiles)
-                    && crate::profile::is_collector_authorized(profiles, &r.collector_id)
-            })
-            .collect()
+        list_ordinary_v2_coverage_with_profiles(database_path, profiles)?
     } else {
         read_scoped_v2_coverage_tx(&transaction, profiles, &scope, &mut bytes)?
     };
