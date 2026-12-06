@@ -183,31 +183,49 @@ pub fn refresh_visibility_projections(
     if result.is_err() {
         // Failed retained acquisition must not leave a previously authorized managed
         // projection visible. Existing ownership rules preserve explicit human conflicts.
-        crate::generated_cleanup::prune_disabled_profile_views_with_report(
+        // Destinations are independent: an ownership or I/O failure in one must
+        // not prevent invalidation of another. Retain bounded component identities,
+        // never raw filesystem/database error text, and aggregate only after all attempts.
+        let generated_failed = crate::generated_cleanup::prune_disabled_profile_views_with_report(
             &config.generated_root,
             &[],
         )
-        .map_err(|_| ReconcileError {
-            code: "visibility_projection_refresh_failed",
-        })?;
-        crate::snapshot::publish_current_snapshot_with_profiles(
+        .is_err();
+        let v1_failed = crate::snapshot::publish_current_snapshot_with_profiles(
             &config.database_path,
             &config.export_root().join("current-v1.json"),
             observed_at,
             Some(&[]),
         )
-        .map_err(|_| ReconcileError {
-            code: "visibility_projection_refresh_failed",
-        })?;
-        crate::v2_snapshot::publish_v2_snapshot_with_profiles(
+        .is_err();
+        let v2_failed = crate::v2_snapshot::publish_v2_snapshot_with_profiles(
             &config.database_path,
             &config.export_root().join("current-v2.json"),
             observed_at,
             Some(&[]),
         )
-        .map_err(|_| ReconcileError {
-            code: "visibility_projection_refresh_failed",
-        })?;
+        .is_err();
+        let emergency_code = match (generated_failed, v1_failed, v2_failed) {
+            (false, false, false) => None,
+            (true, false, false) => {
+                Some("visibility_projection_refresh_failed_emergency_generated")
+            }
+            (false, true, false) => Some("visibility_projection_refresh_failed_emergency_v1"),
+            (false, false, true) => Some("visibility_projection_refresh_failed_emergency_v2"),
+            (true, true, false) => {
+                Some("visibility_projection_refresh_failed_emergency_generated_v1")
+            }
+            (true, false, true) => {
+                Some("visibility_projection_refresh_failed_emergency_generated_v2")
+            }
+            (false, true, true) => Some("visibility_projection_refresh_failed_emergency_v1_v2"),
+            (true, true, true) => {
+                Some("visibility_projection_refresh_failed_emergency_generated_v1_v2")
+            }
+        };
+        if let Some(code) = emergency_code {
+            return Err(ReconcileError { code });
+        }
     }
     result
 }
