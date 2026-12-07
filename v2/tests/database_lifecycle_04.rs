@@ -12,8 +12,8 @@ use statememory::{
     },
     config::{load_observer_config, ObserverConfig},
     doctor::{
-        backup_database, backup_database_with_hooks, restore_database, run_doctor,
-        run_doctor_with_options, BackupFaultHooks, DoctorOptions,
+        backup_database, backup_database_with_hooks, restore_database, restore_database_with_hooks,
+        run_doctor, run_doctor_with_options, BackupFaultHooks, DoctorOptions, RestoreFaultHooks,
     },
     lifecycle::record_removal,
     observation::record_observation,
@@ -943,6 +943,41 @@ fn c04_12_incomplete_integrity_check_never_labeled_healthy() {
         .iter()
         .any(|c| c.name == "sqlite_integrity" && c.status == "incomplete"));
 
+    // Active watchdog interruption while an exclusive lock blocks PRAGMA integrity_check(1)
+    let db_path = f.db();
+    let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(0);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
+    let lock_thread = std::thread::spawn(move || {
+        let lock_conn = Connection::open(&db_path).unwrap();
+        lock_conn
+            .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = done_rx.recv_timeout(Duration::from_secs(3));
+        let _ = lock_conn.execute_batch("ROLLBACK;");
+    });
+    locked_rx.recv().unwrap();
+
+    let active_timeout_opts = DoctorOptions {
+        integrity_timeout: Some(Duration::from_millis(50)),
+        cancel_integrity: None,
+    };
+    let started = Instant::now();
+    let doc_active = run_doctor_with_options(&f.db(), &active_timeout_opts).unwrap();
+    let elapsed = started.elapsed();
+    let _ = done_tx.send(());
+    lock_thread.join().unwrap();
+
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "active integrity interruption took too long: {elapsed:?}"
+    );
+    assert_eq!(doc_active.status, "incomplete");
+    assert!(doc_active
+        .checks
+        .iter()
+        .any(|c| c.name == "sqlite_integrity" && c.status == "incomplete"));
+
     assert_eq!(sha256_file(&f.db()), pre_sha);
 }
 
@@ -1833,4 +1868,379 @@ fn c04_29_operate_offline_and_standalone() {
     );
     assert!(h1["returned_count"].as_u64().unwrap() > 0);
     assert!(h2["returned_count"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn c04_f01_backup_destination_sidecar_conflicts() {
+    let f = Fixture::new();
+    f.seed_populated_history();
+    let backup_dir = f.root().join("backups");
+    fs::create_dir_all(&backup_dir).unwrap();
+
+    // 1. Pre-existing destination with WAL and SHM sidecars must fail closed under !allow_replace
+    let dest = backup_dir.join("with-sidecars.db");
+    let dest_wal = PathBuf::from(format!("{}-wal", dest.to_string_lossy()));
+    let dest_shm = PathBuf::from(format!("{}-shm", dest.to_string_lossy()));
+    fs::write(&dest, b"FOREIGN_DB").unwrap();
+    fs::write(&dest_wal, b"FOREIGN_WAL_PAYLOAD").unwrap();
+    fs::write(&dest_shm, b"FOREIGN_SHM_PAYLOAD").unwrap();
+    assert!(backup_database(&f.db(), &dest, false).is_err());
+    assert_eq!(fs::read(&dest).unwrap(), b"FOREIGN_DB");
+    assert_eq!(fs::read(&dest_wal).unwrap(), b"FOREIGN_WAL_PAYLOAD");
+    assert_eq!(fs::read(&dest_shm).unwrap(), b"FOREIGN_SHM_PAYLOAD");
+
+    // 2. Orphaned destination -wal / -shm (no main destination DB) must fail closed under BOTH !allow_replace and allow_replace
+    let orphan_wal_dest = backup_dir.join("orphan-wal.db");
+    let orphan_wal = PathBuf::from(format!("{}-wal", orphan_wal_dest.to_string_lossy()));
+    fs::write(&orphan_wal, b"ORPHAN_FOREIGN_WAL").unwrap();
+    for allow in [false, true] {
+        assert!(
+            backup_database(&f.db(), &orphan_wal_dest, allow).is_err(),
+            "orphaned destination -wal must be rejected (allow_replace={allow})"
+        );
+        assert!(!orphan_wal_dest.exists());
+        assert_eq!(fs::read(&orphan_wal).unwrap(), b"ORPHAN_FOREIGN_WAL");
+    }
+
+    let orphan_shm_dest = backup_dir.join("orphan-shm.db");
+    let orphan_shm = PathBuf::from(format!("{}-shm", orphan_shm_dest.to_string_lossy()));
+    fs::write(&orphan_shm, b"ORPHAN_FOREIGN_SHM").unwrap();
+    for allow in [false, true] {
+        assert!(
+            backup_database(&f.db(), &orphan_shm_dest, allow).is_err(),
+            "orphaned destination -shm must be rejected (allow_replace={allow})"
+        );
+        assert!(!orphan_shm_dest.exists());
+        assert_eq!(fs::read(&orphan_shm).unwrap(), b"ORPHAN_FOREIGN_SHM");
+    }
+
+    // 3. Concurrent destination -wal created before publication must fail closed without touching foreign bytes
+    let race_dest = backup_dir.join("race-wal.db");
+    let race_wal = PathBuf::from(format!("{}-wal", race_dest.to_string_lossy()));
+    let race_wal_clone = race_wal.clone();
+    let hooks = BackupFaultHooks {
+        before_publish: Some(Box::new(move || {
+            fs::write(&race_wal_clone, b"CONCURRENT_WAL_MARKER").unwrap();
+        })),
+        ..Default::default()
+    };
+    assert!(
+        backup_database_with_hooks(&f.db(), &race_dest, false, hooks).is_err(),
+        "concurrent destination -wal created before publish must reject publication"
+    );
+    assert!(!race_dest.exists());
+    assert_eq!(fs::read(&race_wal).unwrap(), b"CONCURRENT_WAL_MARKER");
+
+    // 4. allow_replace = true over corrupt/non-SQLite destination with -wal/-shm MUST fail closed
+    assert!(
+        backup_database(&f.db(), &dest, true).is_err(),
+        "corrupt destination with sidecars must be rejected even under allow_replace"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"FOREIGN_DB");
+    assert_eq!(fs::read(&dest_wal).unwrap(), b"FOREIGN_WAL_PAYLOAD");
+    assert_eq!(fs::read(&dest_shm).unwrap(), b"FOREIGN_SHM_PAYLOAD");
+
+    // 5. allow_replace = true over valid SQLite destination with WAL:
+    // blocked checkpoint fails cleanly without deleting WAL; clean quiesce replaces DB and removes stale sidecars.
+    let valid_replace_dest = backup_dir.join("valid-replace.db");
+    let vr_wal = PathBuf::from(format!("{}-wal", valid_replace_dest.to_string_lossy()));
+    let vr_shm = PathBuf::from(format!("{}-shm", valid_replace_dest.to_string_lossy()));
+    backup_database(&f.db(), &valid_replace_dest, false).unwrap();
+    {
+        let rw = Connection::open(&valid_replace_dest).unwrap();
+        rw.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+    }
+    let vr_reader =
+        Connection::open_with_flags(&valid_replace_dest, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    vr_reader.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 = vr_reader
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    record_project_checkpoint(
+        &valid_replace_dest,
+        ProjectCheckpointRequest {
+            project_id: "alpha",
+            observed_at: T4,
+            success_source: CheckpointSuccessSource::BuildPassed,
+        },
+    )
+    .unwrap();
+    assert!(vr_wal.exists() && fs::metadata(&vr_wal).unwrap().len() > 0);
+    let vr_pre_digest = logical_digest(&valid_replace_dest);
+    assert!(
+        backup_database(&f.db(), &valid_replace_dest, true).is_err(),
+        "allow_replace backup must fail when destination WAL checkpoint is blocked"
+    );
+    drop(vr_reader);
+    assert_eq!(logical_digest(&valid_replace_dest), vr_pre_digest);
+
+    // Attach idle connection without read snapshot so -wal exists during replacement quiesce
+    let vr_idle = Connection::open(&valid_replace_dest).unwrap();
+    vr_idle
+        .execute_batch("PRAGMA wal_autocheckpoint = 0;")
+        .unwrap();
+    let _: i64 = vr_idle
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    let ok_replace = backup_database(&f.db(), &valid_replace_dest, true).unwrap();
+    drop(vr_idle);
+    assert_eq!(ok_replace["status"], "success");
+    assert!(!vr_wal.exists() && !vr_shm.exists());
+    assert_eq!(logical_digest(&valid_replace_dest), logical_digest(&f.db()));
+}
+
+#[test]
+fn c04_f02_symmetric_source_target_alias_protection() {
+    let f = Fixture::new();
+    f.seed_populated_history();
+    let before = logical_digest(&f.db());
+
+    // 1. Valid backup whose filename matches restore target's -wal or -shm MUST be rejected without mutating source or creating target
+    let restore_dir = f.root().join("alias-restore");
+    fs::create_dir_all(&restore_dir).unwrap();
+    let target = restore_dir.join("restored.db");
+    let target_wal = PathBuf::from(format!("{}-wal", target.to_string_lossy()));
+    let target_shm = PathBuf::from(format!("{}-shm", target.to_string_lossy()));
+
+    backup_database(&f.db(), &target_wal, false).unwrap();
+    let target_wal_sha = sha256_file(&target_wal);
+    for allow in [false, true] {
+        assert!(
+            restore_database(&target_wal, &target, allow).is_err(),
+            "restore from target-wal onto target must fail (allow_replace={allow})"
+        );
+        assert_eq!(sha256_file(&target_wal), target_wal_sha);
+        assert!(!target.exists());
+    }
+
+    backup_database(&f.db(), &target_shm, false).unwrap();
+    let target_shm_sha = sha256_file(&target_shm);
+    for allow in [false, true] {
+        assert!(
+            restore_database(&target_shm, &target, allow).is_err(),
+            "restore from target-shm onto target must fail (allow_replace={allow})"
+        );
+        assert_eq!(sha256_file(&target_shm), target_shm_sha);
+        assert!(!target.exists());
+    }
+
+    // Hard-link alias to target-wal must also be rejected before mutation
+    let target2 = restore_dir.join("linked.db");
+    let target2_wal = PathBuf::from(format!("{}-wal", target2.to_string_lossy()));
+    let hardlink_alias = restore_dir.join("backup-copy.db");
+    fs::hard_link(&target_wal, &hardlink_alias).unwrap();
+    fs::hard_link(&hardlink_alias, &target2_wal).unwrap();
+    assert!(restore_database(&hardlink_alias, &target2, true).is_err());
+    assert_eq!(sha256_file(&hardlink_alias), target_wal_sha);
+    assert!(!target2.exists());
+
+    // 2. Backup where source DB is named '{dest}-wal' backed up onto '{dest}' MUST be rejected
+    let alias_dest = restore_dir.join("out.db");
+    let alias_src_as_wal = PathBuf::from(format!("{}-wal", alias_dest.to_string_lossy()));
+    backup_database(&f.db(), &alias_src_as_wal, false).unwrap();
+    let src_wal_sha = sha256_file(&alias_src_as_wal);
+    assert!(backup_database(&alias_src_as_wal, &alias_dest, false).is_err());
+    assert_eq!(sha256_file(&alias_src_as_wal), src_wal_sha);
+    assert!(!alias_dest.exists());
+    assert_eq!(logical_digest(&f.db()), before);
+}
+
+#[test]
+fn c04_f03_replacement_restore_failure_safety() {
+    let f = Fixture::new();
+    f.seed_populated_history();
+    let snap = f.root().join("backups/valid-snap.db");
+    backup_database(&f.db(), &snap, false).unwrap();
+    let snap_digest = logical_digest(&snap);
+
+    // 1. WAL-mode target with committed WAL frame and active reader blocking TRUNCATE checkpoint:
+    // replacement restore MUST fail cleanly WITHOUT truncating/deleting WAL or leaving rollback artifacts.
+    let target_dir = f.root().join("replace-target");
+    fs::create_dir_all(&target_dir).unwrap();
+    let target = target_dir.join("state.db");
+    restore_database(&snap, &target, false).unwrap();
+    {
+        let rw = Connection::open(&target).unwrap();
+        rw.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+    }
+    // Open an earlier read snapshot BEFORE writing checkpoint so committed frames stay in -wal
+    // and PRAGMA wal_checkpoint(TRUNCATE) reports busy != 0 while reader is open.
+    let reader = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    reader.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+
+    record_project_checkpoint(
+        &target,
+        ProjectCheckpointRequest {
+            project_id: "alpha",
+            observed_at: T4,
+            success_source: CheckpointSuccessSource::TestsPassed,
+        },
+    )
+    .unwrap();
+    let target_wal = PathBuf::from(format!("{}-wal", target.to_string_lossy()));
+    assert!(target_wal.exists() && fs::metadata(&target_wal).unwrap().len() > 0);
+    let expected_pre_wal_digest = logical_digest(&target);
+
+    assert!(
+        restore_database(&snap, &target, true).is_err(),
+        "replacement restore must fail when target WAL cannot be cleanly checkpointed"
+    );
+    drop(reader);
+
+    // Committed WAL history MUST still be intact and zero stray .statememory-rollback-* files left behind
+    assert_eq!(logical_digest(&target), expected_pre_wal_digest);
+    assert!(target_wal.exists());
+    assert!(!dir_inventory(&target_dir)
+        .keys()
+        .any(|k| k.starts_with(".statememory-rollback-")));
+
+    // 2. Successful replacement of valid WAL target produces sqlite_consistent_snapshot rollback artifact
+    let ok_res = restore_database(&snap, &target, true).unwrap();
+    assert_eq!(ok_res["status"], "success");
+    assert_eq!(ok_res["rollback_kind"], "sqlite_consistent_snapshot");
+    let rb1 = PathBuf::from(ok_res["rollback_path"].as_str().unwrap());
+    assert!(rb1.is_file());
+    assert_eq!(logical_digest(&rb1), expected_pre_wal_digest);
+    assert_eq!(logical_digest(&target), snap_digest);
+
+    // 3. Corrupt/non-SQLite target paired with an uncheckpointable -wal sidecar under allow_replace
+    // MUST fail closed without unlinking -wal or claiming raw copy is WAL-consistent
+    let corrupt_with_wal_dir = f.root().join("corrupt-wal-target");
+    fs::create_dir_all(&corrupt_with_wal_dir).unwrap();
+    let cw_target = corrupt_with_wal_dir.join("state.db");
+    let cw_wal = PathBuf::from(format!("{}-wal", cw_target.to_string_lossy()));
+    fs::write(&cw_target, b"CORRUPT_HEADER_BYTES").unwrap();
+    fs::write(&cw_wal, b"UNCHECKPOINTABLE_WAL_BYTES").unwrap();
+    assert!(
+        restore_database(&snap, &cw_target, true).is_err(),
+        "corrupt target with -wal sidecar must fail closed rather than silently dropping WAL"
+    );
+    assert_eq!(fs::read(&cw_target).unwrap(), b"CORRUPT_HEADER_BYTES");
+    assert_eq!(fs::read(&cw_wal).unwrap(), b"UNCHECKPOINTABLE_WAL_BYTES");
+    assert!(!dir_inventory(&corrupt_with_wal_dir)
+        .keys()
+        .any(|k| k.starts_with(".statememory-rollback-")));
+
+    // 4. Corrupt target WITHOUT sidecars succeeds under allow_replace and labels raw copy truthfully
+    let corrupt_plain_dir = f.root().join("corrupt-plain-target");
+    fs::create_dir_all(&corrupt_plain_dir).unwrap();
+    let cp_target = corrupt_plain_dir.join("state.db");
+    fs::write(&cp_target, b"RAW_CORRUPT_TARGET_ONLY").unwrap();
+    let cp_res = restore_database(&snap, &cp_target, true).unwrap();
+    assert_eq!(cp_res["rollback_kind"], "raw_file_copy_unverified");
+    let rb2 = PathBuf::from(cp_res["rollback_path"].as_str().unwrap());
+    assert_eq!(fs::read(&rb2).unwrap(), b"RAW_CORRUPT_TARGET_ONLY");
+    assert_eq!(logical_digest(&cp_target), snap_digest);
+
+    // 5. RestoreFaultHooks: prepublication faults clean unused rollback and preserve target/WAL;
+    // post-mutation/publish-uncertainty faults retain rollback and restored artifact.
+    let hooks_dir = f.root().join("restore-hooks-target");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    let h_target = hooks_dir.join("state.db");
+    restore_database(&snap, &h_target, false).unwrap();
+    {
+        let rw = Connection::open(&h_target).unwrap();
+        rw.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+    }
+    let wal_hold =
+        Connection::open_with_flags(&h_target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    wal_hold.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 = wal_hold
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    record_project_checkpoint(
+        &h_target,
+        ProjectCheckpointRequest {
+            project_id: "alpha",
+            observed_at: T4,
+            success_source: CheckpointSuccessSource::BuildPassed,
+        },
+    )
+    .unwrap();
+    drop(wal_hold);
+    let h_pre_digest = logical_digest(&h_target);
+    let h_wal = PathBuf::from(format!("{}-wal", h_target.to_string_lossy()));
+
+    for (label, hooks) in [
+        (
+            "fail_stage",
+            RestoreFaultHooks {
+                fail_stage: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "fail_checkpoint",
+            RestoreFaultHooks {
+                fail_checkpoint: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert!(
+            restore_database_with_hooks(&snap, &h_target, true, hooks).is_err(),
+            "{label} should abort before replacing target"
+        );
+        assert_eq!(logical_digest(&h_target), h_pre_digest);
+        assert!(!dir_inventory(&hooks_dir).keys().any(|k| {
+            k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+        }));
+    }
+
+    // Hold an idle WAL connection (no active snapshot) so -wal remains on disk while checkpointable;
+    // fail_publish runs after quiesce_target_wal, so committed history stays intact and rollback_path is retained.
+    let idle_wal_conn = Connection::open(&h_target).unwrap();
+    idle_wal_conn
+        .execute_batch("PRAGMA wal_autocheckpoint = 0;")
+        .unwrap();
+    let _: i64 = idle_wal_conn
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    record_project_checkpoint(
+        &h_target,
+        ProjectCheckpointRequest {
+            project_id: "alpha",
+            observed_at: T4,
+            success_source: CheckpointSuccessSource::TestsPassed,
+        },
+    )
+    .unwrap();
+    assert!(h_wal.exists() && fs::metadata(&h_wal).unwrap().len() > 0);
+    let h_pre_publish_digest = logical_digest(&h_target);
+    assert!(restore_database_with_hooks(
+        &snap,
+        &h_target,
+        true,
+        RestoreFaultHooks {
+            fail_publish: true,
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert!(h_wal.exists());
+    drop(idle_wal_conn);
+    assert_eq!(logical_digest(&h_target), h_pre_publish_digest);
+    assert!(dir_inventory(&hooks_dir)
+        .keys()
+        .any(|k| k.starts_with(".statememory-rollback-")));
+
+    // Simulated post-publish dir-sync uncertainty returns explicit status and retains rollback_path
+    let post_uncertain = restore_database_with_hooks(
+        &snap,
+        &h_target,
+        true,
+        RestoreFaultHooks {
+            fail_post_publish_dir_sync: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(post_uncertain["status"], "published_durability_unconfirmed");
+    assert_eq!(post_uncertain["durability_confirmed"], false);
+    let rb3 = PathBuf::from(post_uncertain["rollback_path"].as_str().unwrap());
+    assert!(rb3.is_file());
+    assert_eq!(logical_digest(&h_target), snap_digest);
 }

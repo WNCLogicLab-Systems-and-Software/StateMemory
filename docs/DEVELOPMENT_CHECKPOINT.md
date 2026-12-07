@@ -722,3 +722,13 @@ Completed Assignment 04 (`SM04-ANTIGRAVITY-01`) implementation and native 30-con
 - Hardened `v2/src/doctor.rs` and `v2/src/cli.rs`: bounded interruptible `PRAGMA integrity_check(1)` (`DoctorOptions` / `"incomplete"` outcome), redacted SQLite diagnostics and CLI error messages, strict V1/V2 schema admission errors (`"failing"`), lifecycle path/alias/sidecar validation, `BackupFaultHooks` staging/parity/fsync/publish controls with atomic `hard_link` under `!allow_replace` and `"published_durability_unconfirmed"` on post-publish directory sync failure, and validated schema-preserving restore without unconditional V2 extension injection.
 - Documented contract in `docs/v2/DATABASE_LIFECYCLE_04_CONTRACT.md`.
 
+## Assignment 04 Corrective Closure (SM04-ANTIGRAVITY-02)
+
+Closed findings `04-F01`, `04-F02`, `04-F03`, and active watchdog interruption coverage for `04-12` in `v2/src/doctor.rs` and `v2/tests/database_lifecycle_04.rs` atop candidate `37a0fb1cf1e453d29cf07e5efdd38228d3f3878d`:
+
+- **`04-F01` Backup destination sidecar & orphan safety:** `backup_database_with_hooks` and `backup_database_internal_with_hooks` validate destination `-wal`/`-shm` sidecars up front and before publication, reject orphaned destination sidecars without unlinking them, reject destination sidecars under `!allow_replace`, and under `allow_replace` quiesce destination WAL before `fs::rename` and remove validated sidecars strictly after publication.
+- **`04-F02` Symmetric source/target alias protection:** `paths_alias_or_sidecar` checks all 3×3 combinations of `[path, path-wal, path-shm]` between source and destination before lock acquisition, mkdir, or mutation, rejecting restores from backups named `{target}-wal`/`{target}-shm` and hard-link aliases.
+- **`04-F03` Replacement restore failure safety:** Added `quiesce_target_wal` (`PRAGMA wal_checkpoint(TRUNCATE)` verifying `busy == 0`, `checkpointed == log`, and zero-byte `-wal` truncation), `RestoreFaultHooks` / `restore_database_with_hooks`, exclusive rollback creation (`ROLLBACK_SEQ` + `O_NOFOLLOW | O_CREAT | O_EXCL`), truthful `"rollback_kind"` (`"sqlite_consistent_snapshot"` vs `"raw_file_copy_unverified"`, failing closed on corrupt targets with uncheckpointable sidecars), post-rename sidecar cleanup, and mutation/post-publish rollback retention.
+- **Control `04-12` bounded busy-loop & active interruption:** Bounded `PRAGMA integrity_check(1)` busy retries alongside the `conn.get_interrupt_handle()` watchdog and skipped subsequent schema queries when interrupted so active lock contention resolves as `"incomplete"` within deadline.
+
+

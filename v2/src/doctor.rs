@@ -13,9 +13,11 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+
+static ROLLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -195,6 +197,7 @@ pub fn run_doctor_with_options(
                     let watchdog_interrupted = Arc::clone(&interrupted_by_watchdog);
                     let cancel_flag = options.cancel_integrity.clone();
                     let timeout = options.integrity_timeout;
+
                     let watchdog = std::thread::spawn(move || {
                         let started = Instant::now();
                         while !watchdog_finished.load(Ordering::SeqCst) {
@@ -211,10 +214,60 @@ pub fn run_doctor_with_options(
                         }
                     });
 
-                    let integrity: Result<String, rusqlite::Error> =
-                        conn.query_row("PRAGMA integrity_check(1);", [], |row| row.get(0));
+                    let integrity_started = Instant::now();
+                    let lock_wait_cap = options
+                        .integrity_timeout
+                        .unwrap_or(crate::storage::DEFAULT_BUSY_TIMEOUT)
+                        .min(crate::storage::DEFAULT_BUSY_TIMEOUT);
+                    let _ = conn.busy_timeout(Duration::from_millis(20));
+                    let integrity: Result<String, rusqlite::Error> = loop {
+                        if options
+                            .cancel_integrity
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                            || options
+                                .integrity_timeout
+                                .is_some_and(|limit| integrity_started.elapsed() >= limit)
+                        {
+                            interrupted_by_watchdog.store(true, Ordering::SeqCst);
+                            break Err(rusqlite::Error::SqliteFailure(
+                                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                                None,
+                            ));
+                        }
+                        match conn.query_row("PRAGMA integrity_check(1);", [], |row| row.get(0)) {
+                            Err(e)
+                                if matches!(
+                                    e.sqlite_error_code(),
+                                    Some(ErrorCode::DatabaseBusy)
+                                ) =>
+                            {
+                                if options
+                                    .cancel_integrity
+                                    .as_ref()
+                                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                                    || options
+                                        .integrity_timeout
+                                        .is_some_and(|limit| integrity_started.elapsed() >= limit)
+                                {
+                                    interrupted_by_watchdog.store(true, Ordering::SeqCst);
+                                    break Err(rusqlite::Error::SqliteFailure(
+                                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                                        None,
+                                    ));
+                                }
+                                if integrity_started.elapsed() < lock_wait_cap {
+                                    std::thread::sleep(Duration::from_millis(5));
+                                    continue;
+                                }
+                                break Err(e);
+                            }
+                            other => break other,
+                        }
+                    };
                     finished.store(true, Ordering::SeqCst);
                     let _ = watchdog.join();
+                    let _ = conn.busy_timeout(crate::storage::DEFAULT_BUSY_TIMEOUT);
 
                     match integrity {
                         Ok(val) if val == "ok" => {
@@ -262,147 +315,166 @@ pub fn run_doctor_with_options(
                     }
                 }
 
-                // 5. Strict V1 schema version admission
-                let v1_meta: Result<(i64, Option<i64>, Option<i64>), _> = conn.query_row(
-                    "SELECT COUNT(*), MIN(version), MAX(version) FROM schema_version;",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                );
-                match v1_meta {
-                    Ok((1, Some(min_v), Some(max_v)))
-                        if min_v == max_v && matches!(max_v, 3 | 4) =>
-                    {
-                        checks.push(DoctorCheck {
-                            name: "v1_schema_version".to_string(),
-                            status: "ok".to_string(),
-                            details: format!("V1 schema_version is {max_v}"),
-                        });
-                    }
-                    Ok((1, _, Some(v))) => {
-                        checks.push(DoctorCheck {
-                            name: "v1_schema_version".to_string(),
-                            status: "error".to_string(),
-                            details: format!("unexpected V1 schema version {v}, expected 3 or 4"),
-                        });
-                        has_error = true;
-                    }
-                    Ok((1, None, _)) | Ok((1, _, None)) => {
-                        checks.push(DoctorCheck {
-                            name: "v1_schema_version".to_string(),
-                            status: "error".to_string(),
-                            details: "schema_version row must not be NULL".to_string(),
-                        });
-                        has_error = true;
-                    }
-                    Ok((count, _, _)) => {
-                        checks.push(DoctorCheck {
-                            name: "v1_schema_version".to_string(),
-                            status: "error".to_string(),
-                            details: format!(
-                                "invalid schema_version row count {count}, expected 1"
-                            ),
-                        });
-                        has_error = true;
-                    }
-                    Err(_) => {
-                        checks.push(DoctorCheck {
-                            name: "v1_schema_version".to_string(),
-                            status: "error".to_string(),
-                            details: "failed to query valid V1 schema_version".to_string(),
-                        });
-                        has_error = true;
-                    }
-                }
-
-                // 6. V2 extension schema admission (missing entirely is warning; malformed/unsupported is error)
-                let v2_tables_present: Result<i64, _> = conn.query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('v2_schema_version', 'v2_events', 'v2_states', 'v2_collector_coverage', 'v2_checkpoints');",
-                    [],
-                    |row| row.get(0),
-                );
-                let has_v2_schema_table: Result<i64, _> = conn.query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'v2_schema_version';",
-                    [],
-                    |row| row.get(0),
-                );
-                match (v2_tables_present, has_v2_schema_table) {
-                    (Ok(0), _) => {
-                        checks.push(DoctorCheck {
-                            name: "v2_schema_version".to_string(),
-                            status: "warning".to_string(),
-                            details: "V2 extension schema is not initialized".to_string(),
-                        });
-                        has_warning = true;
-                    }
-                    (Ok(_), Ok(0)) => {
-                        checks.push(DoctorCheck {
-                            name: "v2_schema_version".to_string(),
-                            status: "error".to_string(),
-                            details: "partial V2 extension schema missing v2_schema_version"
-                                .to_string(),
-                        });
-                        has_error = true;
-                    }
-                    (Ok(_), Ok(_)) => {
-                        let v2_meta: Result<(i64, Option<i64>, Option<i64>), _> = conn.query_row(
-                            "SELECT COUNT(*), MIN(version), MAX(version) FROM v2_schema_version;",
-                            [],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        );
-                        match v2_meta {
-                            Ok((1, Some(min_v), Some(max_v)))
-                                if min_v == max_v && (1..=4).contains(&max_v) =>
-                            {
-                                checks.push(DoctorCheck {
-                                    name: "v2_schema_version".to_string(),
-                                    status: "ok".to_string(),
-                                    details: format!("V2 extension schema version is {max_v}"),
-                                });
-                            }
-                            Ok((1, _, Some(v))) => {
-                                checks.push(DoctorCheck {
-                                    name: "v2_schema_version".to_string(),
-                                    status: "error".to_string(),
-                                    details: format!("unsupported V2 extension schema version {v}"),
-                                });
-                                has_error = true;
-                            }
-                            Ok((1, None, _)) | Ok((1, _, None)) => {
-                                checks.push(DoctorCheck {
-                                    name: "v2_schema_version".to_string(),
-                                    status: "error".to_string(),
-                                    details: "v2_schema_version row must not be NULL".to_string(),
-                                });
-                                has_error = true;
-                            }
-                            Ok((count, _, _)) => {
-                                checks.push(DoctorCheck {
-                                    name: "v2_schema_version".to_string(),
-                                    status: "error".to_string(),
-                                    details: format!(
-                                        "invalid v2_schema_version row count {count}, expected 1"
-                                    ),
-                                });
-                                has_error = true;
-                            }
-                            Err(_) => {
-                                checks.push(DoctorCheck {
-                                    name: "v2_schema_version".to_string(),
-                                    status: "error".to_string(),
-                                    details: "failed to query valid V2 extension schema version"
-                                        .to_string(),
-                                });
-                                has_error = true;
-                            }
+                // 5. Strict V1 & V2 schema checks (skipped if integrity check was interrupted/incomplete)
+                if has_incomplete {
+                    checks.push(DoctorCheck {
+                        name: "v1_schema_version".to_string(),
+                        status: "incomplete".to_string(),
+                        details: "skipped after incomplete sqlite_integrity check".to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "v2_schema_version".to_string(),
+                        status: "incomplete".to_string(),
+                        details: "skipped after incomplete sqlite_integrity check".to_string(),
+                    });
+                } else {
+                    let v1_meta: Result<(i64, Option<i64>, Option<i64>), _> = conn.query_row(
+                        "SELECT COUNT(*), MIN(version), MAX(version) FROM schema_version;",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    );
+                    match v1_meta {
+                        Ok((1, Some(min_v), Some(max_v)))
+                            if min_v == max_v && matches!(max_v, 3 | 4) =>
+                        {
+                            checks.push(DoctorCheck {
+                                name: "v1_schema_version".to_string(),
+                                status: "ok".to_string(),
+                                details: format!("V1 schema_version is {max_v}"),
+                            });
+                        }
+                        Ok((1, _, Some(v))) => {
+                            checks.push(DoctorCheck {
+                                name: "v1_schema_version".to_string(),
+                                status: "error".to_string(),
+                                details: format!(
+                                    "unexpected V1 schema version {v}, expected 3 or 4"
+                                ),
+                            });
+                            has_error = true;
+                        }
+                        Ok((1, None, _)) | Ok((1, _, None)) => {
+                            checks.push(DoctorCheck {
+                                name: "v1_schema_version".to_string(),
+                                status: "error".to_string(),
+                                details: "schema_version row must not be NULL".to_string(),
+                            });
+                            has_error = true;
+                        }
+                        Ok((count, _, _)) => {
+                            checks.push(DoctorCheck {
+                                name: "v1_schema_version".to_string(),
+                                status: "error".to_string(),
+                                details: format!(
+                                    "invalid schema_version row count {count}, expected 1"
+                                ),
+                            });
+                            has_error = true;
+                        }
+                        Err(_) => {
+                            checks.push(DoctorCheck {
+                                name: "v1_schema_version".to_string(),
+                                status: "error".to_string(),
+                                details: "failed to query valid V1 schema_version".to_string(),
+                            });
+                            has_error = true;
                         }
                     }
-                    _ => {
-                        checks.push(DoctorCheck {
-                            name: "v2_schema_version".to_string(),
-                            status: "error".to_string(),
-                            details: "failed to inspect V2 extension schema tables".to_string(),
-                        });
-                        has_error = true;
+
+                    // 6. V2 extension schema admission (missing entirely is warning; malformed/unsupported is error)
+                    let v2_tables_present: Result<i64, _> = conn.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('v2_schema_version', 'v2_events', 'v2_states', 'v2_collector_coverage', 'v2_checkpoints');",
+                        [],
+                        |row| row.get(0),
+                    );
+                    let has_v2_schema_table: Result<i64, _> = conn.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'v2_schema_version';",
+                        [],
+                        |row| row.get(0),
+                    );
+                    match (v2_tables_present, has_v2_schema_table) {
+                        (Ok(0), _) => {
+                            checks.push(DoctorCheck {
+                                name: "v2_schema_version".to_string(),
+                                status: "warning".to_string(),
+                                details: "V2 extension schema is not initialized".to_string(),
+                            });
+                            has_warning = true;
+                        }
+                        (Ok(_), Ok(0)) => {
+                            checks.push(DoctorCheck {
+                                name: "v2_schema_version".to_string(),
+                                status: "error".to_string(),
+                                details: "partial V2 extension schema missing v2_schema_version"
+                                    .to_string(),
+                            });
+                            has_error = true;
+                        }
+                        (Ok(_), Ok(_)) => {
+                            let v2_meta: Result<(i64, Option<i64>, Option<i64>), _> = conn.query_row(
+                                "SELECT COUNT(*), MIN(version), MAX(version) FROM v2_schema_version;",
+                                [],
+                                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                            );
+                            match v2_meta {
+                                Ok((1, Some(min_v), Some(max_v)))
+                                    if min_v == max_v && (1..=4).contains(&max_v) =>
+                                {
+                                    checks.push(DoctorCheck {
+                                        name: "v2_schema_version".to_string(),
+                                        status: "ok".to_string(),
+                                        details: format!("V2 extension schema version is {max_v}"),
+                                    });
+                                }
+                                Ok((1, _, Some(v))) => {
+                                    checks.push(DoctorCheck {
+                                        name: "v2_schema_version".to_string(),
+                                        status: "error".to_string(),
+                                        details: format!(
+                                            "unsupported V2 extension schema version {v}"
+                                        ),
+                                    });
+                                    has_error = true;
+                                }
+                                Ok((1, None, _)) | Ok((1, _, None)) => {
+                                    checks.push(DoctorCheck {
+                                        name: "v2_schema_version".to_string(),
+                                        status: "error".to_string(),
+                                        details: "v2_schema_version row must not be NULL"
+                                            .to_string(),
+                                    });
+                                    has_error = true;
+                                }
+                                Ok((count, _, _)) => {
+                                    checks.push(DoctorCheck {
+                                        name: "v2_schema_version".to_string(),
+                                        status: "error".to_string(),
+                                        details: format!(
+                                            "invalid v2_schema_version row count {count}, expected 1"
+                                        ),
+                                    });
+                                    has_error = true;
+                                }
+                                Err(_) => {
+                                    checks.push(DoctorCheck {
+                                        name: "v2_schema_version".to_string(),
+                                        status: "error".to_string(),
+                                        details:
+                                            "failed to query valid V2 extension schema version"
+                                                .to_string(),
+                                    });
+                                    has_error = true;
+                                }
+                            }
+                        }
+                        _ => {
+                            checks.push(DoctorCheck {
+                                name: "v2_schema_version".to_string(),
+                                status: "error".to_string(),
+                                details: "failed to inspect V2 extension schema tables".to_string(),
+                            });
+                            has_error = true;
+                        }
                     }
                 }
             }
@@ -625,6 +697,16 @@ pub struct BackupFaultHooks {
     pub before_publish: Option<Box<dyn FnOnce() + Send>>,
 }
 
+#[doc(hidden)]
+#[derive(Default)]
+pub struct RestoreFaultHooks {
+    pub fail_stage: bool,
+    pub fail_checkpoint: bool,
+    pub fail_publish: bool,
+    pub fail_post_publish_dir_sync: bool,
+    pub before_publish: Option<Box<dyn FnOnce() + Send>>,
+}
+
 fn validate_lifecycle_path(path: &Path, must_exist: bool) -> Result<(), DoctorError> {
     if path.as_os_str().is_empty() {
         return Err(DoctorError::InvalidBackup(
@@ -747,11 +829,66 @@ fn paths_alias(left: &Path, right: &Path) -> bool {
     false
 }
 
-fn paths_alias_or_sidecar(source: &Path, destination: &Path) -> bool {
-    let (wal, shm) = sidecar_paths(source);
-    paths_alias(source, destination)
-        || paths_alias(&wal, destination)
-        || paths_alias(&shm, destination)
+fn paths_alias_or_sidecar(left: &Path, right: &Path) -> bool {
+    let (left_wal, left_shm) = sidecar_paths(left);
+    let (right_wal, right_shm) = sidecar_paths(right);
+    let left_family = [left, &left_wal, &left_shm];
+    let right_family = [right, &right_wal, &right_shm];
+    left_family
+        .iter()
+        .any(|l| right_family.iter().any(|r| paths_alias(l, r)))
+}
+
+fn sidecar_or_main_exists(main_path: &Path, wal_path: &Path, shm_path: &Path) -> bool {
+    fs::symlink_metadata(main_path).is_ok()
+        || fs::symlink_metadata(wal_path).is_ok()
+        || fs::symlink_metadata(shm_path).is_ok()
+}
+
+fn ensure_no_orphaned_sidecars(
+    main_path: &Path,
+    wal_path: &Path,
+    shm_path: &Path,
+) -> Result<(), DoctorError> {
+    if fs::symlink_metadata(main_path).is_err()
+        && (fs::symlink_metadata(wal_path).is_ok() || fs::symlink_metadata(shm_path).is_ok())
+    {
+        return Err(DoctorError::InvalidBackup(format!(
+            "orphaned sidecar files exist for '{}' without a target database file",
+            main_path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn quiesce_target_wal(
+    database_path: &Path,
+    wal_path: &Path,
+    shm_path: &Path,
+) -> Result<(), DoctorError> {
+    validate_sidecar_if_present(wal_path)?;
+    validate_sidecar_if_present(shm_path)?;
+    {
+        let conn = crate::storage::open_database_read_write(database_path)?;
+        let (busy, log, checkpointed): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        if busy != 0 || checkpointed != log {
+            return Err(DoctorError::InvalidBackup(
+                "failed to quiesce WAL cleanly before replacement (busy or incomplete checkpoint)"
+                    .to_string(),
+            ));
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(wal_path) {
+        if !meta.file_type().is_file() || meta.len() != 0 {
+            return Err(DoctorError::InvalidBackup(
+                "database WAL sidecar was not truncated after checkpoint".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn table_exists(conn: &Connection, table: &str) -> Result<bool, DoctorError> {
@@ -968,14 +1105,19 @@ pub fn backup_database_with_hooks(
     validate_lifecycle_path(database_path, true)?;
     validate_existing_sqlite_path(database_path, true)?;
     validate_lifecycle_path(destination_path, false)?;
+    let (dest_wal, dest_shm) = sidecar_paths(destination_path);
+    validate_sidecar_if_present(&dest_wal)?;
+    validate_sidecar_if_present(&dest_shm)?;
+
     if paths_alias_or_sidecar(database_path, destination_path) {
         return Err(DoctorError::InvalidBackup(
             "cannot backup database onto itself or active sidecar".to_string(),
         ));
     }
-    if fs::symlink_metadata(destination_path).is_ok() && !allow_replace {
+    ensure_no_orphaned_sidecars(destination_path, &dest_wal, &dest_shm)?;
+    if !allow_replace && sidecar_or_main_exists(destination_path, &dest_wal, &dest_shm) {
         return Err(DoctorError::InvalidBackup(format!(
-            "destination path '{}' already exists; specify allow_replace to overwrite",
+            "destination path '{}' or sidecar already exists; specify allow_replace to overwrite",
             destination_path.display()
         )));
     }
@@ -995,6 +1137,9 @@ fn backup_database_internal_with_hooks(
     validate_lifecycle_path(database_path, true)?;
     validate_existing_sqlite_path(database_path, true)?;
     validate_lifecycle_path(destination_path, false)?;
+    let (dest_wal, dest_shm) = sidecar_paths(destination_path);
+    validate_sidecar_if_present(&dest_wal)?;
+    validate_sidecar_if_present(&dest_shm)?;
 
     if paths_alias_or_sidecar(database_path, destination_path) {
         return Err(DoctorError::InvalidBackup(
@@ -1002,9 +1147,10 @@ fn backup_database_internal_with_hooks(
         ));
     }
 
-    if fs::symlink_metadata(destination_path).is_ok() && !allow_replace {
+    ensure_no_orphaned_sidecars(destination_path, &dest_wal, &dest_shm)?;
+    if !allow_replace && sidecar_or_main_exists(destination_path, &dest_wal, &dest_shm) {
         return Err(DoctorError::InvalidBackup(format!(
-            "destination path '{}' already exists; specify allow_replace to overwrite",
+            "destination path '{}' or sidecar already exists; specify allow_replace to overwrite",
             destination_path.display()
         )));
     }
@@ -1014,9 +1160,10 @@ fn backup_database_internal_with_hooks(
     let _ = validate_database_schema(&src)?;
 
     let parent = ensure_private_parent_dir(destination_path)?;
-    if fs::symlink_metadata(destination_path).is_ok() && !allow_replace {
+    ensure_no_orphaned_sidecars(destination_path, &dest_wal, &dest_shm)?;
+    if !allow_replace && sidecar_or_main_exists(destination_path, &dest_wal, &dest_shm) {
         return Err(DoctorError::InvalidBackup(format!(
-            "destination path '{}' already exists; specify allow_replace to overwrite",
+            "destination path '{}' or sidecar already exists; specify allow_replace to overwrite",
             destination_path.display()
         )));
     }
@@ -1076,8 +1223,33 @@ fn backup_database_internal_with_hooks(
     }
 
     validate_lifecycle_path(destination_path, false)?;
+    validate_sidecar_if_present(&dest_wal)?;
+    validate_sidecar_if_present(&dest_shm)?;
+    ensure_no_orphaned_sidecars(destination_path, &dest_wal, &dest_shm)?;
+    if !allow_replace && sidecar_or_main_exists(destination_path, &dest_wal, &dest_shm) {
+        return Err(DoctorError::InvalidBackup(format!(
+            "destination path '{}' or sidecar appeared before publication",
+            destination_path.display()
+        )));
+    }
+
+    let dest_has_sidecars =
+        fs::symlink_metadata(&dest_wal).is_ok() || fs::symlink_metadata(&dest_shm).is_ok();
+    if allow_replace && fs::symlink_metadata(destination_path).is_ok() && dest_has_sidecars {
+        validate_existing_sqlite_path(destination_path, true)?;
+        quiesce_target_wal(destination_path, &dest_wal, &dest_shm)?;
+    }
+
     if allow_replace {
         fs::rename(&staged_destination, destination_path)?;
+        if fs::symlink_metadata(&dest_wal).is_ok() {
+            validate_sidecar_if_present(&dest_wal)?;
+            fs::remove_file(&dest_wal)?;
+        }
+        if fs::symlink_metadata(&dest_shm).is_ok() {
+            validate_sidecar_if_present(&dest_shm)?;
+            fs::remove_file(&dest_shm)?;
+        }
     } else {
         fs::hard_link(&staged_destination, destination_path)?;
     }
@@ -1111,6 +1283,21 @@ pub fn restore_database(
     target_database_path: &Path,
     allow_replace: bool,
 ) -> Result<Value, DoctorError> {
+    restore_database_with_hooks(
+        backup_path,
+        target_database_path,
+        allow_replace,
+        RestoreFaultHooks::default(),
+    )
+}
+
+#[doc(hidden)]
+pub fn restore_database_with_hooks(
+    backup_path: &Path,
+    target_database_path: &Path,
+    allow_replace: bool,
+    hooks: RestoreFaultHooks,
+) -> Result<Value, DoctorError> {
     // Assert isolation: never restore over protected production path
     crate::config::assert_dev_isolation(target_database_path)
         .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
@@ -1129,11 +1316,8 @@ pub fn restore_database(
         ));
     }
 
-    if !allow_replace
-        && (fs::symlink_metadata(target_database_path).is_ok()
-            || fs::symlink_metadata(&wal_path).is_ok()
-            || fs::symlink_metadata(&shm_path).is_ok())
-    {
+    ensure_no_orphaned_sidecars(target_database_path, &wal_path, &shm_path)?;
+    if !allow_replace && sidecar_or_main_exists(target_database_path, &wal_path, &shm_path) {
         return Err(DoctorError::InvalidBackup(format!(
             "target database path '{}' or sidecar already exists; specify allow_replace to overwrite",
             target_database_path.display()
@@ -1154,11 +1338,8 @@ pub fn restore_database(
     validate_lifecycle_path(target_database_path, false)?;
     validate_sidecar_if_present(&wal_path)?;
     validate_sidecar_if_present(&shm_path)?;
-    if !allow_replace
-        && (fs::symlink_metadata(target_database_path).is_ok()
-            || fs::symlink_metadata(&wal_path).is_ok()
-            || fs::symlink_metadata(&shm_path).is_ok())
-    {
+    ensure_no_orphaned_sidecars(target_database_path, &wal_path, &shm_path)?;
+    if !allow_replace && sidecar_or_main_exists(target_database_path, &wal_path, &shm_path) {
         return Err(DoctorError::InvalidBackup(format!(
             "target database path '{}' or sidecar already exists; specify allow_replace to overwrite",
             target_database_path.display()
@@ -1171,29 +1352,91 @@ pub fn restore_database(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
 
-    struct RollbackCleanup(Option<PathBuf>);
+    struct RollbackCleanup {
+        path: Option<PathBuf>,
+        retain_on_drop: bool,
+    }
+    impl RollbackCleanup {
+        fn retain(&mut self) {
+            self.retain_on_drop = true;
+        }
+        fn finish(mut self) -> Option<PathBuf> {
+            self.retain_on_drop = true;
+            self.path.take()
+        }
+    }
     impl Drop for RollbackCleanup {
         fn drop(&mut self) {
-            if let Some(path) = self.0.take() {
-                let _ = fs::remove_file(path);
+            if !self.retain_on_drop {
+                if let Some(path) = self.path.take() {
+                    let _ = fs::remove_file(path);
+                }
             }
         }
     }
 
-    // If target exists (implies allow_replace), save a rollback copy before replacing;
-    // remove the rollback file automatically if restore fails before publication.
-    let mut rollback_guard = if fs::symlink_metadata(target_database_path).is_ok() {
-        let rollback_dest = parent.join(format!(".statememory-rollback-{pid}-{nonce}.db"));
-        if backup_database_internal(target_database_path, &rollback_dest, true).is_err() {
-            validate_lifecycle_path(target_database_path, true)?;
-            fs::copy(target_database_path, &rollback_dest)?;
-            #[cfg(unix)]
-            fs::set_permissions(&rollback_dest, fs::Permissions::from_mode(0o600))?;
-            sync_regular_file_nofollow(&rollback_dest)?;
+    // If target exists (implies allow_replace), save an exclusively created rollback artifact;
+    // unreferenced prepublication failures clean it up, while post-mutation failures retain it.
+    let (mut rollback_guard, rollback_kind) = if fs::symlink_metadata(target_database_path).is_ok()
+    {
+        let mut created_rollback = None;
+        for _ in 0..8 {
+            let seq = ROLLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".statememory-rollback-{pid}-{nonce}-{seq}.db"));
+            if fs::symlink_metadata(&candidate).is_err() {
+                created_rollback = Some(candidate);
+                break;
+            }
         }
-        RollbackCleanup(Some(rollback_dest))
+        let rollback_dest = created_rollback.ok_or_else(|| {
+            DoctorError::InvalidBackup(
+                "failed to allocate unique rollback artifact path".to_string(),
+            )
+        })?;
+
+        let has_target_sidecars =
+            fs::symlink_metadata(&wal_path).is_ok() || fs::symlink_metadata(&shm_path).is_ok();
+        let target_is_valid_sqlite = validate_existing_sqlite_path(target_database_path, true)
+            .is_ok()
+            && backup_database_internal(target_database_path, &rollback_dest, false).is_ok();
+
+        let kind = if target_is_valid_sqlite {
+            "sqlite_consistent_snapshot"
+        } else if has_target_sidecars {
+            return Err(DoctorError::InvalidBackup(
+                "cannot safely replace corrupted or non-SQLite target while WAL/SHM sidecars exist"
+                    .to_string(),
+            ));
+        } else {
+            validate_lifecycle_path(target_database_path, true)?;
+            let mut src_file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(target_database_path)?;
+            let mut rb_opts = OpenOptions::new();
+            rb_opts.write(true).create_new(true);
+            #[cfg(unix)]
+            rb_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            let mut rb_file = rb_opts.open(&rollback_dest)?;
+            std::io::copy(&mut src_file, &mut rb_file)?;
+            rb_file.sync_all()?;
+            "raw_file_copy_unverified"
+        };
+        (
+            RollbackCleanup {
+                path: Some(rollback_dest),
+                retain_on_drop: false,
+            },
+            Some(kind),
+        )
     } else {
-        RollbackCleanup(None)
+        (
+            RollbackCleanup {
+                path: None,
+                retain_on_drop: false,
+            },
+            None,
+        )
     };
 
     let stage_dir = tempfile::Builder::new()
@@ -1202,6 +1445,12 @@ pub fn restore_database(
     #[cfg(unix)]
     fs::set_permissions(stage_dir.path(), fs::Permissions::from_mode(0o700))?;
     let staged_target = stage_dir.path().join("staged.db");
+
+    if hooks.fail_stage {
+        return Err(DoctorError::InvalidBackup(
+            "restore staging fault".to_string(),
+        ));
+    }
 
     let staged_target_str = staged_target.to_str().ok_or_else(|| {
         DoctorError::InvalidBackup(
@@ -1227,13 +1476,46 @@ pub fn restore_database(
 
     sync_regular_file_nofollow(&staged_target)?;
 
-    // Only under allow_replace, quiesce existing target WAL and remove target sidecars after staging succeeds
-    if allow_replace {
-        if fs::symlink_metadata(target_database_path).is_ok() {
-            if let Ok(conn) = crate::storage::open_database_read_write(target_database_path) {
-                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-            }
+    if let Some(before_publish) = hooks.before_publish {
+        before_publish();
+    }
+
+    validate_lifecycle_path(target_database_path, false)?;
+    validate_sidecar_if_present(&wal_path)?;
+    validate_sidecar_if_present(&shm_path)?;
+    ensure_no_orphaned_sidecars(target_database_path, &wal_path, &shm_path)?;
+    if !allow_replace && sidecar_or_main_exists(target_database_path, &wal_path, &shm_path) {
+        return Err(DoctorError::InvalidBackup(format!(
+            "target database path '{}' or sidecar appeared before restore publication",
+            target_database_path.display()
+        )));
+    }
+
+    if hooks.fail_checkpoint {
+        return Err(DoctorError::InvalidBackup(
+            "target WAL checkpoint fault before replacement".to_string(),
+        ));
+    }
+
+    // Quiesce target WAL cleanly under allow_replace before touching target; never unlink sidecars first.
+    if allow_replace && fs::symlink_metadata(target_database_path).is_ok() {
+        let target_has_sidecars =
+            fs::symlink_metadata(&wal_path).is_ok() || fs::symlink_metadata(&shm_path).is_ok();
+        if target_has_sidecars {
+            quiesce_target_wal(target_database_path, &wal_path, &shm_path)?;
+            rollback_guard.retain();
         }
+    }
+
+    if hooks.fail_publish {
+        return Err(DoctorError::InvalidBackup(
+            "restore publication fault".to_string(),
+        ));
+    }
+
+    if allow_replace {
+        fs::rename(&staged_target, target_database_path)?;
+        rollback_guard.retain();
         if fs::symlink_metadata(&wal_path).is_ok() {
             validate_sidecar_if_present(&wal_path)?;
             fs::remove_file(&wal_path)?;
@@ -1242,19 +1524,19 @@ pub fn restore_database(
             validate_sidecar_if_present(&shm_path)?;
             fs::remove_file(&shm_path)?;
         }
-    }
-
-    validate_lifecycle_path(target_database_path, false)?;
-    if allow_replace {
-        fs::rename(&staged_target, target_database_path)?;
     } else {
         fs::hard_link(&staged_target, target_database_path)?;
+        rollback_guard.retain();
     }
-    let rollback_path = rollback_guard.0.take();
+    let rollback_path = rollback_guard.finish();
     let _ = stage_dir.close();
 
     sync_regular_file_nofollow(target_database_path)?;
-    let dir_sync_ok = sync_directory_nofollow(parent).is_ok();
+    let dir_sync_ok = if hooks.fail_post_publish_dir_sync {
+        false
+    } else {
+        sync_directory_nofollow(parent).is_ok()
+    };
 
     let bytes = fs::symlink_metadata(target_database_path)?.len();
     let status = if dir_sync_ok {
@@ -1272,6 +1554,9 @@ pub fn restore_database(
     });
     if let Some(rb) = rollback_path {
         res_map["rollback_path"] = json!(rb.to_string_lossy());
+    }
+    if let Some(kind) = rollback_kind {
+        res_map["rollback_kind"] = json!(kind);
     }
 
     Ok(res_map)
