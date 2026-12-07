@@ -103,7 +103,7 @@ pub fn projects_base_content() -> &'static str {
   and:
     - 'sm_schema == "statememory.obsidian.v1"'
     - 'sm_generated == true'
-    - 'sm_type == "project" or sm_type == "project-dashboard"'
+    - 'sm_type == "project"'
 properties:
   sm_project:
     displayName: "Project"
@@ -740,5 +740,38 @@ mod tests {
 
         let res2 = provision_vault(&vault_root, None, false).unwrap();
         assert!(res2.created_files.is_empty());
+    }
+
+    #[test]
+    fn projects_base_uses_valid_obsidian_filter_for_projects_only() {
+        let bases = [
+            ("Projects.base", projects_base_content().to_owned()),
+            ("Runtimes.base", runtimes_base_content().to_owned()),
+            ("StateMemory.base", statememory_base_content().to_owned()),
+            (
+                "StateMemory.base(all)",
+                statememory_base_content_with_profiles(None),
+            ),
+        ];
+        for (name, content) in bases {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("- '") {
+                    assert!(
+                        !trimmed.contains(" or ") && !trimmed.contains(" and "),
+                        "{name} contains invalid bare boolean keyword in filter expression: {trimmed}"
+                    );
+                }
+            }
+        }
+        let projects = projects_base_content();
+        assert!(
+            projects.contains("- 'sm_type == \"project\"'\n"),
+            "Projects.base must filter directly on sm_type == \"project\":\n{projects}"
+        );
+        assert!(
+            !projects.contains("project-dashboard"),
+            "Projects.base must list projects only without project-dashboard:\n{projects}"
+        );
     }
 }

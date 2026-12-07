@@ -2614,3 +2614,245 @@ fn c05_f01_05_post_publication_errors_and_truthful_partial_install_reporting() {
         .contains("15min"));
     assert_eq!(fs::read(&cfg_b).unwrap(), cfg_b_before);
 }
+
+#[test]
+fn c05_l01_01_post_publish_dir_sync_failure_cleans_up_fresh_install() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    write_wrapper_executable(&bin_v1, "l01-fresh");
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let units = root.join("units");
+    let err = install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(root.join("state/statememory.db")),
+            projects_root: Some(root.join("proj")),
+            generated_root: Some(root.join("gen")),
+            unit_dir: Some(units.clone()),
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_post_publish_dir_sync: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        err.contains("automatic recovery complete"),
+        "expected automatic recovery complete on post-publish dir sync failure: {err}"
+    );
+    assert!(
+        !prefix
+            .join("libexec/logiclab-statememory/statememoryd")
+            .exists(),
+        "A05-L01: newly published binary survived post-publish directory sync failure"
+    );
+    assert!(!prefix.join("bin/statememoryd").exists());
+    assert!(!cfg.exists());
+    assert!(!units.exists());
+}
+
+#[test]
+fn c05_l01_02_post_publish_dir_sync_failure_rolls_back_upgrade_and_preserves_identity() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    let bin_v2 = root.join("statememoryd-v2");
+    write_wrapper_executable(&bin_v1, "l01-upgrade-v1");
+    write_wrapper_executable(&bin_v2, "l01-upgrade-v2");
+    let raw_v1 = fs::read(&bin_v1).unwrap();
+    let sha_v1 = sha256_path(&bin_v1);
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let units = root.join("units");
+    let proj = root.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(root.join("state/statememory.db")),
+            projects_root: Some(proj.clone()),
+            generated_root: Some(root.join("gen")),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    let cfg_before = fs::read(&cfg).unwrap();
+    let timer_before = fs::read_to_string(units.join(SCAN_TIMER_NAME)).unwrap();
+
+    let err = install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            projects_root: Some(proj),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 45,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_post_publish_dir_sync: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        err.contains("automatic recovery complete"),
+        "expected automatic rollback recovery report: {err}"
+    );
+    let installed_bin = prefix.join("libexec/logiclab-statememory/statememoryd");
+    assert_eq!(
+        sha256_path(&installed_bin),
+        sha_v1,
+        "A05-L01: upgrade dir-sync failure failed to restore exact v1 binary identity"
+    );
+    assert_eq!(fs::read(&installed_bin).unwrap(), raw_v1);
+    assert!(prefix.join("bin/statememoryd").is_symlink());
+    assert_eq!(fs::read(&cfg).unwrap(), cfg_before);
+    assert_eq!(
+        fs::read_to_string(units.join(SCAN_TIMER_NAME)).unwrap(),
+        timer_before
+    );
+}
+
+#[test]
+fn c05_l01_03_post_publish_dir_sync_failure_with_corrupt_rollback_reports_partial_install() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    let bin_v2 = root.join("statememoryd-v2");
+    write_wrapper_executable(&bin_v1, "l01-corrupt-v1");
+    write_wrapper_executable(&bin_v2, "l01-corrupt-v2");
+    let sha_v1 = sha256_path(&bin_v1);
+    let sha_v2 = sha256_path(&bin_v2);
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let units = root.join("units");
+    let proj = root.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(root.join("state/statememory.db")),
+            projects_root: Some(proj.clone()),
+            generated_root: Some(root.join("gen")),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    let cfg_before = fs::read(&cfg).unwrap();
+    let timer_before = fs::read_to_string(units.join(SCAN_TIMER_NAME)).unwrap();
+
+    let err = install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            projects_root: Some(proj),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 45,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_post_publish_dir_sync: true,
+            fail_corrupt_rollback_before_recovery: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        err.contains("partial install state") && err.contains("rollback failed"),
+        "expected truthful partial-install error without false success: {err}"
+    );
+    let installed_sha = sha256_path(&prefix.join("libexec/logiclab-statememory/statememoryd"));
+    assert_eq!(installed_sha, sha_v2);
+    assert_ne!(installed_sha, sha_v1);
+    assert_eq!(fs::read(&cfg).unwrap(), cfg_before);
+    assert_eq!(
+        fs::read_to_string(units.join(SCAN_TIMER_NAME)).unwrap(),
+        timer_before
+    );
+}
+
+#[test]
+fn c05_l01_04_identical_binary_reinstall_skips_post_publish_dir_sync() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    write_wrapper_executable(&bin_v1, "l01-noop");
+    let sha_v1 = sha256_path(&bin_v1);
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let units = root.join("units");
+    let proj = root.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1.clone()),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(root.join("state/statememory.db")),
+            projects_root: Some(proj.clone()),
+            generated_root: Some(root.join("gen")),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+
+    let report = install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            projects_root: Some(proj),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_post_publish_dir_sync: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(report["status"], "installed");
+    assert_eq!(report["binary_action"], "unchanged");
+    assert_eq!(
+        sha256_path(&prefix.join("libexec/logiclab-statememory/statememoryd")),
+        sha_v1
+    );
+    assert!(fs::read_to_string(units.join(SCAN_TIMER_NAME))
+        .unwrap()
+        .contains("15min"));
+}

@@ -98,6 +98,7 @@ impl From<SystemdError> for InstallError {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct InstallFaultHooks {
     pub fail_mid_stage: bool,
+    pub fail_post_publish_dir_sync: bool,
     pub fail_launcher_install: bool,
     pub fail_unit_write: bool,
     pub fail_verify_after_install: bool,
@@ -1452,12 +1453,6 @@ pub fn install_statememory_with_hooks(
         None => "installed",
     };
 
-    if binary_action != "unchanged" {
-        fs::rename(&staged_bin, &installed_bin)?;
-        sync_dir_nofollow(&libexec_dir)?;
-    }
-    let _ = stage_dir.close();
-
     let mut installed_launcher_here = false;
     let mut units_mutated = false;
     let mut config_mutated = false;
@@ -1607,6 +1602,28 @@ pub fn install_statememory_with_hooks(
             ))
         }
     };
+
+    if binary_action != "unchanged" {
+        fs::rename(&staged_bin, &installed_bin)?;
+        let dir_sync_result = if hooks.fail_post_publish_dir_sync {
+            Err(InstallError::Io(std::io::Error::other(
+                "simulated post-publish directory sync failure",
+            )))
+        } else {
+            sync_dir_nofollow(&libexec_dir)
+        };
+        if let Err(err) = dir_sync_result {
+            let _ = stage_dir.close();
+            return Err(recover_failed_transaction(
+                format!("directory synchronization failed after binary publication: {err}"),
+                installed_launcher_here,
+                units_mutated,
+                config_mutated,
+                db_initialized,
+            ));
+        }
+    }
+    let _ = stage_dir.close();
 
     if !launcher_preexisted {
         if hooks.fail_launcher_install {
