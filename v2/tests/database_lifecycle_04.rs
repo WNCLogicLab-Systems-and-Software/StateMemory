@@ -2244,3 +2244,291 @@ fn c04_f03_replacement_restore_failure_safety() {
     assert!(rb3.is_file());
     assert_eq!(logical_digest(&h_target), snap_digest);
 }
+
+#[test]
+fn c04_f04_destination_identity_continuity() {
+    use statememory::database_lock::{acquire_operation_lock, acquire_resident_lock};
+    use std::io::{Seek, SeekFrom, Write};
+
+    let f = Fixture::new();
+    let _ = f.seed_populated_history();
+    let snap = f.root().join("snap.db");
+    backup_database(&f.db(), &snap, false).unwrap();
+    let snap_digest = logical_digest(&snap);
+
+    // 1. Initially absent restore destination appearing before publication (allow_replace = true)
+    // must fail closed, preserve appearing bytes, and leave zero stray rollback/stage files.
+    let appear_dir = f.root().join("appear-target");
+    fs::create_dir_all(&appear_dir).unwrap();
+    let appear_target = appear_dir.join("state.db");
+    let appear_target_clone = appear_target.clone();
+    let err = restore_database_with_hooks(
+        &snap,
+        &appear_target,
+        true,
+        RestoreFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::write(&appear_target_clone, b"FOREIGN_APPEARING_TARGET").unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(!err.to_string().is_empty());
+    assert_eq!(
+        fs::read(&appear_target).unwrap(),
+        b"FOREIGN_APPEARING_TARGET"
+    );
+    assert!(!dir_inventory(&appear_dir).keys().any(|k| {
+        k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+    }));
+
+    // 2. Initially absent restore destination receiving a -wal sidecar before publication
+    // (allow_replace = true) must fail closed, preserve -wal bytes, and create no target DB.
+    let wal_appear_dir = f.root().join("appear-wal-target");
+    fs::create_dir_all(&wal_appear_dir).unwrap();
+    let wal_appear_target = wal_appear_dir.join("state.db");
+    let wal_appear_sidecar = PathBuf::from(format!("{}-wal", wal_appear_target.to_string_lossy()));
+    let wal_appear_sidecar_clone = wal_appear_sidecar.clone();
+    assert!(restore_database_with_hooks(
+        &snap,
+        &wal_appear_target,
+        true,
+        RestoreFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::write(&wal_appear_sidecar_clone, b"FOREIGN_APPEARING_WAL").unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert!(!wal_appear_target.exists());
+    assert_eq!(
+        fs::read(&wal_appear_sidecar).unwrap(),
+        b"FOREIGN_APPEARING_WAL"
+    );
+    assert!(!dir_inventory(&wal_appear_dir).keys().any(|k| {
+        k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+    }));
+
+    // 3a. Existing destination inode substitution after rollback preparation must fail closed,
+    // preserve the substituted bytes, and clean up the invalidated rollback & stage files.
+    let subst_dir = f.root().join("subst-target");
+    fs::create_dir_all(&subst_dir).unwrap();
+    let subst_target = subst_dir.join("state.db");
+    fs::write(&subst_target, b"ORIGINAL_TARGET_BYTES").unwrap();
+    let subst_tmp = subst_dir.join("incoming_replacement.db");
+    let subst_target_clone = subst_target.clone();
+    let subst_tmp_clone = subst_tmp.clone();
+    assert!(restore_database_with_hooks(
+        &snap,
+        &subst_target,
+        true,
+        RestoreFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::write(&subst_tmp_clone, b"SUBSTITUTED_TARGET_INODE").unwrap();
+                fs::rename(&subst_tmp_clone, &subst_target_clone).unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(
+        fs::read(&subst_target).unwrap(),
+        b"SUBSTITUTED_TARGET_INODE"
+    );
+    assert!(!dir_inventory(&subst_dir).keys().any(|k| {
+        k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+    }));
+
+    // 3b. Existing destination same-inode, same-length in-place byte mutation after rollback
+    // preparation must fail closed, preserve mutated bytes, and clean up rollback & stage files.
+    let inplace_dir = f.root().join("inplace-target");
+    fs::create_dir_all(&inplace_dir).unwrap();
+    let inplace_target = inplace_dir.join("state.db");
+    restore_database(&snap, &inplace_target, false).unwrap();
+    let orig_ino = fs::symlink_metadata(&inplace_target).unwrap().ino();
+    let orig_len = fs::symlink_metadata(&inplace_target).unwrap().len();
+    let inplace_clone = inplace_target.clone();
+    assert!(restore_database_with_hooks(
+        &snap,
+        &inplace_target,
+        true,
+        RestoreFaultHooks {
+            before_publish: Some(Box::new(move || {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .open(&inplace_clone)
+                    .unwrap();
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.write_all(b"MUTATED_INPLACE!").unwrap();
+                file.sync_all().unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(
+        fs::symlink_metadata(&inplace_target).unwrap().ino(),
+        orig_ino
+    );
+    assert_eq!(
+        fs::symlink_metadata(&inplace_target).unwrap().len(),
+        orig_len
+    );
+    assert_eq!(
+        &fs::read(&inplace_target).unwrap()[..16],
+        b"MUTATED_INPLACE!"
+    );
+    assert!(!dir_inventory(&inplace_dir).keys().any(|k| {
+        k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+    }));
+
+    // 3c. New -wal sidecar appearing after rollback preparation on existing destination must fail
+    // closed, preserve the -wal bytes and target bytes, and clean up rollback & stage files.
+    let post_wal_dir = f.root().join("post-wal-target");
+    fs::create_dir_all(&post_wal_dir).unwrap();
+    let post_wal_target = post_wal_dir.join("state.db");
+    restore_database(&snap, &post_wal_target, false).unwrap();
+    let post_wal_sidecar = PathBuf::from(format!("{}-wal", post_wal_target.to_string_lossy()));
+    let post_wal_sidecar_clone = post_wal_sidecar.clone();
+    assert!(restore_database_with_hooks(
+        &snap,
+        &post_wal_target,
+        true,
+        RestoreFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::write(&post_wal_sidecar_clone, b"LATE_WAL_SIDECAR").unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(fs::read(&post_wal_sidecar).unwrap(), b"LATE_WAL_SIDECAR");
+    assert_eq!(logical_digest(&post_wal_target), snap_digest);
+    assert!(!dir_inventory(&post_wal_dir).keys().any(|k| {
+        k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+    }));
+
+    // 4a. Restore source/destination sidecar alias appearing before publication must fail closed
+    // before mutating target or sidecar, and clean up rollback & stage files.
+    let alias_r_dir = f.root().join("alias-restore");
+    fs::create_dir_all(&alias_r_dir).unwrap();
+    let alias_snap = alias_r_dir.join("snap-copy.db");
+    fs::copy(&snap, &alias_snap).unwrap();
+    let alias_r_target = alias_r_dir.join("state.db");
+    fs::write(&alias_r_target, b"ORIGINAL_ALIAS_TARGET").unwrap();
+    let alias_r_wal = PathBuf::from(format!("{}-wal", alias_r_target.to_string_lossy()));
+    let alias_snap_clone = alias_snap.clone();
+    let alias_r_wal_clone = alias_r_wal.clone();
+    assert!(restore_database_with_hooks(
+        &alias_snap,
+        &alias_r_target,
+        true,
+        RestoreFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::remove_file(&alias_snap_clone).unwrap();
+                fs::hard_link(&alias_r_wal_clone, &alias_snap_clone)
+                    .or_else(|_| {
+                        fs::write(&alias_r_wal_clone, b"LIVE_WAL_ALIASED_TO_SOURCE").unwrap();
+                        fs::hard_link(&alias_r_wal_clone, &alias_snap_clone)
+                    })
+                    .unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(fs::read(&alias_r_target).unwrap(), b"ORIGINAL_ALIAS_TARGET");
+    assert_eq!(
+        fs::read(&alias_r_wal).unwrap(),
+        b"LIVE_WAL_ALIASED_TO_SOURCE"
+    );
+    assert!(!dir_inventory(&alias_r_dir).keys().any(|k| {
+        k.starts_with(".statememory-rollback-") || k.starts_with(".statememory-restore-stage-")
+    }));
+
+    // 4b. Backup initially absent destination appearing before publication (allow_replace = true)
+    // must fail closed, preserve appearing bytes, and clean up stage file.
+    let b_appear_dir = f.root().join("backup-appear");
+    fs::create_dir_all(&b_appear_dir).unwrap();
+    let b_appear_dest = b_appear_dir.join("backup.db");
+    let b_appear_dest_clone = b_appear_dest.clone();
+    assert!(backup_database_with_hooks(
+        &f.db(),
+        &b_appear_dest,
+        true,
+        BackupFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::write(&b_appear_dest_clone, b"FOREIGN_APPEARING_BACKUP").unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(
+        fs::read(&b_appear_dest).unwrap(),
+        b"FOREIGN_APPEARING_BACKUP"
+    );
+    assert!(!dir_inventory(&b_appear_dir)
+        .keys()
+        .any(|k| k.starts_with(".statememory-backup-stage-")));
+
+    // 4c. Backup source/destination sidecar alias appearing before publication must fail closed
+    // and preserve source and destination sidecar bytes.
+    let b_alias_dir = f.root().join("backup-alias");
+    fs::create_dir_all(&b_alias_dir).unwrap();
+    let b_alias_src = b_alias_dir.join("src.db");
+    fs::copy(&snap, &b_alias_src).unwrap();
+    let b_alias_dest = b_alias_dir.join("dest.db");
+    fs::write(&b_alias_dest, b"EXISTING_BACKUP_TARGET").unwrap();
+    let b_alias_wal = PathBuf::from(format!("{}-wal", b_alias_dest.to_string_lossy()));
+    let b_alias_src_clone = b_alias_src.clone();
+    let b_alias_wal_clone = b_alias_wal.clone();
+    let src_digest_before = sha256_file(&b_alias_src);
+    assert!(backup_database_with_hooks(
+        &b_alias_src,
+        &b_alias_dest,
+        true,
+        BackupFaultHooks {
+            before_publish: Some(Box::new(move || {
+                fs::hard_link(&b_alias_src_clone, &b_alias_wal_clone).unwrap();
+            })),
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(fs::read(&b_alias_dest).unwrap(), b"EXISTING_BACKUP_TARGET");
+    assert_eq!(sha256_file(&b_alias_src), src_digest_before);
+    assert_eq!(sha256_file(&b_alias_wal), src_digest_before);
+    assert!(!dir_inventory(&b_alias_dir)
+        .keys()
+        .any(|k| k.starts_with(".statememory-backup-stage-")));
+
+    // 5. Cooperating process destination maintenance exclusion:
+    // holding resident lock or operation lock on an existing destination blocks both
+    // replacement restore and replacement backup cleanly until released.
+    let lock_dir = f.root().join("coop-lock");
+    fs::create_dir_all(&lock_dir).unwrap();
+    let lock_target = lock_dir.join("state.db");
+    restore_database(&snap, &lock_target, false).unwrap();
+
+    let res_guard = acquire_resident_lock(&lock_target).unwrap();
+    assert!(restore_database(&snap, &lock_target, true).is_err());
+    assert!(backup_database(&f.db(), &lock_target, true).is_err());
+    drop(res_guard);
+
+    let op_guard = acquire_operation_lock(&lock_target).unwrap();
+    assert!(restore_database(&snap, &lock_target, true).is_err());
+    assert!(backup_database(&f.db(), &lock_target, true).is_err());
+    drop(op_guard);
+
+    assert_eq!(
+        restore_database(&snap, &lock_target, true).unwrap()["status"],
+        "success"
+    );
+    assert_eq!(
+        backup_database(&f.db(), &lock_target, true).unwrap()["status"],
+        "success"
+    );
+}

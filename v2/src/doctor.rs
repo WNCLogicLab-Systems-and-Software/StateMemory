@@ -9,8 +9,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -707,6 +709,96 @@ pub struct RestoreFaultHooks {
     pub before_publish: Option<Box<dyn FnOnce() + Send>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    sha256: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetIdentitySet {
+    main: Option<FileIdentity>,
+    wal: Option<FileIdentity>,
+    shm: Option<FileIdentity>,
+}
+
+fn file_identity(path: &Path) -> Result<Option<FileIdentity>, DoctorError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(DoctorError::Io(err)),
+    };
+    if !meta.file_type().is_file() {
+        return Err(DoctorError::InvalidBackup(format!(
+            "lifecycle path '{}' must be a regular file",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW);
+    let mut file = opts.open(path)?;
+    let opened_meta = file.metadata()?;
+    if !opened_meta.file_type().is_file() {
+        return Err(DoctorError::InvalidBackup(format!(
+            "lifecycle path '{}' must be a regular file",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+        return Err(DoctorError::InvalidBackup(format!(
+            "lifecycle path '{}' changed during identity capture",
+            path.display()
+        )));
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    #[cfg(unix)]
+    let (dev, ino, len, mtime, mtime_nsec) = (
+        opened_meta.dev(),
+        opened_meta.ino(),
+        opened_meta.len(),
+        opened_meta.mtime(),
+        opened_meta.mtime_nsec(),
+    );
+    #[cfg(not(unix))]
+    let (dev, ino, len, mtime, mtime_nsec) = (0, 0, opened_meta.len(), 0, 0);
+    Ok(Some(FileIdentity {
+        dev,
+        ino,
+        len,
+        mtime,
+        mtime_nsec,
+        sha256: digest,
+    }))
+}
+
+fn capture_target_identity_set(
+    main: &Path,
+    wal: &Path,
+    shm: &Path,
+) -> Result<TargetIdentitySet, DoctorError> {
+    Ok(TargetIdentitySet {
+        main: file_identity(main)?,
+        wal: file_identity(wal)?,
+        shm: file_identity(shm)?,
+    })
+}
+
 fn validate_lifecycle_path(path: &Path, must_exist: bool) -> Result<(), DoctorError> {
     if path.as_os_str().is_empty() {
         return Err(DoctorError::InvalidBackup(
@@ -1124,6 +1216,14 @@ pub fn backup_database_with_hooks(
 
     let _op_lock = crate::database_lock::acquire_operation_lock(database_path)
         .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?;
+    let _dest_maint_lock = if allow_replace && fs::symlink_metadata(destination_path).is_ok() {
+        Some(
+            crate::database_lock::acquire_maintenance_lock(destination_path, true)
+                .map_err(|e| DoctorError::InvalidBackup(e.to_string()))?,
+        )
+    } else {
+        None
+    };
 
     backup_database_internal_with_hooks(database_path, destination_path, allow_replace, hooks)
 }
@@ -1154,6 +1254,10 @@ fn backup_database_internal_with_hooks(
             destination_path.display()
         )));
     }
+
+    let initial_source_id = file_identity(database_path)?;
+    let initial_dest_ids = capture_target_identity_set(destination_path, &dest_wal, &dest_shm)?;
+    let dest_initially_existed = initial_dest_ids.main.is_some();
 
     let src = open_database_vacuum_source(database_path)?;
     check_sqlite_integrity_redacted(&src, "source database")?;
@@ -1216,31 +1320,53 @@ fn backup_database_internal_with_hooks(
         before_publish();
     }
 
+    validate_lifecycle_path(database_path, true)?;
+    validate_lifecycle_path(destination_path, false)?;
+    validate_sidecar_if_present(&dest_wal)?;
+    validate_sidecar_if_present(&dest_shm)?;
+    if paths_alias_or_sidecar(database_path, destination_path) {
+        return Err(DoctorError::InvalidBackup(
+            "cannot backup database onto itself or active sidecar".to_string(),
+        ));
+    }
+    ensure_no_orphaned_sidecars(destination_path, &dest_wal, &dest_shm)?;
+    if file_identity(database_path)? != initial_source_id {
+        return Err(DoctorError::InvalidBackup(format!(
+            "backup source '{}' identity changed before publication",
+            database_path.display()
+        )));
+    }
+    if !dest_initially_existed {
+        if sidecar_or_main_exists(destination_path, &dest_wal, &dest_shm) {
+            return Err(DoctorError::InvalidBackup(format!(
+                "destination path '{}' or sidecar appeared before publication",
+                destination_path.display()
+            )));
+        }
+    } else {
+        let current_dest_ids = capture_target_identity_set(destination_path, &dest_wal, &dest_shm)?;
+        if current_dest_ids != initial_dest_ids {
+            return Err(DoctorError::InvalidBackup(format!(
+                "destination path '{}' or sidecar identity changed before publication",
+                destination_path.display()
+            )));
+        }
+    }
+
     if hooks.fail_publish {
         return Err(DoctorError::InvalidBackup(
             "backup publication failed".to_string(),
         ));
     }
 
-    validate_lifecycle_path(destination_path, false)?;
-    validate_sidecar_if_present(&dest_wal)?;
-    validate_sidecar_if_present(&dest_shm)?;
-    ensure_no_orphaned_sidecars(destination_path, &dest_wal, &dest_shm)?;
-    if !allow_replace && sidecar_or_main_exists(destination_path, &dest_wal, &dest_shm) {
-        return Err(DoctorError::InvalidBackup(format!(
-            "destination path '{}' or sidecar appeared before publication",
-            destination_path.display()
-        )));
-    }
-
     let dest_has_sidecars =
         fs::symlink_metadata(&dest_wal).is_ok() || fs::symlink_metadata(&dest_shm).is_ok();
-    if allow_replace && fs::symlink_metadata(destination_path).is_ok() && dest_has_sidecars {
+    if allow_replace && dest_initially_existed && dest_has_sidecars {
         validate_existing_sqlite_path(destination_path, true)?;
         quiesce_target_wal(destination_path, &dest_wal, &dest_shm)?;
     }
 
-    if allow_replace {
+    if allow_replace && dest_initially_existed {
         fs::rename(&staged_destination, destination_path)?;
         if fs::symlink_metadata(&dest_wal).is_ok() {
             validate_sidecar_if_present(&dest_wal)?;
@@ -1325,6 +1451,7 @@ pub fn restore_database_with_hooks(
     }
 
     // Pre-validate backup before creating directories or acquiring target locks
+    let initial_source_id = file_identity(backup_path)?;
     let src = open_database_vacuum_source(backup_path)?;
     check_sqlite_integrity_redacted(&src, "backup")?;
     let source_counts = validate_database_schema(&src)?;
@@ -1338,6 +1465,11 @@ pub fn restore_database_with_hooks(
     validate_lifecycle_path(target_database_path, false)?;
     validate_sidecar_if_present(&wal_path)?;
     validate_sidecar_if_present(&shm_path)?;
+    if paths_alias_or_sidecar(backup_path, target_database_path) {
+        return Err(DoctorError::InvalidBackup(
+            "cannot restore database onto backup file itself or its sidecars".to_string(),
+        ));
+    }
     ensure_no_orphaned_sidecars(target_database_path, &wal_path, &shm_path)?;
     if !allow_replace && sidecar_or_main_exists(target_database_path, &wal_path, &shm_path) {
         return Err(DoctorError::InvalidBackup(format!(
@@ -1345,6 +1477,8 @@ pub fn restore_database_with_hooks(
             target_database_path.display()
         )));
     }
+    let initial_target_id = file_identity(target_database_path)?;
+    let target_initially_existed = initial_target_id.is_some();
 
     let pid = std::process::id();
     let nonce = std::time::SystemTime::now()
@@ -1377,8 +1511,7 @@ pub fn restore_database_with_hooks(
 
     // If target exists (implies allow_replace), save an exclusively created rollback artifact;
     // unreferenced prepublication failures clean it up, while post-mutation failures retain it.
-    let (mut rollback_guard, rollback_kind) = if fs::symlink_metadata(target_database_path).is_ok()
-    {
+    let (mut rollback_guard, rollback_kind) = if target_initially_existed {
         let mut created_rollback = None;
         for _ in 0..8 {
             let seq = ROLLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1438,6 +1571,14 @@ pub fn restore_database_with_hooks(
             None,
         )
     };
+    if target_initially_existed && file_identity(target_database_path)? != initial_target_id {
+        return Err(DoctorError::InvalidBackup(format!(
+            "target database path '{}' identity changed during rollback preparation",
+            target_database_path.display()
+        )));
+    }
+    let post_rollback_ids =
+        capture_target_identity_set(target_database_path, &wal_path, &shm_path)?;
 
     let stage_dir = tempfile::Builder::new()
         .prefix(".statememory-restore-stage-")
@@ -1480,15 +1621,38 @@ pub fn restore_database_with_hooks(
         before_publish();
     }
 
+    validate_lifecycle_path(backup_path, true)?;
     validate_lifecycle_path(target_database_path, false)?;
     validate_sidecar_if_present(&wal_path)?;
     validate_sidecar_if_present(&shm_path)?;
+    if paths_alias_or_sidecar(backup_path, target_database_path) {
+        return Err(DoctorError::InvalidBackup(
+            "cannot restore database onto backup file itself or its sidecars".to_string(),
+        ));
+    }
     ensure_no_orphaned_sidecars(target_database_path, &wal_path, &shm_path)?;
-    if !allow_replace && sidecar_or_main_exists(target_database_path, &wal_path, &shm_path) {
+    if file_identity(backup_path)? != initial_source_id {
         return Err(DoctorError::InvalidBackup(format!(
-            "target database path '{}' or sidecar appeared before restore publication",
-            target_database_path.display()
+            "backup source '{}' identity changed before restore publication",
+            backup_path.display()
         )));
+    }
+    if !target_initially_existed {
+        if sidecar_or_main_exists(target_database_path, &wal_path, &shm_path) {
+            return Err(DoctorError::InvalidBackup(format!(
+                "target database path '{}' or sidecar appeared before restore publication",
+                target_database_path.display()
+            )));
+        }
+    } else {
+        let current_target_ids =
+            capture_target_identity_set(target_database_path, &wal_path, &shm_path)?;
+        if current_target_ids != post_rollback_ids {
+            return Err(DoctorError::InvalidBackup(format!(
+                "target database path '{}' or sidecar identity changed after rollback preparation",
+                target_database_path.display()
+            )));
+        }
     }
 
     if hooks.fail_checkpoint {
@@ -1498,7 +1662,7 @@ pub fn restore_database_with_hooks(
     }
 
     // Quiesce target WAL cleanly under allow_replace before touching target; never unlink sidecars first.
-    if allow_replace && fs::symlink_metadata(target_database_path).is_ok() {
+    if allow_replace && target_initially_existed {
         let target_has_sidecars =
             fs::symlink_metadata(&wal_path).is_ok() || fs::symlink_metadata(&shm_path).is_ok();
         if target_has_sidecars {
@@ -1513,7 +1677,7 @@ pub fn restore_database_with_hooks(
         ));
     }
 
-    if allow_replace {
+    if allow_replace && target_initially_existed {
         fs::rename(&staged_target, target_database_path)?;
         rollback_guard.retain();
         if fs::symlink_metadata(&wal_path).is_ok() {
