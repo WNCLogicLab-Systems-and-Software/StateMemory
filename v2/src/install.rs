@@ -6,6 +6,9 @@ use crate::config::{
 use crate::control_server::send_control_command;
 use crate::database_lock::acquire_maintenance_lock;
 use crate::generated_cleanup::safe_purge_generated_directory;
+use crate::generated_manifest::{
+    validate_generated_root, GeneratedManifest, MANIFEST_FILENAME, MANIFEST_LOCK_FILENAME,
+};
 use crate::ipc::secure_runtime_directory;
 use crate::profile::{Profile, DEFAULT_PROFILES};
 use crate::storage::{
@@ -25,7 +28,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -95,8 +98,11 @@ impl From<SystemdError> for InstallError {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct InstallFaultHooks {
     pub fail_mid_stage: bool,
+    pub fail_launcher_install: bool,
     pub fail_unit_write: bool,
     pub fail_verify_after_install: bool,
+    pub fail_after_config_write: bool,
+    pub fail_corrupt_rollback_before_recovery: bool,
     pub effective_uid_override: Option<u32>,
 }
 
@@ -281,6 +287,8 @@ pub struct UninstallOptions {
     pub effective_uid_override: Option<u32>,
 }
 
+const MANAGED_UNIT_NAMES: [&str; 3] = [OBSERVER_SERVICE_NAME, SCAN_SERVICE_NAME, SCAN_TIMER_NAME];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RollbackManifest {
     schema_version: u32,
@@ -288,6 +296,10 @@ struct RollbackManifest {
     previous_binary_sha256: String,
     new_binary_sha256: String,
     backed_up_units: BTreeMap<String, String>,
+    #[serde(default)]
+    absent_units: Vec<String>,
+    #[serde(default)]
+    units_tracked: bool,
 }
 
 pub fn default_prefix() -> PathBuf {
@@ -820,6 +832,11 @@ fn check_launcher_symlink_writable(
     validate_no_parent_traversal(launcher, "launcher")?;
     assert_dev_isolation(launcher)?;
     validate_no_symlink_ancestors(launcher)?;
+    if let Some(bin_dir) = launcher.parent() {
+        if !bin_dir.as_os_str().is_empty() {
+            validate_safe_target_dir_or_absent(bin_dir, "launcher bin directory")?;
+        }
+    }
     match fs::symlink_metadata(launcher) {
         Ok(meta) => {
             if !meta.file_type().is_symlink() {
@@ -866,51 +883,173 @@ fn atomic_install_launcher_symlink(launcher: &Path) -> Result<(), InstallError> 
     Ok(())
 }
 
+fn read_file_nofollow(path: &Path, label: &str) -> Result<Vec<u8>, InstallError> {
+    validate_safe_file_or_absent(path, label)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW);
+    let mut file = opts.open(path)?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+fn atomic_write_file(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    label: &str,
+) -> Result<(), InstallError> {
+    validate_safe_file_or_absent(path, label)?;
+    let parent = path.parent().ok_or_else(|| {
+        InstallError::Invalid(format!(
+            "{label} '{}' must have a parent directory",
+            path.display()
+        ))
+    })?;
+    if !parent.as_os_str().is_empty() {
+        validate_safe_target_dir_or_absent(parent, label)?;
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    #[cfg(unix)]
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(mode))?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| InstallError::Io(e.error))?;
+    if !parent.as_os_str().is_empty() {
+        sync_dir_nofollow(parent)?;
+    }
+    Ok(())
+}
+
+fn remove_owned_regular_file_if_present(path: &Path, label: &str) -> Result<bool, InstallError> {
+    validate_safe_file_or_absent(path, label)?;
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(InstallError::Io(err)),
+    }
+}
+
+fn capture_unit_snapshot(
+    unit_dir: &Path,
+) -> Result<BTreeMap<String, Option<Vec<u8>>>, InstallError> {
+    validate_safe_target_dir_or_absent(unit_dir, "unit_dir")?;
+    let mut snapshot = BTreeMap::new();
+    for unit_name in MANAGED_UNIT_NAMES {
+        let unit_path = unit_dir.join(unit_name);
+        validate_safe_file_or_absent(&unit_path, "existing systemd unit")?;
+        if fs::symlink_metadata(&unit_path).is_ok() {
+            snapshot.insert(
+                unit_name.to_owned(),
+                Some(read_file_nofollow(&unit_path, "existing systemd unit")?),
+            );
+        } else {
+            snapshot.insert(unit_name.to_owned(), None);
+        }
+    }
+    Ok(snapshot)
+}
+
+fn restore_unit_snapshot(
+    unit_dir: &Path,
+    snapshot: &BTreeMap<String, Option<Vec<u8>>>,
+) -> Result<(), InstallError> {
+    validate_safe_target_dir_or_absent(unit_dir, "unit_dir")?;
+    for unit_name in snapshot.keys() {
+        validate_safe_file_or_absent(&unit_dir.join(unit_name), "target unit")?;
+    }
+    if snapshot.values().any(Option::is_some) && !unit_dir.exists() {
+        fs::create_dir_all(unit_dir)?;
+        validate_safe_target_dir_or_absent(unit_dir, "unit_dir")?;
+    }
+    for (unit_name, prior) in snapshot {
+        let dst = unit_dir.join(unit_name);
+        match prior {
+            Some(bytes) => {
+                let identical = match fs::symlink_metadata(&dst) {
+                    Ok(_) => read_file_nofollow(&dst, "target unit")? == *bytes,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(err) => return Err(InstallError::Io(err)),
+                };
+                if !identical {
+                    atomic_write_file(&dst, bytes, 0o644, "restored systemd unit")?;
+                }
+            }
+            None => {
+                remove_owned_regular_file_if_present(&dst, "newly created systemd unit")?;
+            }
+        }
+    }
+    if unit_dir.is_dir() {
+        sync_dir_nofollow(unit_dir)?;
+    }
+    Ok(())
+}
+
 fn write_rollback_snapshot(
     prefix: &Path,
     unit_dir: &Path,
     existing_bin: &Path,
     prev_sha: &str,
     new_sha: &str,
+    snapshot_units: bool,
 ) -> Result<(), InstallError> {
+    let unit_snapshot = if snapshot_units {
+        Some(capture_unit_snapshot(unit_dir)?)
+    } else {
+        None
+    };
+
     let rb_dir = rollback_dir_path(prefix);
     ensure_private_dir(&rb_dir)?;
     let rb_units_dir = rb_dir.join("units");
     ensure_private_dir(&rb_units_dir)?;
 
-    let rb_bin_stage = rb_dir.join(".previous-statememoryd.tmp");
     let rb_bin = rb_dir.join("previous-statememoryd");
+    validate_safe_file_or_absent(&rb_bin, "rollback binary")?;
     {
-        let mut src = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(existing_bin)?;
-        let mut dst = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o700)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&rb_bin_stage)?;
-        std::io::copy(&mut src, &mut dst)?;
-        fs::set_permissions(&rb_bin_stage, fs::Permissions::from_mode(0o700))?;
-        dst.sync_all()?;
+        let mut src_opts = OpenOptions::new();
+        src_opts.read(true);
+        #[cfg(unix)]
+        src_opts.custom_flags(libc::O_NOFOLLOW);
+        let mut src = src_opts.open(existing_bin)?;
+
+        let mut temp_bin = tempfile::NamedTempFile::new_in(&rb_dir)?;
+        std::io::copy(&mut src, temp_bin.as_file_mut())?;
+        #[cfg(unix)]
+        fs::set_permissions(temp_bin.path(), fs::Permissions::from_mode(0o700))?;
+        temp_bin.as_file().sync_all()?;
+        validate_safe_file_or_absent(&rb_bin, "rollback binary")?;
+        temp_bin
+            .persist(&rb_bin)
+            .map_err(|e| InstallError::Io(e.error))?;
     }
-    fs::rename(&rb_bin_stage, &rb_bin)?;
 
     let mut backed_up_units = BTreeMap::new();
-    for unit_name in [OBSERVER_SERVICE_NAME, SCAN_SERVICE_NAME, SCAN_TIMER_NAME] {
-        let src_unit = unit_dir.join(unit_name);
-        if let Ok(meta) = fs::symlink_metadata(&src_unit) {
-            if meta.file_type().is_file() && !meta.file_type().is_symlink() {
-                let bytes = fs::read(&src_unit)?;
-                let dst_unit = rb_units_dir.join(unit_name);
-                fs::write(&dst_unit, &bytes)?;
-                fs::set_permissions(&dst_unit, fs::Permissions::from_mode(0o644))?;
-                let mut h = Sha256::new();
-                h.update(&bytes);
-                backed_up_units.insert(unit_name.to_owned(), format!("{:x}", h.finalize()));
+    let mut absent_units = Vec::new();
+    if let Some(ref snapshot) = unit_snapshot {
+        for (unit_name, prior) in snapshot {
+            let dst_unit = rb_units_dir.join(unit_name);
+            match prior {
+                Some(bytes) => {
+                    atomic_write_file(&dst_unit, bytes, 0o600, "rollback unit backup")?;
+                    let mut h = Sha256::new();
+                    h.update(bytes);
+                    backed_up_units.insert(unit_name.clone(), format!("{:x}", h.finalize()));
+                }
+                None => {
+                    remove_owned_regular_file_if_present(&dst_unit, "stale rollback unit backup")?;
+                    absent_units.push(unit_name.clone());
+                }
             }
+        }
+        sync_dir_nofollow(&rb_units_dir)?;
+    } else {
+        for unit_name in MANAGED_UNIT_NAMES {
+            let dst_unit = rb_units_dir.join(unit_name);
+            remove_owned_regular_file_if_present(&dst_unit, "stale rollback unit backup")?;
         }
     }
 
@@ -920,23 +1059,20 @@ fn write_rollback_snapshot(
         previous_binary_sha256: prev_sha.to_owned(),
         new_binary_sha256: new_sha.to_owned(),
         backed_up_units,
+        absent_units,
+        units_tracked: snapshot_units,
     };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    manifest_bytes.push(b'\n');
     let manifest_path = rb_dir.join("rollback-manifest.json");
-    let mut temp = tempfile::NamedTempFile::new_in(&rb_dir)?;
-    use std::io::Write;
-    temp.write_all(&manifest_bytes)?;
-    temp.write_all(b"\n")?;
-    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o600))?;
-    temp.as_file().sync_all()?;
-    temp.persist(&manifest_path)
-        .map_err(|e| InstallError::Io(e.error))?;
+    atomic_write_file(&manifest_path, &manifest_bytes, 0o600, "rollback manifest")?;
     sync_dir_nofollow(&rb_dir)?;
     Ok(())
 }
 
 fn rollback_statememory_internal(prefix: &Path, unit_dir: &Path) -> Result<Value, InstallError> {
     let rb_dir = rollback_dir_path(prefix);
+    validate_safe_target_dir_or_absent(&rb_dir, "rollback directory")?;
     let manifest_path = rb_dir.join("rollback-manifest.json");
     let rb_bin = rb_dir.join("previous-statememoryd");
     validate_safe_file_or_absent(&manifest_path, "rollback manifest")?;
@@ -947,7 +1083,8 @@ fn rollback_statememory_internal(prefix: &Path, unit_dir: &Path) -> Result<Value
         ));
     }
 
-    let manifest: RollbackManifest = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    let manifest: RollbackManifest =
+        serde_json::from_slice(&read_file_nofollow(&manifest_path, "rollback manifest")?)?;
     if manifest.schema_version != 1 {
         return Err(InstallError::Invalid(format!(
             "unsupported rollback manifest schema_version {}",
@@ -961,18 +1098,93 @@ fn rollback_statememory_internal(prefix: &Path, unit_dir: &Path) -> Result<Value
         ));
     }
 
+    let mut seen_units = std::collections::BTreeSet::new();
+    for unit_name in manifest.backed_up_units.keys() {
+        if !MANAGED_UNIT_NAMES.contains(&unit_name.as_str()) {
+            return Err(InstallError::Invalid(format!(
+                "rollback manifest contains unsupported unit name '{unit_name}'"
+            )));
+        }
+        seen_units.insert(unit_name.as_str());
+    }
+    for unit_name in &manifest.absent_units {
+        if !MANAGED_UNIT_NAMES.contains(&unit_name.as_str()) {
+            return Err(InstallError::Invalid(format!(
+                "rollback manifest contains unsupported absent unit name '{unit_name}'"
+            )));
+        }
+        if !seen_units.insert(unit_name.as_str()) {
+            return Err(InstallError::Invalid(format!(
+                "rollback manifest lists '{unit_name}' multiple times or across backed-up and absent sets"
+            )));
+        }
+    }
+
+    let should_restore_units = manifest.units_tracked
+        || !manifest.backed_up_units.is_empty()
+        || !manifest.absent_units.is_empty();
+    let mut verified_units: Vec<(String, Vec<u8>)> = Vec::new();
+    if should_restore_units {
+        let rb_units_dir = rb_dir.join("units");
+        validate_safe_target_dir_or_absent(&rb_units_dir, "rollback units directory")?;
+        validate_safe_target_dir_or_absent(unit_dir, "unit_dir")?;
+        for (unit_name, expected_sha) in &manifest.backed_up_units {
+            let src_unit = rb_units_dir.join(unit_name);
+            validate_safe_file_or_absent(&src_unit, "rollback unit")?;
+            if !src_unit.is_file() {
+                return Err(InstallError::Invalid(format!(
+                    "rollback unit '{}' is missing; refusing incomplete rollback",
+                    src_unit.display()
+                )));
+            }
+            let bytes = read_file_nofollow(&src_unit, "rollback unit")?;
+            let mut h = Sha256::new();
+            h.update(&bytes);
+            let actual_sha = format!("{:x}", h.finalize());
+            if &actual_sha != expected_sha {
+                return Err(InstallError::Invalid(format!(
+                    "rollback unit '{unit_name}' digest mismatch; refusing corrupted rollback"
+                )));
+            }
+            validate_safe_file_or_absent(&unit_dir.join(unit_name), "target unit")?;
+            verified_units.push((unit_name.clone(), bytes));
+        }
+        for unit_name in &manifest.absent_units {
+            validate_safe_file_or_absent(&unit_dir.join(unit_name), "target unit")?;
+        }
+    }
+
     let installed_bin = installed_binary_path(prefix);
     let libexec_dir = installed_bin.parent().unwrap();
-    ensure_private_dir(libexec_dir)?;
     validate_safe_file_or_absent(&installed_bin, "installed binary")?;
+    ensure_private_dir(libexec_dir)?;
 
     let stage_dir = tempfile::Builder::new()
         .prefix(".statememory-install-stage-")
         .tempdir_in(libexec_dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(stage_dir.path(), fs::Permissions::from_mode(0o700))?;
     let staged_rb = stage_dir.path().join("statememoryd");
-    fs::copy(&rb_bin, &staged_rb)?;
-    fs::set_permissions(&staged_rb, fs::Permissions::from_mode(0o700))?;
+    {
+        let mut src_opts = OpenOptions::new();
+        src_opts.read(true);
+        #[cfg(unix)]
+        src_opts.custom_flags(libc::O_NOFOLLOW);
+        let mut src = src_opts.open(&rb_bin)?;
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&staged_rb)?;
+        std::io::copy(&mut src, &mut dst)?;
+        #[cfg(unix)]
+        fs::set_permissions(&staged_rb, fs::Permissions::from_mode(0o700))?;
+        dst.sync_all()?;
+    }
     smoke_verify_binary(&staged_rb)?;
+
+    // All Phase 1 validations and staged smoke verification succeeded; commit rollback changes.
     fs::rename(&staged_rb, &installed_bin)?;
     sync_dir_nofollow(libexec_dir)?;
     let _ = stage_dir.close();
@@ -980,32 +1192,26 @@ fn rollback_statememory_internal(prefix: &Path, unit_dir: &Path) -> Result<Value
     smoke_verify_binary(&installed_bin)?;
 
     let mut restored_units = Vec::new();
-    validate_safe_target_dir_or_absent(unit_dir, "unit_dir")?;
-    if !manifest.backed_up_units.is_empty() {
-        fs::create_dir_all(unit_dir)?;
-        let rb_units_dir = rb_dir.join("units");
-        for (unit_name, expected_sha) in &manifest.backed_up_units {
-            let src_unit = rb_units_dir.join(unit_name);
-            validate_safe_file_or_absent(&src_unit, "rollback unit")?;
-            let actual_sha = sha256_file(&src_unit)?;
-            if &actual_sha != expected_sha {
-                return Err(InstallError::Invalid(format!(
-                    "rollback unit '{unit_name}' digest mismatch"
-                )));
-            }
-            let dst_unit = unit_dir.join(unit_name);
-            validate_safe_file_or_absent(&dst_unit, "target unit")?;
-            let bytes = fs::read(&src_unit)?;
-            let mut temp = tempfile::NamedTempFile::new_in(unit_dir)?;
-            use std::io::Write;
-            temp.write_all(&bytes)?;
-            fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o644))?;
-            temp.as_file().sync_all()?;
-            temp.persist(&dst_unit)
-                .map_err(|e| InstallError::Io(e.error))?;
+    let mut removed_units = Vec::new();
+    if should_restore_units {
+        if !verified_units.is_empty() && !unit_dir.exists() {
+            fs::create_dir_all(unit_dir)?;
+            validate_safe_target_dir_or_absent(unit_dir, "unit_dir")?;
+        }
+        for (unit_name, bytes) in verified_units {
+            let dst_unit = unit_dir.join(&unit_name);
+            atomic_write_file(&dst_unit, &bytes, 0o644, "target unit")?;
             restored_units.push(dst_unit.to_string_lossy().into_owned());
         }
-        sync_dir_nofollow(unit_dir)?;
+        for unit_name in &manifest.absent_units {
+            let dst_unit = unit_dir.join(unit_name);
+            if remove_owned_regular_file_if_present(&dst_unit, "target unit")? {
+                removed_units.push(dst_unit.to_string_lossy().into_owned());
+            }
+        }
+        if unit_dir.is_dir() {
+            sync_dir_nofollow(unit_dir)?;
+        }
     }
 
     Ok(json!({
@@ -1014,6 +1220,7 @@ fn rollback_statememory_internal(prefix: &Path, unit_dir: &Path) -> Result<Value
         "binary": installed_bin.to_string_lossy(),
         "restored_sha256": manifest.previous_binary_sha256,
         "restored_units": restored_units,
+        "removed_units": removed_units,
         "history_preserved": true,
         "config_preserved": true,
     }))
@@ -1163,6 +1370,18 @@ pub fn install_statememory_with_hooks(
         .collect::<Vec<_>>()
     };
 
+    let prior_config_bytes = if config_preexisted {
+        Some(read_file_nofollow(&config_path, "config")?)
+    } else {
+        None
+    };
+
+    let pre_tx_units = if options.no_systemd {
+        None
+    } else {
+        Some(capture_unit_snapshot(&unit_dir)?)
+    };
+
     if options.dry_run {
         return Ok(json!({
             "status": "dry_run",
@@ -1220,7 +1439,14 @@ pub fn install_statememory_with_hooks(
     let binary_action = match existing_sha.as_deref() {
         Some(prev) if prev == new_sha => "unchanged",
         Some(prev) => {
-            write_rollback_snapshot(&prefix, &unit_dir, &installed_bin, prev, &new_sha)?;
+            write_rollback_snapshot(
+                &prefix,
+                &unit_dir,
+                &installed_bin,
+                prev,
+                &new_sha,
+                !options.no_systemd,
+            )?;
             "upgraded"
         }
         None => "installed",
@@ -1233,55 +1459,191 @@ pub fn install_statememory_with_hooks(
     let _ = stage_dir.close();
 
     let mut installed_launcher_here = false;
-    if !launcher_preexisted {
-        atomic_install_launcher_symlink(&launcher_path)?;
-        installed_launcher_here = true;
-    }
+    let mut units_mutated = false;
+    let mut config_mutated = false;
+    let mut db_initialized = false;
 
-    let mut wrote_fresh_config = false;
-    if explicit_config_change {
-        save_private_config(&config_path, &cfg)?;
-        wrote_fresh_config = !config_preexisted;
-    }
+    let recover_failed_transaction = |err_msg: String,
+                                      installed_launcher_here: bool,
+                                      units_mutated: bool,
+                                      config_mutated: bool,
+                                      db_initialized: bool|
+     -> InstallError {
+        if hooks.fail_corrupt_rollback_before_recovery && binary_action == "upgraded" {
+            let rb_bin = rollback_dir_path(&prefix).join("previous-statememoryd");
+            if rb_bin.exists() {
+                let _ = atomic_write_file(
+                    &rb_bin,
+                    b"corrupted-by-fault-hook",
+                    0o700,
+                    "rollback binary",
+                );
+            }
+        }
 
-    let cleanup_fresh_or_rollback = |err_msg: String| -> InstallError {
+        let mut restored_notes = Vec::new();
+        let mut recovery_errors = Vec::new();
+
         if binary_action == "upgraded" {
             match rollback_statememory_internal(&prefix, &unit_dir) {
-                Ok(_) => InstallError::Invalid(format!(
-                    "{err_msg}; automatic rollback restored prior binary and unit files"
-                )),
-                Err(rb_err) => InstallError::Invalid(format!(
-                    "{err_msg}; automatic rollback also failed: {rb_err}"
-                )),
+                Ok(_) => restored_notes
+                    .push("automatic rollback restored prior binary and unit state".to_owned()),
+                Err(rb_err) => {
+                    recovery_errors.push(format!("rollback failed: {rb_err}"));
+                    if units_mutated {
+                        if let Some(ref snap) = pre_tx_units {
+                            match restore_unit_snapshot(&unit_dir, snap) {
+                                Ok(()) => restored_notes.push(
+                                    "unit state restored from pre-transaction snapshot".to_owned(),
+                                ),
+                                Err(u_err) => recovery_errors
+                                    .push(format!("unit snapshot restore failed: {u_err}")),
+                            }
+                        }
+                    }
+                }
             }
         } else {
-            if binary_action == "installed" && installed_bin.exists() {
-                let _ = fs::remove_file(&installed_bin);
+            if binary_action == "installed" {
+                match remove_owned_regular_file_if_present(&installed_bin, "installed binary") {
+                    Ok(true) => restored_notes.push("newly published binary removed".to_owned()),
+                    Ok(false) => {}
+                    Err(b_err) => recovery_errors.push(format!("binary cleanup failed: {b_err}")),
+                }
+            } else {
+                restored_notes.push("existing identical binary preserved".to_owned());
             }
-            if installed_launcher_here && launcher_path.symlink_metadata().is_ok() {
-                let _ = fs::remove_file(&launcher_path);
+            if units_mutated {
+                if let Some(ref snap) = pre_tx_units {
+                    match restore_unit_snapshot(&unit_dir, snap) {
+                        Ok(()) => restored_notes
+                            .push("unit state restored to pre-transaction snapshot".to_owned()),
+                        Err(u_err) => recovery_errors.push(format!("unit restore failed: {u_err}")),
+                    }
+                }
+            } else if !options.no_systemd {
+                restored_notes.push("preexisting unit state untouched".to_owned());
             }
-            if !options.no_systemd {
-                let _ = remove_user_units(&unit_dir, false);
+        }
+
+        if installed_launcher_here {
+            match fs::symlink_metadata(&launcher_path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    if let Err(err) = ensure_owned_by_current_user(
+                        &launcher_path,
+                        "launcher symlink is not owned by current user",
+                    ) {
+                        recovery_errors.push(format!("launcher cleanup refused: {err}"));
+                    } else {
+                        match fs::read_link(&launcher_path) {
+                            Ok(target)
+                                if target
+                                    == Path::new(
+                                        "../libexec/logiclab-statememory/statememoryd",
+                                    )
+                                    || target == installed_bin =>
+                            {
+                                match fs::remove_file(&launcher_path) {
+                                    Ok(()) => restored_notes
+                                        .push("newly created launcher symlink removed".to_owned()),
+                                    Err(err) => recovery_errors
+                                        .push(format!("launcher removal failed: {err}")),
+                                }
+                            }
+                            Ok(_) => recovery_errors.push(
+                                "launcher target changed unexpectedly; left untouched".to_owned(),
+                            ),
+                            Err(err) => recovery_errors
+                                .push(format!("launcher link inspection failed: {err}")),
+                        }
+                    }
+                }
+                Ok(_) => recovery_errors
+                    .push("launcher is no longer a symlink; left untouched".to_owned()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    recovery_errors.push(format!("launcher metadata inspection failed: {err}"))
+                }
             }
-            if wrote_fresh_config && config_path.exists() {
-                let _ = fs::remove_file(&config_path);
+        }
+
+        if config_mutated {
+            if let Some(ref prior_bytes) = prior_config_bytes {
+                match atomic_write_file(&config_path, prior_bytes, 0o600, "config") {
+                    Ok(()) => restored_notes.push("previous configuration restored".to_owned()),
+                    Err(c_err) => {
+                        recovery_errors.push(format!("configuration restore failed: {c_err}"))
+                    }
+                }
+            } else {
+                match remove_owned_regular_file_if_present(&config_path, "fresh config") {
+                    Ok(true) => restored_notes.push("fresh configuration removed".to_owned()),
+                    Ok(false) => {}
+                    Err(c_err) => {
+                        recovery_errors.push(format!("fresh configuration cleanup failed: {c_err}"))
+                    }
+                }
             }
+        }
+
+        if db_initialized {
+            restored_notes.push("database already initialized and preserved untouched".to_owned());
+        }
+
+        let recovered_summary = if restored_notes.is_empty() {
+            "none".to_owned()
+        } else {
+            restored_notes.join("; ")
+        };
+
+        if recovery_errors.is_empty() {
             InstallError::Invalid(format!(
-                "{err_msg}; cleaned up newly staged fresh-install artifacts without touching user data"
+                "{err_msg}; automatic recovery complete ({recovered_summary})"
+            ))
+        } else {
+            InstallError::Invalid(format!(
+                "{err_msg}; partial install state — recovery incomplete: {} (recovered: {recovered_summary})",
+                recovery_errors.join("; ")
             ))
         }
     };
 
+    if !launcher_preexisted {
+        if hooks.fail_launcher_install {
+            return Err(recover_failed_transaction(
+                "simulated failure installing launcher symlink after binary publication".to_owned(),
+                installed_launcher_here,
+                units_mutated,
+                config_mutated,
+                db_initialized,
+            ));
+        }
+        if let Err(err) = atomic_install_launcher_symlink(&launcher_path) {
+            return Err(recover_failed_transaction(
+                format!("launcher symlink installation failed after binary publication: {err}"),
+                installed_launcher_here,
+                units_mutated,
+                config_mutated,
+                db_initialized,
+            ));
+        }
+        installed_launcher_here = true;
+    }
+
     if hooks.fail_unit_write {
-        return Err(cleanup_fresh_or_rollback(
+        return Err(recover_failed_transaction(
             "simulated failure while writing user systemd units".to_owned(),
+            installed_launcher_here,
+            units_mutated,
+            config_mutated,
+            db_initialized,
         ));
     }
 
     let unit_report = if options.no_systemd {
         None
     } else {
+        units_mutated = true;
         match install_user_units_with_config(
             &installed_bin,
             &unit_dir,
@@ -1291,38 +1653,87 @@ pub fn install_statememory_with_hooks(
         ) {
             Ok(report) => Some(report),
             Err(err) => {
-                return Err(cleanup_fresh_or_rollback(format!(
-                    "systemd unit installation failed: {err}"
-                )));
+                return Err(recover_failed_transaction(
+                    format!("systemd unit installation failed: {err}"),
+                    installed_launcher_here,
+                    units_mutated,
+                    config_mutated,
+                    db_initialized,
+                ));
             }
         }
     };
 
     if hooks.fail_verify_after_install {
-        return Err(cleanup_fresh_or_rollback(
+        return Err(recover_failed_transaction(
             "post-install binary verification fault".to_owned(),
+            installed_launcher_here,
+            units_mutated,
+            config_mutated,
+            db_initialized,
         ));
     }
     if let Err(err) = smoke_verify_binary(&installed_bin) {
-        return Err(cleanup_fresh_or_rollback(format!(
-            "post-install binary verification failed: {err}"
-        )));
+        return Err(recover_failed_transaction(
+            format!("post-install binary verification failed: {err}"),
+            installed_launcher_here,
+            units_mutated,
+            config_mutated,
+            db_initialized,
+        ));
     }
 
-    let db_initialized = if options.init_db {
-        initialize_database(&cfg.database_path)?;
-        initialize_v2_extension(&cfg.database_path)?;
-        true
-    } else {
-        false
-    };
+    if explicit_config_change {
+        if let Err(err) = save_private_config(&config_path, &cfg) {
+            return Err(recover_failed_transaction(
+                format!("configuration persistence failed: {err}"),
+                installed_launcher_here,
+                units_mutated,
+                config_mutated,
+                db_initialized,
+            ));
+        }
+        config_mutated = true;
+        if hooks.fail_after_config_write {
+            return Err(recover_failed_transaction(
+                "simulated post-configuration installation failure".to_owned(),
+                installed_launcher_here,
+                units_mutated,
+                config_mutated,
+                db_initialized,
+            ));
+        }
+    }
+
+    if options.init_db {
+        if let Err(err) = initialize_database(&cfg.database_path)
+            .and_then(|_| initialize_v2_extension(&cfg.database_path))
+        {
+            return Err(recover_failed_transaction(
+                format!("database initialization failed: {err}"),
+                installed_launcher_here,
+                units_mutated,
+                config_mutated,
+                db_initialized,
+            ));
+        }
+        db_initialized = true;
+    }
 
     let vault_result = if let Some(ref vault_root) = options.vault_root {
         let expanded_vault = expand_user_path(vault_root);
-        Some(
-            provision_vault(&expanded_vault, Some(&cfg.profiles), options.no_obsidian)
-                .map_err(|e| InstallError::Invalid(format!("vault provisioning failed: {e}")))?,
-        )
+        match provision_vault(&expanded_vault, Some(&cfg.profiles), options.no_obsidian) {
+            Ok(res) => Some(res),
+            Err(err) => {
+                return Err(recover_failed_transaction(
+                    format!("vault provisioning failed: {err}"),
+                    installed_launcher_here,
+                    units_mutated,
+                    config_mutated,
+                    db_initialized,
+                ));
+            }
+        }
     } else {
         None
     };
@@ -1683,6 +2094,107 @@ pub fn manage_service(
     }))
 }
 
+fn preview_purge_recursive(
+    dir: &Path,
+    abs_root: &Path,
+    raw_root: &Path,
+    manifest: &GeneratedManifest,
+    planned_removed: &mut Vec<PathBuf>,
+    preserved: &mut Vec<PathBuf>,
+    preserved_entries: &mut bool,
+) -> Result<(), InstallError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        let rel = path.strip_prefix(abs_root).map_err(|_| {
+            InstallError::Invalid(format!(
+                "path '{}' escapes generated_root '{}'",
+                path.display(),
+                abs_root.display()
+            ))
+        })?;
+
+        if meta.file_type().is_symlink() {
+            *preserved_entries = true;
+            preserved.push(raw_root.join(rel));
+            continue;
+        }
+
+        if meta.is_dir() {
+            let mut sub_preserved = false;
+            preview_purge_recursive(
+                &path,
+                abs_root,
+                raw_root,
+                manifest,
+                planned_removed,
+                preserved,
+                &mut sub_preserved,
+            )?;
+            if !sub_preserved {
+                planned_removed.push(raw_root.join(rel));
+            } else {
+                *preserved_entries = true;
+            }
+        } else if meta.is_file() {
+            let filename = path.file_name().and_then(|f| f.to_str()).unwrap_or("");
+            if filename == MANIFEST_FILENAME || filename == MANIFEST_LOCK_FILENAME {
+                continue;
+            }
+            if manifest.is_file_owned_and_unmodified(abs_root, rel) {
+                planned_removed.push(raw_root.join(rel));
+            } else {
+                *preserved_entries = true;
+                preserved.push(raw_root.join(rel));
+            }
+        } else {
+            *preserved_entries = true;
+            preserved.push(raw_root.join(rel));
+        }
+    }
+    Ok(())
+}
+
+fn preview_safe_purge_generated_directory(
+    generated_root: &Path,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), InstallError> {
+    let Some((abs_root, _canonical_root)) = validate_generated_root(generated_root, false)
+        .map_err(|e| InstallError::Invalid(format!("generated_root preview failed: {e}")))?
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (manifest, manifest_existed) = GeneratedManifest::load_from_root(&abs_root)
+        .map_err(|e| InstallError::Invalid(format!("generated_root manifest load failed: {e}")))?;
+
+    let mut planned_removed = Vec::new();
+    let mut preserved = Vec::new();
+    let mut preserved_entries = false;
+    preview_purge_recursive(
+        &abs_root,
+        &abs_root,
+        generated_root,
+        &manifest,
+        &mut planned_removed,
+        &mut preserved,
+        &mut preserved_entries,
+    )?;
+
+    if !preserved_entries {
+        let manifest_path = GeneratedManifest::manifest_path(&abs_root);
+        if manifest_existed || manifest_path.exists() {
+            if let Ok(meta) = fs::symlink_metadata(&manifest_path) {
+                if !meta.file_type().is_symlink() && meta.is_file() {
+                    planned_removed.push(generated_root.join(MANIFEST_FILENAME));
+                }
+            }
+        }
+    }
+    planned_removed.sort();
+    preserved.sort();
+    Ok((planned_removed, preserved))
+}
+
 pub fn uninstall_statememory(options: &UninstallOptions) -> Result<Value, InstallError> {
     ensure_non_root(effective_uid(options.effective_uid_override), "uninstall")?;
 
@@ -1834,10 +2346,21 @@ pub fn uninstall_statememory(options: &UninstallOptions) -> Result<Value, Instal
                 }
             }
         }
-        if generated_root.is_dir() && !options.dry_run {
-            let purged = safe_purge_generated_directory(&generated_root)?;
-            for item in purged {
-                removed.push(item.to_string_lossy().into_owned());
+        if generated_root.is_dir() {
+            if options.dry_run {
+                let (planned_removed, preview_preserved) =
+                    preview_safe_purge_generated_directory(&generated_root)?;
+                for item in planned_removed {
+                    removed.push(item.to_string_lossy().into_owned());
+                }
+                for item in preview_preserved {
+                    preserved.push(item.to_string_lossy().into_owned());
+                }
+            } else {
+                let purged = safe_purge_generated_directory(&generated_root)?;
+                for item in purged {
+                    removed.push(item.to_string_lossy().into_owned());
+                }
             }
         }
     } else if database_path.exists() {

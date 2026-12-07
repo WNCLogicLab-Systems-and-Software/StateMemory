@@ -1941,3 +1941,676 @@ fn c05_19_production_isolation_across_all_install_commands() {
     })
     .is_err());
 }
+
+#[test]
+fn c05_f01_01_failed_same_binary_reinstall_preserves_units_launcher_config_and_db() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    write_wrapper_executable(&bin_v1, "f01-v1");
+    let sha_v1 = sha256_path(&bin_v1);
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let db = root.join("state/statememory.db");
+    let proj = root.join("Projects");
+    let gen = root.join("Generated");
+    let units = root.join("units");
+    fs::create_dir_all(&proj).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1.clone()),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(db.clone()),
+            projects_root: Some(proj.clone()),
+            generated_root: Some(gen.clone()),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            enable_developer: true,
+            acknowledge_privacy: true,
+            init_db: true,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+
+    record_v2_event(
+        &db,
+        NewV2Event {
+            occurred_at: T0,
+            recorded_at: T0,
+            event_type: "project_discovered",
+            category: "developer",
+            subject: "app",
+            source: "test",
+            confidence: "high",
+            before_state: None,
+            after_state: Some(&serde_json::json!({"name": "app"})),
+            details: None,
+        },
+    )
+    .unwrap();
+    statememory::v2_storage::put_v2_state(
+        &db,
+        "developer_project",
+        "app",
+        T0,
+        &serde_json::json!({"name": "app"}),
+    )
+    .unwrap();
+
+    let foreign_unit = units.join("foreign.service");
+    fs::write(&foreign_unit, b"[Unit]\nDescription=Foreign Unit\n").unwrap();
+
+    let installed_bin = prefix.join("libexec/logiclab-statememory/statememoryd");
+    let launcher = prefix.join("bin/statememoryd");
+    let obs_before = fs::read(units.join(OBSERVER_SERVICE_NAME)).unwrap();
+    let scan_before = fs::read(units.join(SCAN_SERVICE_NAME)).unwrap();
+    let timer_before = fs::read(units.join(SCAN_TIMER_NAME)).unwrap();
+    let cfg_before = fs::read(&cfg).unwrap();
+    let states_before = list_all_v2_states(&db).unwrap();
+
+    // Failing same-binary reinstall BEFORE unit writes and AFTER unit writes (post-install verify fault)
+    // must preserve existing binary, launcher, all 3 units, foreign unit, config, and DB history.
+    for hooks in [
+        InstallFaultHooks {
+            fail_unit_write: true,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_verify_after_install: true,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_after_config_write: true,
+            ..Default::default()
+        },
+    ] {
+        let interval = if hooks.fail_unit_write { 15 } else { 45 };
+        let err = install_statememory_with_hooks(
+            &InstallOptions {
+                source_binary: Some(bin_v1.clone()),
+                prefix: Some(prefix.clone()),
+                config_path: Some(cfg.clone()),
+                projects_root: Some(root.join("OtherProjects")),
+                unit_dir: Some(units.clone()),
+                interval_minutes: interval,
+                ..Default::default()
+            },
+            hooks,
+        )
+        .unwrap_err();
+        assert!(!err.to_string().is_empty());
+
+        assert_eq!(sha256_path(&installed_bin), sha_v1);
+        assert_eq!(
+            fs::read_link(&launcher).unwrap(),
+            Path::new("../libexec/logiclab-statememory/statememoryd")
+        );
+        assert_eq!(
+            fs::read(units.join(OBSERVER_SERVICE_NAME)).unwrap(),
+            obs_before,
+            "observer unit must be preserved on failed same-binary reinstall"
+        );
+        assert_eq!(
+            fs::read(units.join(SCAN_SERVICE_NAME)).unwrap(),
+            scan_before
+        );
+        assert_eq!(fs::read(units.join(SCAN_TIMER_NAME)).unwrap(), timer_before);
+        assert_eq!(
+            fs::read(&foreign_unit).unwrap(),
+            b"[Unit]\nDescription=Foreign Unit\n"
+        );
+        assert_eq!(fs::read(&cfg).unwrap(), cfg_before);
+        assert_eq!(list_all_v2_states(&db).unwrap(), states_before);
+    }
+}
+
+#[test]
+fn c05_f01_02_failed_upgrade_reverts_config_and_restores_unit_presence() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    let bin_v2 = root.join("statememoryd-v2");
+    write_wrapper_executable(&bin_v1, "f01-cfg-v1");
+    write_wrapper_executable(&bin_v2, "f01-cfg-v2");
+    let sha_v1 = sha256_path(&bin_v1);
+
+    // Part A: Failed upgrade with config mutation must restore prior config atomically.
+    let prefix = root.join("prefix-a");
+    let cfg = root.join("cfg-a/config.json");
+    let proj_initial = root.join("ProjectsA1");
+    let proj_failed = root.join("ProjectsA2");
+    let units = root.join("units-a");
+    fs::create_dir_all(&proj_initial).unwrap();
+    fs::create_dir_all(&proj_failed).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1.clone()),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(root.join("state-a/statememory.db")),
+            projects_root: Some(proj_initial),
+            generated_root: Some(root.join("gen-a")),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    let cfg_before = fs::read(&cfg).unwrap();
+    let parsed_before: Value = serde_json::from_slice(&cfg_before).unwrap();
+    assert_eq!(parsed_before["first_run_notice_acknowledged"], false);
+
+    for hooks in [
+        InstallFaultHooks {
+            fail_unit_write: true,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_verify_after_install: true,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_after_config_write: true,
+            ..Default::default()
+        },
+    ] {
+        assert!(install_statememory_with_hooks(
+            &InstallOptions {
+                source_binary: Some(bin_v2.clone()),
+                prefix: Some(prefix.clone()),
+                config_path: Some(cfg.clone()),
+                projects_root: Some(proj_failed.clone()),
+                unit_dir: Some(units.clone()),
+                interval_minutes: 45,
+                enable_developer: true,
+                acknowledge_privacy: true,
+                ..Default::default()
+            },
+            hooks,
+        )
+        .is_err());
+        assert_eq!(
+            fs::read(&cfg).unwrap(),
+            cfg_before,
+            "failed upgrade must never retain mutated config"
+        );
+        assert_eq!(
+            sha256_path(&prefix.join("libexec/logiclab-statememory/statememoryd")),
+            sha_v1
+        );
+        assert!(fs::read_to_string(units.join(SCAN_TIMER_NAME))
+            .unwrap()
+            .contains("15min"));
+    }
+
+    // Part B: Upgrade from --no-systemd (absent units) to systemd-enabled failing post-unit write
+    // must remove the newly created units so prior unit absence is restored accurately.
+    let prefix_b = root.join("prefix-b");
+    let cfg_b = root.join("cfg-b/config.json");
+    let units_b = root.join("units-b");
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix_b.clone()),
+            config_path: Some(cfg_b.clone()),
+            database_path: Some(root.join("state-b/statememory.db")),
+            projects_root: Some(root.join("ProjectsB")),
+            generated_root: Some(root.join("gen-b")),
+            unit_dir: Some(units_b.clone()),
+            no_systemd: true,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    assert!(!units_b.exists());
+
+    assert!(install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2),
+            prefix: Some(prefix_b.clone()),
+            config_path: Some(cfg_b),
+            unit_dir: Some(units_b.clone()),
+            interval_minutes: 25,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_verify_after_install: true,
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert!(!units_b.join(OBSERVER_SERVICE_NAME).exists());
+    assert!(!units_b.join(SCAN_SERVICE_NAME).exists());
+    assert!(!units_b.join(SCAN_TIMER_NAME).exists());
+}
+
+#[test]
+fn c05_f01_04_rollback_validates_all_artifacts_before_mutating_and_uses_safe_staging() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    let bin_v2 = root.join("statememoryd-v2");
+    write_wrapper_executable(&bin_v1, "rb-v1");
+    write_wrapper_executable(&bin_v2, "rb-v2");
+    let sha_v2 = sha256_path(&bin_v2);
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let units = root.join("units");
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1.clone()),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(root.join("state/statememory.db")),
+            projects_root: Some(root.join("Projects")),
+            generated_root: Some(root.join("Generated")),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 12,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2.clone()),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 33,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+
+    // Part A: Corrupt rollback unit backup -> rollback must fail WITHOUT overwriting v2 binary.
+    let rb_unit = prefix
+        .join("libexec/logiclab-statememory/.rollback/units")
+        .join(SCAN_TIMER_NAME);
+    fs::write(&rb_unit, b"corrupted-unit-backup").unwrap();
+    let installed_bin = prefix.join("libexec/logiclab-statememory/statememoryd");
+    assert!(rollback_statememory(Some(&prefix), Some(&units), None).is_err());
+    assert_eq!(
+        sha256_path(&installed_bin),
+        sha_v2,
+        "rollback must validate unit backups before overwriting installed binary"
+    );
+    assert!(fs::read_to_string(units.join(SCAN_TIMER_NAME))
+        .unwrap()
+        .contains("33min"));
+
+    // Part B: Preexisting symlink at .rollback/units/<unit> must never be followed during snapshot write.
+    let prefix_sym = root.join("prefix-sym");
+    let cfg_sym = root.join("cfg-sym/config.json");
+    let units_sym = root.join("units-sym");
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1.clone()),
+            prefix: Some(prefix_sym.clone()),
+            config_path: Some(cfg_sym.clone()),
+            database_path: Some(root.join("state-sym/statememory.db")),
+            projects_root: Some(root.join("ProjectsSym")),
+            generated_root: Some(root.join("GeneratedSym")),
+            unit_dir: Some(units_sym.clone()),
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    let outside_victim = root.join("outside-victim.txt");
+    fs::write(&outside_victim, b"do-not-overwrite").unwrap();
+    let rb_units_dir = prefix_sym.join("libexec/logiclab-statememory/.rollback/units");
+    fs::create_dir_all(&rb_units_dir).unwrap();
+    symlink(&outside_victim, rb_units_dir.join(OBSERVER_SERVICE_NAME)).unwrap();
+    assert!(install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2),
+            prefix: Some(prefix_sym),
+            config_path: Some(cfg_sym),
+            unit_dir: Some(units_sym),
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .is_err());
+    assert_eq!(
+        fs::read(&outside_victim).unwrap(),
+        b"do-not-overwrite",
+        "rollback unit backup must refuse symlink destination without overwriting target"
+    );
+
+    // Part C: Fresh-install failure must never delete preexisting units or foreign units.
+    let prefix_fresh = root.join("prefix-fresh");
+    let units_fresh = root.join("units-fresh");
+    fs::create_dir_all(&units_fresh).unwrap();
+    fs::write(
+        units_fresh.join(OBSERVER_SERVICE_NAME),
+        b"preexisting-observer-unit",
+    )
+    .unwrap();
+    fs::write(units_fresh.join("foreign.service"), b"foreign-unit").unwrap();
+    assert!(install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix_fresh),
+            config_path: Some(root.join("cfg-fresh/config.json")),
+            database_path: Some(root.join("state-fresh/statememory.db")),
+            projects_root: Some(root.join("ProjectsFresh")),
+            generated_root: Some(root.join("GeneratedFresh")),
+            unit_dir: Some(units_fresh.clone()),
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_unit_write: true,
+            ..Default::default()
+        },
+    )
+    .is_err());
+    assert_eq!(
+        fs::read(units_fresh.join(OBSERVER_SERVICE_NAME)).unwrap(),
+        b"preexisting-observer-unit"
+    );
+    assert_eq!(
+        fs::read(units_fresh.join("foreign.service")).unwrap(),
+        b"foreign-unit"
+    );
+}
+
+#[test]
+fn c05_f01_06_destructive_uninstall_dry_run_enumerates_generated_files() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let db = root.join("state/statememory.db");
+    let proj = root.join("Projects");
+    let vault = root.join("Vault");
+    let units = root.join("units");
+    fs::create_dir_all(&proj).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(statememoryd_bin()),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(db.clone()),
+            projects_root: Some(proj),
+            vault_root: Some(vault.clone()),
+            no_obsidian: true,
+            unit_dir: Some(units.clone()),
+            enable_developer: true,
+            acknowledge_privacy: true,
+            init_db: true,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+
+    let generated_root = vault.join("Generated");
+    let human_generated_note = generated_root.join("human-note.md");
+    fs::write(&human_generated_note, b"# Human Note Inside Generated\n").unwrap();
+
+    let dry = uninstall_statememory(&UninstallOptions {
+        prefix: Some(prefix.clone()),
+        config_path: Some(cfg.clone()),
+        database_path: Some(db.clone()),
+        generated_root: Some(generated_root.clone()),
+        unit_dir: Some(units),
+        purge_data: true,
+        remove_config: true,
+        confirm_destructive: Some(DESTRUCTIVE_UNINSTALL_TOKEN.to_owned()),
+        dry_run: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(dry["dry_run"], true);
+    let removed = dry["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+    let preserved = dry["preserved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    assert!(
+        removed.contains(
+            &generated_root
+                .join("Start Here.md")
+                .to_string_lossy()
+                .as_ref()
+        ),
+        "destructive dry-run must enumerate managed generated files in removed: {removed:?}"
+    );
+    assert!(
+        preserved.contains(&human_generated_note.to_string_lossy().as_ref()),
+        "destructive dry-run must enumerate human notes in preserved: {preserved:?}"
+    );
+    assert!(generated_root.join("Start Here.md").is_file());
+    assert!(human_generated_note.is_file());
+    assert!(db.is_file());
+    assert!(cfg.is_file());
+}
+
+#[test]
+fn c05_f01_03_manual_rollback_preserves_deliberate_privacy_revocation() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let cli_bin = statememoryd_bin();
+
+    let bin_v1 = root.join("statememoryd-v1");
+    let bin_v2 = root.join("statememoryd-v2");
+    write_wrapper_executable(&bin_v1, "priv-v1");
+    write_wrapper_executable(&bin_v2, "priv-v2");
+    let sha_v1 = sha256_path(&bin_v1);
+
+    let prefix = root.join("prefix");
+    let cfg = root.join("cfg/config.json");
+    let db = root.join("state/statememory.db");
+    let proj = root.join("Projects");
+    let gen = root.join("Generated");
+    let units = root.join("units");
+    fs::create_dir_all(&proj).unwrap();
+
+    // 1. Install v1 with developer consent enabled, then upgrade to v2.
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            database_path: Some(db.clone()),
+            projects_root: Some(proj.clone()),
+            generated_root: Some(gen.clone()),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 15,
+            enable_developer: true,
+            acknowledge_privacy: true,
+            init_db: true,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2),
+            prefix: Some(prefix.clone()),
+            config_path: Some(cfg.clone()),
+            unit_dir: Some(units.clone()),
+            interval_minutes: 30,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+
+    // 2. User deliberately revokes developer collection via setup --profiles core.
+    let revoked = run_cli_json(
+        &cli_bin,
+        &[
+            "setup",
+            "--config",
+            &cfg.to_string_lossy(),
+            "--database",
+            &db.to_string_lossy(),
+            "--projects-root",
+            &proj.to_string_lossy(),
+            "--generated-root",
+            &gen.to_string_lossy(),
+            "--profile",
+            "core",
+            "--acknowledge-privacy",
+        ],
+        &home,
+        root,
+    );
+    assert_eq!(revoked["profiles"], serde_json::json!(["core"]));
+    let cfg_revoked_bytes = fs::read(&cfg).unwrap();
+
+    // 3. Manual binary/unit rollback must restore v1 + 15min units WITHOUT undoing privacy revocation.
+    let rb = rollback_statememory(Some(&prefix), Some(&units), None).unwrap();
+    assert_eq!(rb["status"], "rolled_back");
+    assert_eq!(rb["restored_sha256"], sha_v1);
+    assert_eq!(rb["config_preserved"], true);
+    assert_eq!(
+        sha256_path(&prefix.join("libexec/logiclab-statememory/statememoryd")),
+        sha_v1
+    );
+    assert!(fs::read_to_string(units.join(SCAN_TIMER_NAME))
+        .unwrap()
+        .contains("15min"));
+    assert_eq!(
+        fs::read(&cfg).unwrap(),
+        cfg_revoked_bytes,
+        "manual rollback must preserve deliberate privacy revocation"
+    );
+}
+
+#[test]
+fn c05_f01_05_post_publication_errors_and_truthful_partial_install_reporting() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bin_v1 = root.join("statememoryd-v1");
+    let bin_v2 = root.join("statememoryd-v2");
+    write_wrapper_executable(&bin_v1, "postpub-v1");
+    write_wrapper_executable(&bin_v2, "postpub-v2");
+    let sha_v1 = sha256_path(&bin_v1);
+    let sha_v2 = sha256_path(&bin_v2);
+
+    // Part A: Fresh install failing immediately after binary publication (launcher hook)
+    // cleans up published binary cleanly and preserves empty state.
+    let prefix_a = root.join("prefix-a");
+    let cfg_a = root.join("cfg-a/config.json");
+    let units_a = root.join("units-a");
+    let err_a = install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1.clone()),
+            prefix: Some(prefix_a.clone()),
+            config_path: Some(cfg_a.clone()),
+            database_path: Some(root.join("state-a/statememory.db")),
+            projects_root: Some(root.join("proj-a")),
+            generated_root: Some(root.join("gen-a")),
+            unit_dir: Some(units_a.clone()),
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_launcher_install: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err_a.contains("automatic recovery complete"),
+        "expected truthful clean recovery report: {err_a}"
+    );
+    assert!(!prefix_a
+        .join("libexec/logiclab-statememory/statememoryd")
+        .exists());
+    assert!(!prefix_a.join("bin/statememoryd").exists());
+    assert!(!cfg_a.exists());
+    assert!(!units_a.exists());
+
+    // Part B: Upgrade whose post-publication failure hits a corrupted rollback snapshot reports
+    // truthful partial install state instead of claiming full rollback, while still reverting units & config.
+    let prefix_b = root.join("prefix-b");
+    let cfg_b = root.join("cfg-b/config.json");
+    let units_b = root.join("units-b");
+    let proj_b1 = root.join("proj-b1");
+    let proj_b2 = root.join("proj-b2");
+    fs::create_dir_all(&proj_b1).unwrap();
+    fs::create_dir_all(&proj_b2).unwrap();
+
+    install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v1),
+            prefix: Some(prefix_b.clone()),
+            config_path: Some(cfg_b.clone()),
+            database_path: Some(root.join("state-b/statememory.db")),
+            projects_root: Some(proj_b1),
+            generated_root: Some(root.join("gen-b")),
+            unit_dir: Some(units_b.clone()),
+            interval_minutes: 15,
+            ..Default::default()
+        },
+        InstallFaultHooks::default(),
+    )
+    .unwrap();
+    let cfg_b_before = fs::read(&cfg_b).unwrap();
+
+    let err_b = install_statememory_with_hooks(
+        &InstallOptions {
+            source_binary: Some(bin_v2),
+            prefix: Some(prefix_b.clone()),
+            config_path: Some(cfg_b.clone()),
+            projects_root: Some(proj_b2),
+            unit_dir: Some(units_b.clone()),
+            interval_minutes: 45,
+            enable_developer: true,
+            acknowledge_privacy: true,
+            ..Default::default()
+        },
+        InstallFaultHooks {
+            fail_after_config_write: true,
+            fail_corrupt_rollback_before_recovery: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        err_b.contains("partial install state") && err_b.contains("rollback failed"),
+        "must report truthful partial install state when automatic rollback fails: {err_b}"
+    );
+    // Binary stayed on v2 because rollback refused corrupted previous binary, while units & config still recovered cleanly!
+    assert_eq!(
+        sha256_path(&prefix_b.join("libexec/logiclab-statememory/statememoryd")),
+        sha_v2
+    );
+    assert_ne!(
+        sha256_path(&prefix_b.join("libexec/logiclab-statememory/statememoryd")),
+        sha_v1
+    );
+    assert!(fs::read_to_string(units_b.join(SCAN_TIMER_NAME))
+        .unwrap()
+        .contains("15min"));
+    assert_eq!(fs::read(&cfg_b).unwrap(), cfg_b_before);
+}
