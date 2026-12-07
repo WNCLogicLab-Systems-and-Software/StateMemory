@@ -633,6 +633,56 @@ fn render_history(command: &str, value: &Value) -> String {
     out
 }
 
+fn render_install_lifecycle(command: &str, value: &Value) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# StateMemory {}", sanitize_terminal_text(command));
+    if let Some(obj) = value.as_object() {
+        for (k, v) in obj {
+            let safe_k = sanitize_terminal_text(k);
+            match v {
+                Value::Array(items) if !items.is_empty() && items.iter().all(|i| i.is_object()) => {
+                    let _ = writeln!(out, "{safe_k}:");
+                    for item in items {
+                        if let Some(map) = item.as_object() {
+                            let summary = map
+                                .iter()
+                                .map(|(ik, iv)| {
+                                    format!("{}={}", sanitize_terminal_text(ik), render_scalar(iv))
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let _ = writeln!(out, "  - {summary}");
+                        }
+                    }
+                }
+                Value::Array(items) => {
+                    let _ = writeln!(out, "{safe_k}:");
+                    for item in items {
+                        let _ = writeln!(out, "  - {}", render_scalar(item));
+                    }
+                }
+                Value::Object(map) => {
+                    let _ = writeln!(out, "{safe_k}:");
+                    for (sub_k, sub_v) in map {
+                        let _ = writeln!(
+                            out,
+                            "  {}: {}",
+                            sanitize_terminal_text(sub_k),
+                            render_scalar(sub_v)
+                        );
+                    }
+                }
+                _ => {
+                    let _ = writeln!(out, "{safe_k}: {}", render_scalar(v));
+                }
+            }
+        }
+    } else {
+        let _ = writeln!(out, "{}", render_scalar(value));
+    }
+    out
+}
+
 pub fn render_command_text(command: &str, value: &Value) -> String {
     match command {
         "project-diagnose" => render_project_diagnose(value),
@@ -643,6 +693,9 @@ pub fn render_command_text(command: &str, value: &Value) -> String {
         "inventory" => render_inventory(value),
         "project-checkpoint" => render_project_checkpoint(value),
         "history" | "v2-history" => render_history(command, value),
+        "preflight" | "privacy" | "install" | "setup" | "service" | "rollback" | "uninstall" => {
+            render_install_lifecycle(command, value)
+        }
         _ => sanitize_terminal_text(&value.to_string()),
     }
 }

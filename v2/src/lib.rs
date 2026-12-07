@@ -38,6 +38,7 @@ pub mod historical_access;
 pub mod history;
 pub mod importer;
 pub mod incidents;
+pub mod install;
 pub mod ipc;
 pub mod lifecycle;
 pub mod linux_inotify;

@@ -37,6 +37,11 @@ use crate::incidents::{
     incident_index_to_json, list_project_incidents, IncidentError, DEFAULT_INCIDENT_LIMIT,
     MAX_INCIDENT_LIMIT,
 };
+use crate::install::{
+    check_environment, install_statememory, manage_service, privacy_info, rollback_statememory,
+    setup_statememory, uninstall_statememory, InstallError, InstallOptions, PreflightOptions,
+    ServiceAction, ServiceOptions, SetupOptions, UninstallOptions,
+};
 use crate::local_ai_scan::preview_local_ai_scan;
 use crate::project_metadata::load_project_metadata;
 use crate::project_outcome::{
@@ -47,7 +52,10 @@ use crate::reconcile::run_reconciliation_with_overrides_authorized;
 use crate::resident_service::ResidentServiceError;
 use crate::scan::{preview_scan_with_authorizer, run_scan_with_authorizer, ScanError};
 use crate::storage::{initialize_database, StorageError};
-use crate::systemd::{default_unit_dir, install_user_units, SystemdError};
+use crate::systemd::{
+    default_unit_dir, install_user_units_with_config, SystemdError, OBSERVER_SERVICE_NAME,
+    SCAN_TIMER_NAME,
+};
 use crate::toolchain_scan::{run_toolchain_scan_deferred_snapshot, ToolchainScanError};
 use crate::v2_history::v2_history_summary_to_json;
 use crate::v2_protocol::validate_v2_timestamp_text;
@@ -80,6 +88,7 @@ pub enum CliError {
     HistoricalAccess(HistoricalAccessError),
     Resident(ResidentServiceError),
     Systemd(SystemdError),
+    Install(InstallError),
     Io(std::io::Error),
 }
 
@@ -103,6 +112,7 @@ impl fmt::Display for CliError {
             Self::HistoricalAccess(error) => write!(formatter, "{error}"),
             Self::Resident(error) => write!(formatter, "{error}"),
             Self::Systemd(error) => write!(formatter, "{error}"),
+            Self::Install(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
     }
@@ -206,6 +216,12 @@ impl From<SystemdError> for CliError {
     }
 }
 
+impl From<InstallError> for CliError {
+    fn from(value: InstallError) -> Self {
+        Self::Install(value)
+    }
+}
+
 impl From<std::io::Error> for CliError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
@@ -250,6 +266,13 @@ pub fn execute(args: &[String]) -> Result<CommandOutput, CliError> {
         "reconcile" => execute_reconcile(&args[1..]),
         "reconstruct-apt" => execute_reconstruct_apt(&args[1..]),
         "observe" => execute_observe(&args[1..]),
+        "preflight" => execute_preflight(&args[1..]),
+        "privacy" => execute_privacy(&args[1..]),
+        "install" => execute_install(&args[1..]),
+        "setup" => execute_setup(&args[1..]),
+        "service" => execute_service(&args[1..]),
+        "rollback" => execute_rollback(&args[1..]),
+        "uninstall" => execute_uninstall(&args[1..]),
         "history" => execute_history(&args[1..]),
         "v2-history" => execute_v2_history(&args[1..]),
         "historical-inspect" => execute_historical_inspect(&args[1..]),
@@ -2424,7 +2447,12 @@ fn execute_reconstruct_apt(args: &[String]) -> Result<CommandOutput, CliError> {
 fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
     let options = parse_options(
         args,
-        &["--executable", "--unit-dir", "--interval-minutes"],
+        &[
+            "--executable",
+            "--unit-dir",
+            "--interval-minutes",
+            "--config",
+        ],
         &[],
         &["--dry-run"],
     )?;
@@ -2442,23 +2470,256 @@ fn execute_systemd_install(args: &[String]) -> Result<CommandOutput, CliError> {
             .map_err(|_| CliError::Usage("--interval-minutes must be an integer".to_owned()))?,
         None => 15,
     };
+    let config_path = options.one_path("--config");
     let dry_run = options.flag("--dry-run");
 
-    let paths = install_user_units(&executable, &unit_dir, interval_minutes, dry_run)?;
+    let report = install_user_units_with_config(
+        &executable,
+        &unit_dir,
+        interval_minutes,
+        config_path.as_deref(),
+        dry_run,
+    )?;
 
     Ok(CommandOutput {
         rendered_text: None,
         value: json!({
             "dry_run": dry_run,
-            "files": paths
+            "files": report
+                .files
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
+            "created": report
+                .created
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "updated": report
+                .updated
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "unchanged": report
+                .unchanged
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "config_path": config_path.map(|p| p.to_string_lossy().into_owned()),
             "interval_minutes": interval_minutes,
             "enabled": false,
             "started": false,
+            "next_steps": [
+                format!("systemctl --user daemon-reload"),
+                format!("systemctl --user enable {OBSERVER_SERVICE_NAME} {SCAN_TIMER_NAME}"),
+                format!("systemctl --user start {OBSERVER_SERVICE_NAME} {SCAN_TIMER_NAME}"),
+            ],
         }),
     })
+}
+
+fn execute_preflight(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &["--prefix", "--config", "--unit-dir", "--format"],
+        &[],
+        &[],
+    )?;
+    let format = parse_output_format(&options)?;
+    let report = check_environment(&PreflightOptions {
+        prefix: options.one_path("--prefix"),
+        config_path: options.one_path("--config"),
+        unit_dir: options.one_path("--unit-dir"),
+    })?;
+    Ok(CommandOutput::formatted("preflight", report, format))
+}
+
+fn execute_privacy(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--config", "--profile", "--format"], &[], &[])?;
+    let format = parse_output_format(&options)?;
+    let profile_override = options
+        .one("--profile")
+        .map(parse_cli_profiles)
+        .transpose()?;
+    let value = privacy_info(options.one_path("--config").as_deref(), profile_override)?;
+    Ok(CommandOutput::formatted("privacy", value, format))
+}
+
+fn execute_install(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--binary",
+            "--prefix",
+            "--config",
+            "--database",
+            "--projects-root",
+            "--vault",
+            "--generated-root",
+            "--unit-dir",
+            "--interval-minutes",
+            "--profile",
+            "--format",
+        ],
+        &[],
+        &[
+            "--enable-developer",
+            "--acknowledge-privacy",
+            "--no-obsidian",
+            "--no-systemd",
+            "--init-db",
+            "--dry-run",
+        ],
+    )?;
+    let format = parse_output_format(&options)?;
+    let interval_minutes = match options.one("--interval-minutes") {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| CliError::Usage("--interval-minutes must be an integer".to_owned()))?,
+        None => 15,
+    };
+    if interval_minutes == 0 {
+        return Err(CliError::Usage(
+            "--interval-minutes must be at least 1".to_owned(),
+        ));
+    }
+    let requested_profiles = options
+        .one("--profile")
+        .map(parse_cli_profiles)
+        .transpose()?;
+    let result = install_statememory(&InstallOptions {
+        source_binary: options.one_path("--binary"),
+        prefix: options.one_path("--prefix"),
+        config_path: options.one_path("--config"),
+        database_path: options.one_path("--database"),
+        projects_root: options.one_path("--projects-root"),
+        vault_root: options.one_path("--vault"),
+        generated_root: options.one_path("--generated-root"),
+        unit_dir: options.one_path("--unit-dir"),
+        interval_minutes,
+        requested_profiles,
+        enable_developer: options.flag("--enable-developer"),
+        acknowledge_privacy: options.flag("--acknowledge-privacy"),
+        no_obsidian: options.flag("--no-obsidian"),
+        no_systemd: options.flag("--no-systemd"),
+        init_db: options.flag("--init-db"),
+        dry_run: options.flag("--dry-run"),
+    })?;
+    Ok(CommandOutput::formatted("install", result, format))
+}
+
+fn execute_setup(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--config",
+            "--database",
+            "--projects-root",
+            "--vault",
+            "--generated-root",
+            "--profile",
+            "--format",
+        ],
+        &[],
+        &[
+            "--enable-developer",
+            "--acknowledge-privacy",
+            "--no-obsidian",
+        ],
+    )?;
+    let format = parse_output_format(&options)?;
+    let requested_profiles = options
+        .one("--profile")
+        .map(parse_cli_profiles)
+        .transpose()?;
+    let result = setup_statememory(&SetupOptions {
+        config_path: options.one_path("--config"),
+        database_path: options.one_path("--database"),
+        projects_root: options.one_path("--projects-root"),
+        vault_root: options.one_path("--vault"),
+        generated_root: options.one_path("--generated-root"),
+        requested_profiles,
+        enable_developer: options.flag("--enable-developer"),
+        acknowledge_privacy: options.flag("--acknowledge-privacy"),
+        no_obsidian: options.flag("--no-obsidian"),
+    })?;
+    Ok(CommandOutput::formatted("setup", result, format))
+}
+
+fn execute_service(args: &[String]) -> Result<CommandOutput, CliError> {
+    let Some(action_raw) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage(
+            "service action required: status|enable|disable|start|stop|restart".to_owned(),
+        ));
+    };
+    let action = ServiceAction::parse(action_raw)?;
+    let options = parse_options(
+        &args[1..],
+        &[
+            "--config",
+            "--unit-dir",
+            "--runtime-dir",
+            "--systemctl",
+            "--format",
+        ],
+        &[],
+        &["--dry-run"],
+    )?;
+    let format = parse_output_format(&options)?;
+    let result = manage_service(
+        action,
+        &ServiceOptions {
+            unit_dir: options.one_path("--unit-dir"),
+            runtime_dir: options.one_path("--runtime-dir"),
+            config_path: options.one_path("--config"),
+            systemctl_path: options.one_path("--systemctl"),
+            dry_run: options.flag("--dry-run"),
+            effective_uid_override: None,
+        },
+    )?;
+    Ok(CommandOutput::formatted("service", result, format))
+}
+
+fn execute_rollback(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(args, &["--prefix", "--unit-dir", "--format"], &[], &[])?;
+    let format = parse_output_format(&options)?;
+    let result = rollback_statememory(
+        options.one_path("--prefix").as_deref(),
+        options.one_path("--unit-dir").as_deref(),
+        None,
+    )?;
+    Ok(CommandOutput::formatted("rollback", result, format))
+}
+
+fn execute_uninstall(args: &[String]) -> Result<CommandOutput, CliError> {
+    let options = parse_options(
+        args,
+        &[
+            "--prefix",
+            "--config",
+            "--database",
+            "--generated-root",
+            "--unit-dir",
+            "--confirm-destructive",
+            "--format",
+        ],
+        &[],
+        &["--purge-data", "--remove-config", "--dry-run"],
+    )?;
+    let format = parse_output_format(&options)?;
+    let result = uninstall_statememory(&UninstallOptions {
+        prefix: options.one_path("--prefix"),
+        config_path: options.one_path("--config"),
+        database_path: options.one_path("--database"),
+        generated_root: options.one_path("--generated-root"),
+        unit_dir: options.one_path("--unit-dir"),
+        purge_data: options.flag("--purge-data"),
+        remove_config: options.flag("--remove-config"),
+        confirm_destructive: options.one("--confirm-destructive").map(str::to_owned),
+        dry_run: options.flag("--dry-run"),
+        effective_uid_override: None,
+    })?;
+    Ok(CommandOutput::formatted("uninstall", result, format))
 }
 
 static OBSERVE_STOP: AtomicBool = AtomicBool::new(false);
@@ -2749,6 +3010,9 @@ fn execute_vault_init(args: &[String]) -> Result<CommandOutput, CliError> {
             .unwrap_or(&config.generated_root)
             .to_path_buf()
     };
+
+    crate::config::assert_dev_isolation(&vault_root)?;
+    crate::config::assert_dev_isolation(&vault_root.join("Generated"))?;
 
     let no_obsidian = options.flag("--no-obsidian");
     let result =
@@ -3133,13 +3397,7 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
     crate::config::assert_dev_isolation(&generated_root)
         .map_err(|e| CliError::Usage(format!("Purge blocked by isolation guard: {e}")))?;
 
-    // Acquire exclusive maintenance lock ensuring no resident or active operations
-    let _maint_lock = crate::database_lock::acquire_maintenance_lock(&database_path, true)
-        .map_err(|e| CliError::Usage(e.to_string()))?;
-
-    let mut purged = Vec::new();
-
-    // 1. Purge database files
+    let mut db_targets = Vec::new();
     for ext in ["", "-wal", "-shm"] {
         let p = if ext.is_empty() {
             database_path.clone()
@@ -3153,6 +3411,40 @@ fn execute_purge(args: &[String]) -> Result<CommandOutput, CliError> {
                 ext
             ))
         };
+        crate::storage::validate_no_symlink_ancestors(&p)?;
+        match fs::symlink_metadata(&p) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(CliError::Usage(format!(
+                        "Purge blocked: '{}' must not be a symlink",
+                        p.display()
+                    )));
+                }
+                if !meta.file_type().is_file() {
+                    return Err(CliError::Usage(format!(
+                        "Purge blocked: '{}' must be a regular file",
+                        p.display()
+                    )));
+                }
+                crate::storage::ensure_owned_by_current_user(
+                    &p,
+                    "Purge blocked: target database artifact is not owned by the current user",
+                )?;
+                db_targets.push(p);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(CliError::Io(err)),
+        }
+    }
+
+    // Acquire exclusive maintenance lock ensuring no resident or active operations
+    let _maint_lock = crate::database_lock::acquire_maintenance_lock(&database_path, true)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let mut purged = Vec::new();
+
+    // 1. Purge validated regular database files
+    for p in db_targets {
         if p.exists() {
             fs::remove_file(&p).map_err(CliError::Io)?;
             purged.push(p.to_string_lossy().into_owned());
@@ -3204,9 +3496,16 @@ statememoryd project-outcome --project NAME --kind build|tests --status failed|d
 statememoryd project-incidents --project NAME [--config PATH] [--profile LIST] [--database PATH] [--limit N] [--format json|text]\n  \
 statememoryd project-diagnose --project NAME [--config PATH] [--profile LIST] [--database PATH] [--checkpoint-id ID] [--limit N] [--pre-failure-window-minutes N] [--format json|text]\n  \
 statememoryd observe [--config PATH] [--database PATH] [--projects-root PATH] [--generated-root PATH] [--runtime-dir PATH] [--profile LIST] [--acknowledge-privacy]\n  \
-statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--dry-run]\n  \
+statememoryd preflight [--prefix PATH] [--config PATH] [--unit-dir PATH] [--format json|text]\n  \
+statememoryd privacy [--config PATH] [--profile LIST] [--format json|text]\n  \
+statememoryd install [--binary PATH] [--prefix PATH] [--config PATH] [--database PATH] [--projects-root PATH] [--vault PATH] [--generated-root PATH] [--unit-dir PATH] [--interval-minutes N] [--profile LIST] [--enable-developer] [--acknowledge-privacy] [--no-obsidian] [--no-systemd] [--init-db] [--dry-run] [--format json|text]\n  \
+statememoryd setup [--config PATH] [--database PATH] [--projects-root PATH] [--vault PATH] [--generated-root PATH] [--profile LIST] [--enable-developer] [--acknowledge-privacy] [--no-obsidian] [--format json|text]\n  \
+statememoryd service <status|enable|disable|start|stop|restart> [--config PATH] [--unit-dir PATH] [--runtime-dir PATH] [--systemctl PATH] [--dry-run] [--format json|text]\n  \
+statememoryd rollback [--prefix PATH] [--unit-dir PATH] [--format json|text]\n  \
+statememoryd uninstall [--prefix PATH] [--config PATH] [--database PATH] [--generated-root PATH] [--unit-dir PATH] [--purge-data] [--remove-config] [--confirm-destructive TOKEN] [--dry-run] [--format json|text]\n  \
+statememoryd systemd-install [--executable PATH] [--unit-dir PATH] [--interval-minutes N] [--config PATH] [--dry-run]\n  \
 statememoryd vault-verify [--config PATH] [--generated-root PATH]\n  \
-statememoryd vault-init [--vault PATH] [--config PATH]\n  \
+statememoryd vault-init [--vault PATH] [--config PATH] [--profile LIST] [--no-obsidian]\n  \
 statememoryd version\n  \
 statememoryd status [--config PATH] [--database PATH] [--coverage [--profile LIST]] [--format json|text]\n  \
 statememoryd doctor [--database PATH] [--config PATH [--profile LIST]] [--format json|text]\n  \
