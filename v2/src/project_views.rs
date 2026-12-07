@@ -121,6 +121,7 @@ pub fn render_project_base_views(
 }
 
 fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
+    let total_projects = projects.len();
     let mut lines = vec![
         "# 🛠 Project Dashboard".to_owned(),
         String::new(),
@@ -131,11 +132,34 @@ fn base_dashboard_markdown(observed_at: &str, projects: &[Value]) -> String {
         String::new(),
         format!("Last scan: `{observed_at}`"),
         String::new(),
-        "| Project | Type | Git | Branch | Commit | Worktree |".to_owned(),
-        "|---|---|---|---|---|---|".to_owned(),
     ];
 
-    for project in projects {
+    if total_projects > 30 {
+        lines.extend([
+            format!("> [!info] High Project Volume ({total_projects} projects)"),
+            format!(
+                "> Displaying 25 projects below. For the full interactive catalog, see {}.",
+                wikilink(
+                    "Generated/Views/Projects.base",
+                    Some("Projects Base View"),
+                    false
+                )
+            ),
+            String::new(),
+        ]);
+    }
+
+    lines.extend([
+        "| Project | Type | Git | Branch | Commit | Worktree |".to_owned(),
+        "|---|---|---|---|---|---|".to_owned(),
+    ]);
+
+    let displayed_projects = if total_projects > 30 {
+        &projects[..25]
+    } else {
+        projects
+    };
+    for project in displayed_projects {
         let Some(name) = project_name(project) else {
             continue;
         };
@@ -245,10 +269,16 @@ fn base_project_detail_markdown(
     let location = crate::obsidian_semantics::markdown_text(location);
     let last_commit_at = crate::obsidian_semantics::markdown_text(last_commit_at);
 
+    let top_link = if total_projects <= 30 {
+        "[[Generated/Projects/Dashboard|← Projects]] · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]".to_owned()
+    } else {
+        "Project detail view — see `Generated/Views/Projects.base` for the full catalog.".to_owned()
+    };
+
     let mut lines = vec![
-        format!("# 🛠 {}",crate::obsidian_semantics::markdown_text(name)),
+        format!("# 🛠 {}", crate::obsidian_semantics::markdown_text(name)),
         String::new(),
-        "[[Generated/Projects/Dashboard|← Projects]] · [[Generated/Daily/Today|Today]] · [[Generated/Systems/System Provenance|System Provenance]]".to_owned(),
+        top_link,
         String::new(),
         "> [!summary] Current state".to_owned(),
         format!("> **{types}** · `{branch}` @ `{short_commit}` · **{worktree}**"),

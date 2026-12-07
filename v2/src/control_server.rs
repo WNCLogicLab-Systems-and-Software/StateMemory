@@ -4,6 +4,8 @@ use crate::ipc::{
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -78,20 +80,27 @@ impl ControlServer {
 
         self.thread = Some(thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    if let Ok(creds) = peer_credentials(&stream) {
-                        #[cfg(unix)]
-                        let current_uid = unsafe { libc::getuid() };
-                        #[cfg(not(unix))]
-                        let current_uid = 1000;
-                        if creds.uid == current_uid {
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                            handle_control_client(&mut stream, &paused);
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            if let Ok(creds) = peer_credentials(&stream) {
+                                #[cfg(unix)]
+                                let current_uid = unsafe { libc::getuid() };
+                                #[cfg(not(unix))]
+                                let current_uid = 1000;
+                                if creds.uid == current_uid {
+                                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                                    handle_control_client(&mut stream, &paused);
+                                }
+                            }
                         }
+                        Err(_) => break,
                     }
                 }
-                thread::sleep(Duration::from_millis(10));
+                if !stop.load(Ordering::Acquire) {
+                    poll_listener(&listener, 100);
+                }
             }
         }));
 
@@ -159,6 +168,24 @@ fn handle_control_client(stream: &mut UnixStream, paused: &AtomicBool) {
         resp_bytes.push(b'\n');
         let _ = stream.write_all(&resp_bytes);
         let _ = stream.flush();
+    }
+}
+
+fn poll_listener(listener: &UnixListener, timeout_ms: i32) -> bool {
+    #[cfg(unix)]
+    {
+        let mut pfd = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd as *mut libc::pollfd, 1, timeout_ms.max(0)) };
+        rc > 0 && (pfd.revents & libc::POLLIN) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        thread::sleep(Duration::from_millis(timeout_ms.max(0) as u64));
+        false
     }
 }
 

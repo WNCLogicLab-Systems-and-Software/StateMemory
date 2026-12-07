@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -343,7 +345,7 @@ impl BearProvenanceServer {
                         });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
+                        poll_listener(&listener, 100);
                     }
                     Err(_) => break,
                 }
@@ -365,6 +367,24 @@ impl BearProvenanceServer {
 impl Drop for BearProvenanceServer {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+fn poll_listener(listener: &UnixListener, timeout_ms: i32) -> bool {
+    #[cfg(unix)]
+    {
+        let mut pfd = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd as *mut libc::pollfd, 1, timeout_ms.max(0)) };
+        rc > 0 && (pfd.revents & libc::POLLIN) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        thread::sleep(Duration::from_millis(timeout_ms.max(0) as u64));
+        false
     }
 }
 

@@ -18,6 +18,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
+#[cfg(not(unix))]
 use std::time::Duration;
 
 const DEFAULT_MAX_CLIENT_QUEUE_BYTES: usize = 256 * 1024;
@@ -153,9 +154,18 @@ impl LiveEventServer {
         stop.store(false, Ordering::Release);
 
         self.thread = Some(thread::spawn(move || {
+            service_clients(&listener, &clients, policy.as_deref());
             while !stop.load(Ordering::Acquire) {
-                service_clients(&listener, &clients, policy.as_deref());
-                thread::sleep(Duration::from_millis(5));
+                let has_clients = clients
+                    .lock()
+                    .map(|registry| !registry.entries.is_empty())
+                    .unwrap_or(true);
+                if has_clients {
+                    service_clients(&listener, &clients, policy.as_deref());
+                    poll_listener(&listener, 5);
+                } else if poll_listener(&listener, 100) {
+                    service_clients(&listener, &clients, policy.as_deref());
+                }
             }
         }));
         Ok(())
@@ -254,6 +264,24 @@ impl LiveEventServer {
 impl Drop for LiveEventServer {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+fn poll_listener(listener: &UnixListener, timeout_ms: i32) -> bool {
+    #[cfg(unix)]
+    {
+        let mut pfd = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd as *mut libc::pollfd, 1, timeout_ms.max(0)) };
+        rc > 0 && (pfd.revents & libc::POLLIN) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        thread::sleep(Duration::from_millis(timeout_ms.max(0) as u64));
+        false
     }
 }
 
