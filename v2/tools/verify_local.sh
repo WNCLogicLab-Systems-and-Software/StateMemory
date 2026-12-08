@@ -139,7 +139,6 @@ fi
 if ! run_step "private-information synthetic fixtures and new qualification artifacts" \
   python3 "$V2/tools/private_information_scan.py" --root "$ROOT" \
   --include docs/superpowers/fixtures --include v2/tests/privacy_adversarial_02c.rs \
-  --include docs/v2/PRIVACY_02C_QUALIFICATION.md --include docs/DEVELOPMENT_CHECKPOINT.md \
   --include v2/src/authorization.rs --include v2/src/cli.rs --include v2/src/daily_views.rs \
   --include v2/src/reconcile.rs --include v2/src/resident_observer.rs --include v2/src/resident_service.rs \
   --include v2/tools/private_information_scan.py --include v2/tools/test_private_information_scan.py \

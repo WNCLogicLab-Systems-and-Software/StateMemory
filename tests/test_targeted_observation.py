@@ -30,15 +30,15 @@ def test_targeted_project_observation_records_only_meaningful_change(tmp_path, m
     config = make_config(tmp_path)
     initialize_database(config.database_path)
     project = {
-        "name": "WorkbenchOS",
-        "path": str(config.projects_root / "WorkbenchOS"),
+        "name": "example-project",
+        "path": str(config.projects_root / "example-project"),
         "types": ["rust"],
         "git": {
             "is_repo": True,
             "branch": "main",
             "head": "a" * 40,
             "last_commit_at": "2026-08-19T19:00:00Z",
-            "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+            "remote": "https://github.com/example/example-project",
             "dirty": False,
         },
     }
@@ -59,7 +59,7 @@ def test_targeted_project_observation_records_only_meaningful_change(tmp_path, m
     assert len(first) == 1
     assert second == []
     assert get_observed_state(
-        config.database_path, state_type="project", subject="WorkbenchOS"
+        config.database_path, state_type="project", subject="example-project"
     )["git"]["branch"] == "main"
     coverage = {item.collector_id: item for item in list_collector_coverage(config.database_path)}
     assert coverage["projects"].delivery_mode == "live_watched"
@@ -69,7 +69,7 @@ def test_targeted_project_observation_records_only_meaningful_change(tmp_path, m
 def test_targeted_descriptor_observation_records_bounded_environment_state(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     initialize_database(config.database_path)
-    projects = ({"name": "WorkbenchOS", "path": str(config.projects_root / "WorkbenchOS")},)
+    projects = ({"name": "example-project", "path": str(config.projects_root / "example-project")},)
     monkeypatch.setattr(
         targeted,
         "_collect_projects",
@@ -82,8 +82,8 @@ def test_targeted_descriptor_observation_records_bounded_environment_state(tmp_p
             "project-descriptors",
             True,
             ({
-                "project": "WorkbenchOS",
-                "project_path": str(config.projects_root / "WorkbenchOS"),
+                "project": "example-project",
+                "project_path": str(config.projects_root / "example-project"),
                 "descriptors": [{"path": "Cargo.toml", "size": 3, "sha256": "b" * 64}],
             },),
         ),
@@ -99,14 +99,14 @@ def test_targeted_descriptor_observation_records_bounded_environment_state(tmp_p
 
     assert len(event_ids) == 1
     assert get_observed_state(
-        config.database_path, state_type="project_environment", subject="WorkbenchOS"
+        config.database_path, state_type="project_environment", subject="example-project"
     )["descriptors"][0]["path"] == "Cargo.toml"
 
 
 def test_targeted_project_environment_records_runtime(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     initialize_database(config.database_path)
-    projects = ({"name": "WorkbenchOS", "path": str(config.projects_root / "WorkbenchOS")},)
+    projects = ({"name": "example-project", "path": str(config.projects_root / "example-project")},)
     monkeypatch.setattr(
         targeted,
         "_collect_projects",
@@ -119,10 +119,10 @@ def test_targeted_project_environment_records_runtime(tmp_path, monkeypatch):
         "manager": "venv",
         "scope": "project",
         "source": "project-venv",
-        "install_root": str(config.projects_root / "WorkbenchOS" / ".venv"),
+        "install_root": str(config.projects_root / "example-project" / ".venv"),
         "executable_path": "/tmp/python",
         "real_path": "/tmp/python",
-        "project": "WorkbenchOS",
+        "project": "example-project",
         "active_on_path": False,
         "provenance_hint": "project-venv",
         "probe_status": None,

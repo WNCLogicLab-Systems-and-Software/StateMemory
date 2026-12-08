@@ -41,7 +41,7 @@ def test_classifier_ignores_statememory_generated_and_export_writes(tmp_path):
 
 def test_classifier_routes_only_approved_project_and_manager_paths(tmp_path):
     config = make_config(tmp_path)
-    project = config.projects_root / "WorkbenchOS"
+    project = config.projects_root / "example-project"
 
     assert classify_changed_path(project / ".git" / "HEAD", config) == {"projects"}
     assert classify_changed_path(project / "Cargo.toml", config) == {"project-descriptors"}
@@ -56,7 +56,7 @@ def test_approved_watch_paths_are_bounded_and_skip_source_tree(tmp_path):
     from statememory.resident_observer import approved_watch_paths
 
     config = make_config(tmp_path)
-    project = config.projects_root / "WorkbenchOS"
+    project = config.projects_root / "example-project"
     (project / ".git" / "refs" / "heads").mkdir(parents=True)
     (project / "src").mkdir()
     (project / ".venv").mkdir()
@@ -86,20 +86,20 @@ def test_resident_observer_publishes_durable_event_after_targeted_refresh(tmp_pa
         recorded_at="2026-08-19T19:00:01Z",
         event_type="project_discovered",
         category="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         source="statememory-live",
         observation_type="observed",
         confidence="direct",
         after_state={
-            "name": "WorkbenchOS",
-            "path": str(config.projects_root / "WorkbenchOS"),
+            "name": "example-project",
+            "path": str(config.projects_root / "example-project"),
             "types": ["rust"],
             "git": {
                 "is_repo": True,
                 "branch": "main",
                 "head": "a" * 40,
                 "last_commit_at": "2026-08-19T19:00:01Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://github.com/example/example-project",
                 "dirty": False,
             },
         },

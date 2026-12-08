@@ -50,12 +50,12 @@ def _make_v2_database(database_path: Path) -> None:
                 '2026-08-19T18:00:00Z',
                 'project_discovered',
                 'project',
-                'WorkbenchOS',
+                'example-project',
                 'statememory-scan',
                 'observed',
                 'direct',
                 NULL,
-                '{"name":"WorkbenchOS"}',
+                '{"name":"example-project"}',
                 NULL,
                 'legacy-event-key'
             );
@@ -105,7 +105,7 @@ def test_v2_database_migrates_to_v3_without_losing_history(tmp_path):
     assert version == (3,)
     assert "source_event_id" in columns
     assert "collector_coverage" in tables
-    assert event == (7, "WorkbenchOS", "legacy-event-key")
+    assert event == (7, "example-project", "legacy-event-key")
 
 
 def test_coverage_validation_and_round_trip(tmp_path):
@@ -140,11 +140,11 @@ def test_current_revision_is_zero_when_empty_then_tracks_max_event_id(tmp_path):
         recorded_at="2026-08-19T19:00:00Z",
         event_type="project_discovered",
         category="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         source="statememory-scan",
         observation_type="observed",
         confidence="direct",
-        after_state={"name": "WorkbenchOS"},
+        after_state={"name": "example-project"},
     )
     second = record_event(
         database_path,
@@ -152,12 +152,12 @@ def test_current_revision_is_zero_when_empty_then_tracks_max_event_id(tmp_path):
         recorded_at="2026-08-19T19:00:01Z",
         event_type="project_state_changed",
         category="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         source="statememory-scan",
         observation_type="observed",
         confidence="direct",
-        before_state={"name": "WorkbenchOS"},
-        after_state={"name": "WorkbenchOS", "dirty": True},
+        before_state={"name": "example-project"},
+        after_state={"name": "example-project", "dirty": True},
     )
 
     assert second > first
@@ -208,15 +208,15 @@ def test_observed_state_records_include_metadata(tmp_path):
     put_observed_state(
         database_path,
         state_type="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         observed_at="2026-08-19T19:00:00Z",
-        state={"name": "WorkbenchOS", "path": "/home/tester/Projects/WorkbenchOS"},
+        state={"name": "example-project", "path": "/home/tester/Projects/example-project"},
     )
 
     records = list_observed_state_records(database_path)
 
     assert len(records) == 1
     assert records[0].state_type == "project"
-    assert records[0].subject == "WorkbenchOS"
+    assert records[0].subject == "example-project"
     assert records[0].observed_at == "2026-08-19T19:00:00Z"
-    assert records[0].state["name"] == "WorkbenchOS"
+    assert records[0].state["name"] == "example-project"

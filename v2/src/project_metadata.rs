@@ -158,11 +158,11 @@ mod tests {
             serde_json::json!({
                 "schema_version": 1,
                 "projects": {
-                    "WorkbenchOS": {
+                    "example-project": {
                         "category": "Core / Systems",
                         "status": "active"
                     },
-                    "WNCLogicLab": {
+                    "example-business": {
                         "category": "Business",
                         "status": "active"
                     }
@@ -175,7 +175,7 @@ mod tests {
         let metadata = load_project_metadata(Some(&path)).unwrap();
 
         assert_eq!(
-            metadata.get("WorkbenchOS"),
+            metadata.get("example-project"),
             Some(&ProjectMetadata {
                 category: "Core / Systems".to_owned(),
                 status: "active".to_owned(),

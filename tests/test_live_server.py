@@ -33,14 +33,14 @@ def _git_event(revision=43):
         "observed_at": "2026-08-19T19:00:01Z",
         "category": "git",
         "event_type": "branch.changed",
-        "subject": "WorkbenchOS",
+        "subject": "example-project",
         "confidence": "direct",
         "before": {
             "is_repo": True,
             "branch": "main",
             "head": "a" * 40,
             "last_commit_at": "2026-08-19T18:59:00Z",
-            "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+            "remote": "https://github.com/example/example-project",
             "dirty": False,
         },
         "after": {
@@ -48,7 +48,7 @@ def _git_event(revision=43):
             "branch": "feature/test",
             "head": "b" * 40,
             "last_commit_at": "2026-08-19T19:00:01Z",
-            "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+            "remote": "https://github.com/example/example-project",
             "dirty": False,
         },
     }
@@ -115,15 +115,15 @@ def test_project_git_database_event_projects_to_bounded_wire_event(tmp_path):
     database_path = tmp_path / "statememory.db"
     initialize_database(database_path)
     before = {
-        "name": "WorkbenchOS",
-        "path": "/home/tester/Projects/WorkbenchOS",
+        "name": "example-project",
+        "path": "/home/tester/Projects/example-project",
         "types": ["rust"],
         "git": {
             "is_repo": True,
             "branch": "main",
             "head": "a" * 40,
             "last_commit_at": "2026-08-19T18:59:00Z",
-            "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+            "remote": "https://github.com/example/example-project",
             "dirty": False,
         },
         "secret_internal": "never-wire",
@@ -138,7 +138,7 @@ def test_project_git_database_event_projects_to_bounded_wire_event(tmp_path):
         recorded_at="2026-08-19T19:00:01Z",
         event_type="project_state_changed",
         category="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         source="statememory-live",
         observation_type="observed",
         confidence="direct",
@@ -167,12 +167,12 @@ def test_environment_event_can_signal_snapshot_reconciliation_without_raw_descri
         recorded_at="2026-08-19T19:00:01Z",
         event_type="project_environment_changed",
         category="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         source="statememory-live",
         observation_type="observed",
         confidence="direct",
-        before_state={"project": "WorkbenchOS", "descriptors": [{"contents": "no"}]},
-        after_state={"project": "WorkbenchOS", "descriptors": [{"contents": "still-no"}]},
+        before_state={"project": "example-project", "descriptors": [{"contents": "no"}]},
+        after_state={"project": "example-project", "descriptors": [{"contents": "still-no"}]},
     )
 
     wire = state_event_to_wire(get_event_by_id(database_path, event_id))

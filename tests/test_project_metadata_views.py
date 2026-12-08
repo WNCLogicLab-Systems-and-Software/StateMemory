@@ -11,35 +11,35 @@ class ProjectMetadataViewTests(unittest.TestCase):
             root = Path(temporary_directory) / "Generated"
             projects = [
                 {
-                    "name": "WorkbenchOS",
-                    "path": "/home/test/Projects/WorkbenchOS",
+                    "name": "example-project",
+                    "path": "/home/test/Projects/example-project",
                     "types": ["rust"],
                     "git": {
                         "is_repo": True,
                         "branch": "master",
                         "head": "abcdef1234567890",
                         "last_commit_at": "2026-08-18T20:00:00-04:00",
-                        "remote": "https://github.com/example/WorkbenchOS.git",
+                        "remote": "https://github.com/example/example-project.git",
                         "dirty": False,
                     },
                 },
                 {
-                    "name": "WNCLogicLab",
-                    "path": "/home/test/Projects/WNCLogicLab",
+                    "name": "example-business",
+                    "path": "/home/test/Projects/example-business",
                     "types": ["node"],
                     "git": {
                         "is_repo": True,
                         "branch": "master",
                         "head": "1234567890abcdef",
                         "last_commit_at": "2026-08-18T20:05:00-04:00",
-                        "remote": "https://github.com/example/WNCLogicLab.git",
+                        "remote": "https://github.com/example/example-business.git",
                         "dirty": False,
                     },
                 },
             ]
             metadata = {
-                "WorkbenchOS": {"category": "Core / Systems", "status": "active"},
-                "WNCLogicLab": {"category": "Business", "status": "maintenance"},
+                "example-project": {"category": "Core / Systems", "status": "active"},
+                "example-business": {"category": "Business", "status": "maintenance"},
             }
 
             paths = render_project_metadata_views(
@@ -53,7 +53,7 @@ class ProjectMetadataViewTests(unittest.TestCase):
             dashboard = root / "Projects" / "Dashboard.md"
             core = root / "Projects" / "Categories" / "Core - Systems.md"
             business = root / "Projects" / "Categories" / "Business.md"
-            workbench = root / "Projects" / "Details" / "WorkbenchOS.md"
+            workbench = root / "Projects" / "Details" / "example-project.md"
 
             self.assertTrue(dashboard.exists())
             self.assertTrue(core.exists())
@@ -64,16 +64,16 @@ class ProjectMetadataViewTests(unittest.TestCase):
             self.assertIn("active", dashboard_text)
             self.assertIn("maintenance", dashboard_text)
             self.assertIn(
-                "[[Generated/Projects/Details/WorkbenchOS\\|WorkbenchOS]]",
+                "[[Generated/Projects/Details/example-project\\|example-project]]",
                 dashboard_text,
             )
             self.assertNotIn(
-                "[[Generated/Projects/Details/WorkbenchOS|WorkbenchOS]]",
+                "[[Generated/Projects/Details/example-project|example-project]]",
                 dashboard_text,
             )
             self.assertIn("Category: **Core / Systems**", workbench.read_text(encoding="utf-8"))
             self.assertIn("Status: **active**", workbench.read_text(encoding="utf-8"))
-            self.assertIn("WorkbenchOS", core.read_text(encoding="utf-8"))
+            self.assertIn("example-project", core.read_text(encoding="utf-8"))
             self.assertGreaterEqual(len(paths), 5)
 
 

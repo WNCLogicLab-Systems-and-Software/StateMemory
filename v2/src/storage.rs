@@ -1588,13 +1588,13 @@ mod tests {
         let database = root.path().join("statememory.db");
         initialize_database(&database).unwrap();
 
-        let after = json!({"name": "WorkbenchOS"});
+        let after = json!({"name": "example-project"});
         let make = || NewEvent {
             occurred_at: "2026-08-19T19:00:00Z",
             recorded_at: "2026-08-19T19:00:00Z",
             event_type: "project_state_changed",
             category: "project",
-            subject: "WorkbenchOS",
+            subject: "example-project",
             source: "statememory-scan",
             observation_type: "observed",
             confidence: "direct",

@@ -587,7 +587,7 @@ mod tests {
     fn classifier_routes_only_approved_project_and_manager_paths() {
         let root = tempdir().unwrap();
         let config = make_config(root.path());
-        let project = config.projects_root.join("WorkbenchOS");
+        let project = config.projects_root.join("example-project");
 
         assert_eq!(
             classify_changed_path(&project.join(".git/HEAD"), &config),
@@ -612,7 +612,7 @@ mod tests {
     fn approved_watches_are_bounded_and_skip_source_tree() {
         let root = tempdir().unwrap();
         let config = make_config(root.path());
-        let project = config.projects_root.join("WorkbenchOS");
+        let project = config.projects_root.join("example-project");
 
         fs::create_dir_all(project.join(".git/refs/heads")).unwrap();
         fs::create_dir_all(project.join("src")).unwrap();

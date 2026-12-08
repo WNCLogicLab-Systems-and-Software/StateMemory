@@ -421,8 +421,8 @@ mod tests {
         let mut snapshot = valid_snapshot();
         snapshot["project"]["active"] = json!({
             "id": "workbenchos",
-            "name": "WorkbenchOS",
-            "root": "/home/user/Projects/WorkbenchOS",
+            "name": "example-project",
+            "root": "/home/user/Projects/example-project",
             "source": "explicit",
             "confidence": "authoritative",
             "selected_at": "2026-08-20T06:00:00Z"
@@ -459,7 +459,7 @@ mod tests {
 
         let serialized = projection.to_string();
         assert!(!serialized.contains("/home/user/"));
-        assert!(!serialized.contains("WorkbenchOS"));
+        assert!(!serialized.contains("example-project"));
         assert!(!serialized.contains("process_cwd"));
         assert!(!serialized.contains("score"));
         assert!(!serialized.contains("vendor_model"));
@@ -473,14 +473,14 @@ mod tests {
         let mut before = valid_snapshot();
         before["project"]["active"] = json!({
             "id": "workbenchos",
-            "name": "WorkbenchOS",
-            "root": "/home/user/Projects/WorkbenchOS",
+            "name": "example-project",
+            "root": "/home/user/Projects/example-project",
             "source": "explicit",
             "confidence": "authoritative"
         });
         before["project"]["detected"] = json!({
             "id": "workbenchos",
-            "name": "WorkbenchOS",
+            "name": "example-project",
             "confidence": "high",
             "score": 90,
             "signals": ["process_cwd"]

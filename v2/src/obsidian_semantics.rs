@@ -1735,7 +1735,7 @@ mod tests {
         let rendered = render_frontmatter(&Frontmatter {
             semantic_type: Some(SemanticType::Runtime),
             observed_at: "2026-09-22T21:26:28-04:00",
-            project: Some("WorkbenchOS"),
+            project: Some("example-project"),
             runtime: Some("python3"),
             runtime_kind: Some("python"),
             manager: Some("system"),
@@ -1752,7 +1752,7 @@ sm_source: \"statememory\"\n\
 sm_generated: true\n\
 sm_type: \"runtime\"\n\
 sm_observed_at: \"2026-09-22T21:26:28-04:00\"\n\
-sm_project: \"WorkbenchOS\"\n\
+sm_project: \"example-project\"\n\
 sm_runtime: \"python3\"\n\
 sm_runtime_kind: \"python\"\n\
 sm_manager: \"system\"\n\
@@ -1766,14 +1766,14 @@ sm_active_on_path: true\n\
     fn semantic_pass_is_idempotent_and_preserves_bodies() {
         let root = tempdir().unwrap();
         let generated = root.path().join("Generated");
-        let project = generated.join("Projects/Details/WorkbenchOS.md");
+        let project = generated.join("Projects/Details/example-project.md");
         let unmanifested_human = generated.join("Projects/Details/human-unmanifested.md");
 
         write_owned(
             &generated,
-            Path::new("Projects/Details/WorkbenchOS.md"),
-            "# WorkbenchOS\n\nExisting [[link]] stays.\n",
-            "project:WorkbenchOS",
+            Path::new("Projects/Details/example-project.md"),
+            "# example-project\n\nExisting [[link]] stays.\n",
+            "project:example-project",
             "developer",
         );
         write_owned(
@@ -1828,7 +1828,7 @@ sm_active_on_path: true\n\
         write(&unmanifested_human, "# Human Note\nNever annotate me.\n");
 
         let projects = vec![serde_json::json!({
-            "name": "WorkbenchOS",
+            "name": "example-project",
             "types": ["rust"]
         })];
         let runtimes = vec![serde_json::json!({
@@ -1839,7 +1839,7 @@ sm_active_on_path: true\n\
             "active_on_path": true
         })];
         let metadata = BTreeMap::from([(
-            "WorkbenchOS".to_owned(),
+            "example-project".to_owned(),
             ProjectMetadata {
                 category: "Core / Systems".to_owned(),
                 status: "active".to_owned(),
@@ -1877,7 +1877,7 @@ sm_active_on_path: true\n\
         assert!(start_here.contains("sm_id: \"orientation:start-here\""));
         assert!(start_here.contains("sm_version: \"2.0.0-preview\""));
         assert!(start_here.contains("[[Generated/Computer Map.canvas|Interactive Computer Map]]"));
-        assert!(second.contains("sm_id: \"WorkbenchOS\""));
+        assert!(second.contains("sm_id: \"example-project\""));
         assert!(second.contains("sm_version: \"2.0.0-preview\""));
         assert!(second.contains("sm_last_verified: \"2026-09-22T21:26:28-04:00\""));
         assert_eq!(

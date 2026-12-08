@@ -15,11 +15,11 @@ class ProjectMetadataTests(unittest.TestCase):
                     {
                         "schema_version": 1,
                         "projects": {
-                            "WorkbenchOS": {
+                            "example-project": {
                                 "category": "Core / Systems",
                                 "status": "active",
                             },
-                            "WNCLogicLab": {
+                            "example-business": {
                                 "category": "Business",
                                 "status": "active",
                             },
@@ -32,7 +32,7 @@ class ProjectMetadataTests(unittest.TestCase):
             metadata = load_project_metadata(path)
 
             self.assertEqual(
-                metadata["WorkbenchOS"],
+                metadata["example-project"],
                 {"category": "Core / Systems", "status": "active"},
             )
             self.assertNotIn("unknown-project", metadata)

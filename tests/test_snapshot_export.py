@@ -35,18 +35,18 @@ def seed_database(database_path: Path) -> int:
     put_observed_state(
         database_path,
         state_type="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         observed_at="2026-08-19T19:00:00Z",
         state={
-            "name": "WorkbenchOS",
-            "path": "/home/tester/Projects/WorkbenchOS",
+            "name": "example-project",
+            "path": "/home/tester/Projects/example-project",
             "types": ["rust"],
             "git": {
                 "is_repo": True,
                 "branch": "feature/statememory-bear-provenance-v1",
                 "head": "89abcdef0123456789abcdef0123456789abcdef",
                 "last_commit_at": "2026-08-19T19:00:00Z",
-                "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+                "remote": "https://github.com/example/example-project",
                 "dirty": False,
             },
         },
@@ -72,11 +72,11 @@ def seed_database(database_path: Path) -> int:
     put_observed_state(
         database_path,
         state_type="project_environment",
-        subject="WorkbenchOS",
+        subject="example-project",
         observed_at="2026-08-19T19:00:00Z",
         state={
-            "project": "WorkbenchOS",
-            "project_path": "/home/tester/Projects/WorkbenchOS",
+            "project": "example-project",
+            "project_path": "/home/tester/Projects/example-project",
             "descriptors": [
                 {
                     "path": "Cargo.toml",
@@ -93,11 +93,11 @@ def seed_database(database_path: Path) -> int:
         recorded_at="2026-08-19T19:00:00Z",
         event_type="project_state_changed",
         category="project",
-        subject="WorkbenchOS",
+        subject="example-project",
         source="statememory-scan",
         observation_type="observed",
         confidence="direct",
-        after_state={"name": "WorkbenchOS"},
+        after_state={"name": "example-project"},
     )
 
 
@@ -112,8 +112,8 @@ def test_snapshot_is_deterministic_bounded_projection_with_revision(tmp_path):
     assert first["snapshot_id"] == f"snap-{revision}"
     assert canonical_json_bytes(first) == canonical_json_bytes(second)
     assert first["states"]["projects"][0]["state"] == {
-        "name": "WorkbenchOS",
-        "path": "/home/tester/Projects/WorkbenchOS",
+        "name": "example-project",
+        "path": "/home/tester/Projects/example-project",
         "types": ["rust"],
     }
     assert first["states"]["git"][0]["state"]["branch"] == "feature/statememory-bear-provenance-v1"

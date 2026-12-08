@@ -664,9 +664,9 @@ mod tests {
     fn project_refresh_records_only_meaningful_change_and_healthy_coverage() {
         let root = tempdir().unwrap();
         let config = config(root.path());
-        fs::create_dir_all(config.projects_root.join("WorkbenchOS")).unwrap();
+        fs::create_dir_all(config.projects_root.join("example-project")).unwrap();
         fs::write(
-            config.projects_root.join("WorkbenchOS/Cargo.toml"),
+            config.projects_root.join("example-project/Cargo.toml"),
             "[package]\nname='workbenchos'",
         )
         .unwrap();
@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert!(second.is_empty());
         assert_eq!(
-            get_observed_state(&config.database_path, "project", "WorkbenchOS")
+            get_observed_state(&config.database_path, "project", "example-project")
                 .unwrap()
                 .unwrap()["types"],
             serde_json::json!(["rust"])
@@ -746,7 +746,7 @@ mod tests {
     fn descriptor_refresh_records_bounded_project_environment() {
         let root = tempdir().unwrap();
         let config = config(root.path());
-        let project = config.projects_root.join("WorkbenchOS");
+        let project = config.projects_root.join("example-project");
         fs::create_dir_all(&project).unwrap();
         fs::write(
             project.join("Cargo.toml"),
@@ -763,7 +763,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(events.len(), 1);
-        let state = get_observed_state(&config.database_path, "project_environment", "WorkbenchOS")
+        let state = get_observed_state(&config.database_path, "project_environment", "example-project")
             .unwrap()
             .unwrap();
         assert_eq!(state["descriptors"][0]["path"], "Cargo.toml");
@@ -781,7 +781,7 @@ mod tests {
                 let executable = if collector == "nvm" {
                     config.nvm_root().join("versions/node/v22.24.0/bin/node")
                 } else {
-                    config.projects_root.join("WorkbenchOS/.venv/bin/python")
+                    config.projects_root.join("example-project/.venv/bin/python")
                 };
                 let version = if collector == "nvm" {
                     "v22.24.0"
@@ -837,7 +837,7 @@ mod tests {
             for targeted in [false, true] {
                 let root = tempdir().unwrap();
                 let config = config(root.path());
-                let environment = config.projects_root.join("WorkbenchOS/.venv");
+                let environment = config.projects_root.join("example-project/.venv");
                 write_executable(&environment.join("bin/python"), "Python 3.13.7");
                 let observe = |time| {
                     if targeted {
@@ -990,7 +990,7 @@ mod tests {
     fn project_environment_refresh_records_venv_runtime() {
         let root = tempdir().unwrap();
         let config = config(root.path());
-        let project = config.projects_root.join("WorkbenchOS");
+        let project = config.projects_root.join("example-project");
         fs::create_dir_all(&project).unwrap();
         write_executable(&project.join(".venv/bin/python"), "Python 3.13.7");
 
@@ -1009,7 +1009,7 @@ mod tests {
             crate::storage::list_observed_states(&config.database_path, "runtime").unwrap();
         assert_eq!(runtimes.len(), 1);
         assert_eq!(runtimes[0].1["source"], "project-venv");
-        assert!(runtimes[0].0.contains("WorkbenchOS"));
+        assert!(runtimes[0].0.contains("example-project"));
     }
 
     #[test]
@@ -1048,7 +1048,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = tempdir().unwrap();
         let config = config(root.path());
-        let project = config.projects_root.join("WorkbenchOS");
+        let project = config.projects_root.join("example-project");
         fs::create_dir_all(project.join(".venv/bin")).unwrap();
         let marker = root.path().join("executed");
         let executable = project.join(".venv/bin/python");

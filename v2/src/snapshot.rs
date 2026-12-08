@@ -569,7 +569,7 @@ mod tests {
         )
         .unwrap();
 
-        let after = json!({"name": "WorkbenchOS"});
+        let after = json!({"name": "example-project"});
         record_event(
             database,
             NewEvent {
@@ -577,7 +577,7 @@ mod tests {
                 recorded_at: "2026-08-19T19:00:00Z",
                 event_type: "project_state_changed",
                 category: "project",
-                subject: "WorkbenchOS",
+                subject: "example-project",
                 source: "statememory-scan",
                 observation_type: "observed",
                 confidence: "direct",
