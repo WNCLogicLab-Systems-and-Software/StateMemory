@@ -42,6 +42,27 @@ commit and tree are recorded in the release-readiness record.
   which is given per crate in Part 1. The Apache License 2.0 text is reproduced
   verbatim as published in `ahash` 0.8.12.
 
+## Copyright-attribution investigation (December 7, 2026)
+
+The 12 entries whose copyright-holder line is recorded below as unverified
+(`fastrand` 2.5.0, `itoa` 1.0.18, `once_cell` 1.21.4, `proc-macro2` 1.0.107,
+`quote` 1.0.47, `serde` 1.0.229, `serde_core` 1.0.229, `serde_derive` 1.0.229,
+`serde_json` 1.0.151, `syn` 2.0.119, `syn` 3.0.6, `zmij` 1.0.23) were
+investigated exhaustively on December 7, 2026 and **none of them publishes a
+copyright-holder line**: for each locked version, the exact crate tarball from
+`static.crates.io` was downloaded and its `LICENSE-MIT`, `LICENSE-APACHE`, and
+`README.md` read in full, a case-insensitive `copyright` grep was run across the
+tarball, the upstream repository's license files and README were read at HEAD,
+and the docs.rs and crates.io version pages were checked. All 12 tarballs ship
+a byte-identical bare MIT text — all 12 `LICENSE-MIT` files share SHA-256
+`23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3` — with no
+copyright line. This is a property of how these crates publish, not a gap in
+the checking. No copyright line has been invented for any of them; the
+`Cargo.toml` authors named in each entry are pointers only, not holder lines.
+The Apache appendix placeholder `Copyright [yyyy] [name of copyright owner]`
+found in two crates' `LICENSE-APACHE` files is an unfilled template, not a
+holder line.
+
 ## License elections (distributor's choices where a license offers options)
 
 - **`r-efi` 6.0.0** (`MIT OR Apache-2.0 OR LGPL-2.1-or-later`): the distributor
@@ -375,7 +396,7 @@ commit and tree are recorded in the release-readiness record.
   - copyright-holder line unverified
 - **Class:** runtime; direct dependency
 - **Source:** https://crates.io/crates/serde_json/1.0.151
-- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line). A comment in the crate's `src/lexical/mod.rs` attributes a derived submodule to Alexander Huszagh; that is a submodule attribution, not a copyright-holder line for the crate as a whole, and is not recorded as one.
 
 ## sha2 0.10.9
 
