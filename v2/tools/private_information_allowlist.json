@@ -15,7 +15,7 @@
     },
     {
       "artifact_id": "c14c3680f4461f0414080a2c223ea2723f27bcec05b12a49715366739c7f7a53",
-      "line_sha256": "d9ec15bd0eace098256de98656e09fdaf91dc3860d245a328f9e21be1cd0138f",
+      "line_sha256": "559eb33a7dda17c3ce379b15b57041d3891ec35063ca5edff101d7ff6438ce24",
       "rule": "home_path",
       "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
     },
@@ -33,7 +33,7 @@
     },
     {
       "artifact_id": "e0089c9ba8ee2c9cab816701a9b7ea582000f99fe515a06633a98c61ec2c94e0",
-      "line_sha256": "d9ec15bd0eace098256de98656e09fdaf91dc3860d245a328f9e21be1cd0138f",
+      "line_sha256": "559eb33a7dda17c3ce379b15b57041d3891ec35063ca5edff101d7ff6438ce24",
       "rule": "home_path",
       "reason": "Fixed tester home in synthetic protocol example; not workstation-derived evidence."
     },
