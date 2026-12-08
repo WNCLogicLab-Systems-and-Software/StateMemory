@@ -1,0 +1,961 @@
+# Third-Party Notices — StateMemory 2.0.0-alpha.0 (Developer Preview)
+
+**Status: release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a public release. Publication requires independent Chief review and explicit owner approval.**
+
+This file lists the third-party software included in the StateMemory Developer
+Preview distribution and the license terms that apply to each component. It covers
+**only third-party components**. The first-party StateMemory software is licensed
+separately: StateMemory is **source-available under the PolyForm Noncommercial
+License 1.0.0** (owner licensing decision SM-OWNER-LICENSE-01, December 7, 2026).
+StateMemory is **not OSI open source**. See the distribution's `LICENSE` file for
+the first-party terms; this file does not restate them.
+
+Release-preparation candidate: `KurtusCobain/logiclab-statememory`, branch
+`release-prep/developer-preview-2.0.0-alpha.0`, from the frozen baseline
+`candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree
+`c0ef5c7ff547711288af48b0fe8753340e942b57`, version 2.0.0-alpha.0.
+Dependency set: the 51 crates pinned in `v2/Cargo.lock` (lock version 3) at that
+commit, plus the bundled SQLite amalgamation (see Part 3). The exact release-candidate
+commit and tree are recorded in the release-readiness record.
+
+## How to read this file
+
+- **License** is the license expression exactly as declared for the locked version
+  on crates.io, re-verified against the crates.io API for every crate (see
+  `03_Notices_Verification.md`). Where a license expression offers a choice
+  (`OR`), the distributor's election is recorded in the entry or in
+  "License elections" below.
+- **Copyright** gives the copyright-holder line exactly as it appears in the
+  license file shipped inside the published crate for that exact version. Where
+  no copyright-holder line exists in the published crate's license files, the
+  entry says so plainly — no copyright line has been invented. In those cases the
+  crate's `Cargo.toml` authors are noted as a pointer only; authors are not a
+  copyright line.
+- **Class** records the crate's role in this build: `runtime` (linked into the
+  Linux binary, or platform-gated as noted), `build-only` (used only by a build
+  script), or `proc-macro` (runs at compile time only). All 51 crates are listed
+  whether or not their code ends up in the binary, because a source distribution
+  ships all of them verbatim.
+- License texts are reproduced **once each** in Part 2. The MIT text is reproduced
+  verbatim as published in `ahash` 0.8.12; the text is the same standard MIT text
+  in every MIT-licensed crate in this inventory except for the copyright line,
+  which is given per crate in Part 1. The Apache License 2.0 text is reproduced
+  verbatim as published in `ahash` 0.8.12.
+
+## License elections (distributor's choices where a license offers options)
+
+- **`r-efi` 6.0.0** (`MIT OR Apache-2.0 OR LGPL-2.1-or-later`): the distributor
+  elects **MIT or Apache-2.0**. The LGPL-2.1-or-later option is **not** elected,
+  and no LGPL text is reproduced in this file. (`r-efi` is UEFI-only and is not
+  compiled into the Linux binary.)
+- **`memchr` 2.8.3** (`Unlicense OR MIT`): the distributor elects **MIT**. The
+  Unlicense text is nevertheless reproduced in Part 2 for the record, because the
+  published license expression names it.
+- **`rustix` 1.1.5 and `linux-raw-sys` 0.12.1** (`Apache-2.0 WITH LLVM-exception OR
+  Apache-2.0 OR MIT`): the license expression is reproduced exactly as published,
+  including the LLVM exception text (Part 2). The exception is an additional
+  permission on top of Apache-2.0; it adds no obligations.
+- **`unicode-ident` 1.0.26** (`(MIT OR Apache-2.0) AND Unicode-3.0`): the
+  Unicode License v3 applies **in addition to** MIT/Apache-2.0. Its text is
+  reproduced in Part 2 and its copyright notice (`Copyright © 1991-2023
+  Unicode, Inc.`) must be retained.
+- **`zerocopy` / `zerocopy-derive` 0.8.57** (`BSD-2-Clause OR Apache-2.0 OR MIT`):
+  all three options remain available; the BSD-2-Clause text is reproduced in
+  Part 2 so that no election is silently foreclosed.
+- **All other dual-licensed crates**: MIT or Apache-2.0 at the distributor's
+  option; both texts are reproduced in Part 2.
+
+---
+
+# Part 1 — Per-crate notices (51 crates)
+
+## ahash 0.8.12
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2018 Tom Kaitchuck
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/ahash/0.8.12
+
+## autocfg 1.5.1
+
+- **License:** Apache-2.0 OR MIT
+- **Copyright:**
+  - Copyright (c) 2018 Josh Stone
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/autocfg/1.5.1
+
+## bitflags 2.13.2
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 The Rust Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/bitflags/2.13.2
+
+## block-buffer 0.10.4
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2018-2019 The RustCrypto Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/block-buffer/0.10.4
+
+## cc 1.4.7
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 Alex Crichton
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/cc/1.4.7
+
+## cfg-if 1.0.5
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 Alex Crichton
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/cfg-if/1.0.5
+
+## chrono 0.4.45
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014, Kang Seonghoon.
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/chrono/0.4.45
+- **Note:** LICENSE.txt header also reads "Copyright (c) 2014--2026, Kang Seonghoon and contributors".
+
+## cpufeatures 0.2.17
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2020-2025 The RustCrypto Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/cpufeatures/0.2.17
+
+## crypto-common 0.1.7
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2021 RustCrypto Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/crypto-common/0.1.7
+
+## digest 0.10.7
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2017 Artyom Pavlov
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/digest/0.10.7
+
+## errno 0.3.14
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 Chris Wong
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/errno/0.3.14
+
+## fallible-iterator 0.3.0
+
+- **License:** MIT/Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2015 The rust-openssl-verify Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/fallible-iterator/0.3.0
+
+## fallible-streaming-iterator 0.1.9
+
+- **License:** MIT/Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2016 The fallible-streaming-iterator Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/fallible-streaming-iterator/0.1.9
+
+## fastrand 2.5.0
+
+- **License:** Apache-2.0 OR MIT
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/fastrand/2.5.0
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Stjepan Glavina <stjepang@gmail.com> (authors are NOT a copyright line).
+
+## find-msvc-tools 0.1.13
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 Alex Crichton
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/find-msvc-tools/0.1.13
+
+## generic-array 0.14.7
+
+- **License:** MIT
+- **Copyright:**
+  - Copyright (c) 2015 Bartłomiej Kamiński
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/generic-array/0.14.7
+
+## getrandom 0.4.3
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2018-2026 The rust-random Project Developers
+  - Copyright (c) 2014 The Rust Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/getrandom/0.4.3
+
+## hashbrown 0.14.5
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2016 Amanieu d'Antras
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/hashbrown/0.14.5
+
+## hashlink 0.9.1
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2015 The Rust Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/hashlink/0.9.1
+- **Note:** Stated in LICENSE-MIT as a derived-work attribution: "This work is derived in part from the `linked-hash-map` crate, Copyright (c) 2015 The Rust Project Developers".
+
+## itoa 1.0.18
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/itoa/1.0.18
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## libc 0.2.189
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) The Rust Project Developers
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/libc/0.2.189
+- **Note:** As published: no year in the copyright line.
+
+## libsqlite3-sys 0.30.1
+
+- **License:** MIT
+- **Copyright:**
+  - Copyright (c) 2014-2021 The rusqlite developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/libsqlite3-sys/0.30.1
+- **Note:** The crate archive also ships sqlcipher/LICENSE ("Copyright (c) 2008-2020 Zetetic LLC"); SQLCipher code is not compiled under the `bundled` feature used by this candidate, so that line is recorded here for completeness only.
+
+## linux-raw-sys 0.12.1
+
+- **License:** Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+- **Copyright:**
+  - Copyrights in the `linux-raw-sys` project are retained by their contributors. (COPYRIGHT file; no single named holder line)
+- **Class:** runtime [Unix-only]; transitive dependency
+- **Source:** https://crates.io/crates/linux-raw-sys/0.12.1
+- **Note:** COPYRIGHT file: "No copyright assignment is required to contribute to the `linux-raw-sys` project."
+
+## memchr 2.8.3
+
+- **License:** Unlicense OR MIT
+- **Copyright:**
+  - Copyright (c) 2015 Andrew Gallant
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/memchr/2.8.3
+- **Note:** Distributor elects the MIT option (see Elections). Unlicense text is reproduced in Part 2 for the record.
+
+## num-traits 0.2.19
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 The Rust Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/num-traits/0.2.19
+
+## once_cell 1.21.4
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/once_cell/1.21.4
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Aleksey Kladov <aleksey.kladov@gmail.com> (authors are NOT a copyright line).
+
+## pkg-config 0.3.34
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 Alex Crichton
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/pkg-config/0.3.34
+
+## proc-macro2 1.0.107
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/proc-macro2/1.0.107
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com> (authors are NOT a copyright line).
+
+## quote 1.0.47
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/quote/1.0.47
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## r-efi 6.0.0
+
+- **License:** MIT OR Apache-2.0 OR LGPL-2.1-or-later
+- **Copyright:**
+  - Copyright (C) 2017-2023 Red Hat, Inc.
+  - Copyright (C) 2019-2023 Microsoft Corporation
+  - Copyright (C) 2022-2023 David Rheinsberg
+- **Class:** platform-gated [UEFI-only]; transitive dependency
+- **Source:** https://crates.io/crates/r-efi/6.0.0
+- **Note:** No LICENSE file is shipped in the published crate tarball; these lines are from the tarball's AUTHORS file (COPYRIGHT section). Distributor elects MIT/Apache-2.0; the LGPL-2.1-or-later option is NOT elected and no LGPL text is reproduced.
+
+## rusqlite 0.32.1
+
+- **License:** MIT
+- **Copyright:**
+  - Copyright (c) 2014-2021 The rusqlite developers
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/rusqlite/0.32.1
+
+## rustix 1.1.5
+
+- **License:** Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+- **Copyright:**
+  - Copyrights in the `rustix` project are retained by their contributors. (COPYRIGHT file; no single named holder line)
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/rustix/1.1.5
+- **Note:** COPYRIGHT file: "No copyright assignment is required to contribute to the `rustix` project." Some files include code derived from Rust's `libstd`; see the comments in the code for details.
+
+## serde 1.0.229
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/serde/1.0.229
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## serde_core 1.0.229
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/serde_core/1.0.229
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## serde_derive 1.0.229
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/serde_derive/1.0.229
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## serde_json 1.0.151
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/serde_json/1.0.151
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## sha2 0.10.9
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2006-2009 Graydon Hoare
+  - Copyright (c) 2009-2013 Mozilla Foundation
+  - Copyright (c) 2016 Artyom Pavlov
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/sha2/0.10.9
+
+## shlex 2.0.1
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2015 Nicholas Allegra (comex).
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/shlex/2.0.1
+
+## smallvec 1.16.1
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2018 The Servo Project Developers
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/smallvec/1.16.1
+
+## syn 2.0.119
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/syn/2.0.119
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## syn 3.0.6
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/syn/3.0.6
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line).
+
+## tempfile 3.27.0
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2015 Steven Allen
+- **Class:** runtime; direct dependency
+- **Source:** https://crates.io/crates/tempfile/3.27.0
+
+## typenum 1.20.1
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2014 Paho Lurie-Gregg
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/typenum/1.20.1
+
+## unicode-ident 1.0.26
+
+- **License:** (MIT OR Apache-2.0) AND Unicode-3.0
+- **Copyright:**
+  - Copyright © 1991-2023 Unicode, Inc.
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/unicode-ident/1.0.26
+- **Note:** From LICENSE-UNICODE (the mandatory additional Unicode-3.0 license). The crate's LICENSE-MIT / LICENSE-APACHE files contain no holder line.
+
+## vcpkg 0.2.15
+
+- **License:** MIT/Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2017 Jim McGrath
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/vcpkg/0.2.15
+
+## version_check 0.9.5
+
+- **License:** MIT/Apache-2.0
+- **Copyright:**
+  - Copyright (c) 2017-2018 Sergio Benitez
+- **Class:** build-only; transitive dependency
+- **Source:** https://crates.io/crates/version_check/0.9.5
+
+## windows-link 0.2.1
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) Microsoft Corporation.
+- **Class:** platform-gated [Windows-only]; transitive dependency
+- **Source:** https://crates.io/crates/windows-link/0.2.1
+
+## windows-sys 0.61.2
+
+- **License:** MIT OR Apache-2.0
+- **Copyright:**
+  - Copyright (c) Microsoft Corporation.
+- **Class:** platform-gated [Windows-only]; transitive dependency
+- **Source:** https://crates.io/crates/windows-sys/0.61.2
+
+## zerocopy 0.8.57
+
+- **License:** BSD-2-Clause OR Apache-2.0 OR MIT
+- **Copyright:**
+  - Copyright 2023 The Fuchsia Authors
+  - Copyright 2019 The Fuchsia Authors.
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/zerocopy/0.8.57
+- **Note:** 2023 line is in LICENSE-MIT / LICENSE-APACHE; 2019 line is in LICENSE-BSD.
+
+## zerocopy-derive 0.8.57
+
+- **License:** BSD-2-Clause OR Apache-2.0 OR MIT
+- **Copyright:**
+  - Copyright 2023 The Fuchsia Authors
+  - Copyright 2019 The Fuchsia Authors.
+- **Class:** proc-macro (compile-time); transitive dependency
+- **Source:** https://crates.io/crates/zerocopy-derive/0.8.57
+- **Note:** 2023 line is in LICENSE-MIT / LICENSE-APACHE; 2019 line is in LICENSE-BSD.
+
+## zmij 1.0.23
+
+- **License:** MIT
+- **Copyright:**
+  - copyright-holder line unverified
+- **Class:** runtime; transitive dependency
+- **Source:** https://crates.io/crates/zmij/1.0.23
+- **Note:** LICENSE-MIT in the published crate contains the bare MIT text with no copyright line. Cargo.toml authors: David Tolnay <dtolnay@gmail.com> (authors are NOT a copyright line). Corrects the prior audit, which listed this crate as "Apache-2.0 / MIT"; crates.io for the exact locked version declares MIT only.
+
+---
+
+# Part 2 — Full license texts
+
+Each distinct license below is reproduced once, in full, verbatim as published in
+the crate named. No license text has been paraphrased or shortened.
+
+## MIT License
+
+Reproduced verbatim from `ahash` 0.8.12 (`LICENSE-MIT`). The copyright line at the
+top is that crate's own; every MIT-licensed crate's own copyright line is given in
+its Part 1 entry.
+
+```
+Copyright (c) 2018 Tom Kaitchuck
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+## Apache License, Version 2.0
+
+Reproduced verbatim from `ahash` 0.8.12 (`LICENSE-APACHE`).
+
+```
+                              Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright [yyyy] [name of copyright owner]
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+## Apache License 2.0 with LLVM Exception
+
+Applies to `rustix` 1.1.5 and `linux-raw-sys` 0.12.1. The underlying Apache License
+2.0 text is the text reproduced immediately above. The LLVM exception below is
+reproduced verbatim from `rustix` 1.1.5 (`LICENSE-Apache-2.0_WITH_LLVM-exception`,
+lines following the Apache text).
+
+```
+--- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+```
+
+## BSD 2-Clause License (BSD-2-Clause)
+
+Reproduced verbatim from `zerocopy` 0.8.57 (`LICENSE-BSD`). The copyright line at
+the top is that crate's own; `zerocopy-derive` 0.8.57 carries the same text with
+the same copyright lines (see Part 1).
+
+```
+Copyright 2019 The Fuchsia Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Unicode License v3 (Unicode-3.0)
+
+Reproduced verbatim from `unicode-ident` 1.0.26 (`LICENSE-UNICODE`). This license
+applies mandatorily, in addition to MIT/Apache-2.0, to `unicode-ident` 1.0.26.
+
+```
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2023 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+```
+
+## The Unlicense
+
+Reproduced verbatim from `memchr` 2.8.3 (`UNLICENSE`). The distributor elects the
+MIT option for `memchr`; this text is reproduced because the published license
+expression names the Unlicense as an option.
+
+```
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+```
+
+---
+
+# Part 3 — Bundled SQLite notice
+
+StateMemory's Rust engine (`rusqlite` 0.32.1, feature `bundled`) compiles the SQLite
+C amalgamation shipped inside `libsqlite3-sys` 0.30.1 into the binary. The bundled
+SQLite version is **3.46.0** (source 2024-05-23; source id
+`2024-05-23 13:25:27 96c92aba00c8375bc32fafcdf12429c58bd8aabfcadab6683e35bbb9cdebf19e`),
+verified from `SQLITE_VERSION`, `SQLITE_VERSION_NUMBER` (3046000) and
+`SQLITE_SOURCE_ID` in `sqlite3/sqlite3.h` inside the published `libsqlite3-sys`
+0.30.1 crate.
+
+SQLite is **public domain**. It is not licensed under MIT or any other license, and
+there is no SQLite license text to reproduce. The binding crate `libsqlite3-sys`
+is itself MIT-licensed (see its Part 1 entry); the bundled SQLite amalgamation is
+a separate artifact with different treatment. The SQLite source files carry this
+public-domain dedication, reproduced verbatim from `sqlite3/sqlite3.h` in the
+published `libsqlite3-sys` 0.30.1 crate:
+
+> The author disclaims copyright to this source code. In place of a legal notice,
+> here is a blessing:
+>
+> May you do good and not evil.
+> May you find forgiveness for yourself and forgive others.
+> May you share freely, never taking more than you give.
+
+Customary notice: this product includes SQLite 3.46.0, which is in the public
+domain — see https://sqlite.org/copyright.html. No system SQLite is used by the
+Linux build (the `bundled` feature is enabled), so no system-library license
+question arises for the Linux build.
+
+---
+
+# Part 4 — Verification status
+
+- **License strings: Verified for 51 of 51 crates.** Each crate's license string
+  was re-checked against the crates.io API for the exact locked version on
+  December 7, 2026, and matched the prep/02 audit exactly (51 matched, 0
+  discrepancies). Method and raw evidence are recorded in
+  `03_Notices_Verification.md`.
+- **Copyright-holder lines: resolved for 39 of 51 entries; unverified for
+  12 entries.** The 12 unverified entries are: fastrand 2.5.0, itoa 1.0.18, once_cell 1.21.4, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.151, syn 2.0.119, syn 3.0.6, zmij 1.0.23.
+  In each of those crates the published `LICENSE-MIT` file contains the bare MIT
+  text with no copyright line at all, so there is no line to reproduce; the
+  crate's `Cargo.toml` authors are noted as a pointer only and are not presented
+  as a copyright line. No copyright line in this file has been invented.
+- **`r-efi` 6.0.0**: no `LICENSE` file is shipped in the published crate tarball;
+  its copyright lines are taken from the tarball's `AUTHORS` file (COPYRIGHT
+  section) and its MIT/Apache election is recorded above. The LGPL-2.1-or-later
+  option is not elected and no LGPL text is reproduced.
+- **`rustix` 1.1.5 / `linux-raw-sys` 0.12.1**: no single named copyright holder;
+  their `COPYRIGHT` files state that copyrights are retained by their
+  contributors, and that statement is reproduced in their Part 1 entries.
+- **`libsqlite3-sys` 0.30.1**: the crate archive also contains a `sqlcipher/`
+  directory with its own license file (Zetetic LLC, 2008-2020). SQLCipher code is
+  not compiled under the `bundled` feature used by this candidate; the line is
+  recorded in the crate's Part 1 note for completeness only.
+- **License texts in Part 2: Verified** — each was taken verbatim from the license
+  file inside the exact locked crate tarball named in its heading.
+- **This file is not legal advice.** If the owner wants a legal opinion on any
+  election recorded here (in particular the `r-efi` LGPL option or the
+  Unicode-3.0 notice), that is a question for counsel, not for this file.
+- **Re-verification required if the lock changes.** Any version bump, added crate,
+  or feature change invalidates the affected entries; the whole inventory must be
+  re-checked against the new lock before distribution.

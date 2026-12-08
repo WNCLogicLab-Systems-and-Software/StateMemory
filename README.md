@@ -1,195 +1,105 @@
-# LogicLab StateMemory
+# StateMemory
 
-StateMemory is the local-first, observation-only provenance and history layer for the LogicLab workstation.
+> **Release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a public release. Publication requires independent Chief review and explicit owner approval.**
 
-It records bounded evidence about the computer, development environment, projects, runtimes, toolchains, optional BJARKI Context, and curated BEAR provenance. It publishes durable machine-readable snapshots and rebuildable human/model-facing views without becoming execution authority.
+> *Know what changed since your project last worked.*
 
-## Current implementation
+StateMemory is a local, observation-only development-intelligence tool from WNC LogicLab. It records bounded evidence about your computer, development environment, projects, runtimes, and toolchains, so that when a project that used to work stops working, you can see what changed around the failure. It does not repair anything, manage packages, or take any action on your behalf.
 
-**Rust is the production implementation.**
+**Source-available Developer Preview — version 2.0.0-alpha.0.** This is a controlled Developer Preview, not a production release and not general availability (GA). General availability is not ready. Project-owned material is source-available under [PolyForm Noncommercial 1.0.0](LICENSE) — **not** OSI-approved open source. Commercial use requires a separately agreed grant. The license text controls permitted purposes.
 
-The live user services run:
+## What it is
 
-```text
-~/.local/libexec/logiclab-statememory/statememoryd observe
-~/.local/libexec/logiclab-statememory/statememoryd reconcile
-```
+- **Observation only.** StateMemory records bounded structural evidence — runtime/tool identity and versions, project identity and Git state, descriptor fingerprints (name, size, SHA-256 — file contents are never published), and bounded hardware/OS/service/device facts. It never infers a cause: every diagnostic report states `causation: not-inferred`. (Verified — candidate `v2/README.md`.)
+- **Local only.** All evidence lives in a local SQLite database on your own machine (`~/.local/state/logiclab/statememory/statememory.db` by default). No remote AI account is needed for core observation, and core observation needs no network service. (Verified — candidate `v2/src/config.rs`; transition package 02-CAPABILITY-INVENTORY.md.)
+- **Consent-gated.** Fresh installs default to the Core profile only, with nothing collected until you acknowledge the privacy notice. Expanding scope requires explicit consent, and producing an AI-readable context export requires a separate explicit authorization per export — observation consent is not export consent. (Verified — candidate `v2/src/config.rs`, `v2/src/cli.rs`.)
+- **Your files stay yours.** Human-authored notes and human-modified files are preserved by generation, cleanup, and purge. Generated views under `Generated/` are rebuildable projections; deleting a generated view does not delete history. (Verified — candidate top-level `README.md`.)
 
-The stable user-systemd unit names remain:
+## What it is not
 
-```text
-logiclab-statememory-observer.service
-logiclab-statememory-scan.service
-logiclab-statememory-scan.timer
-```
+- **Not a repair tool.** It never fixes anything, never manages packages, and never acts on your behalf.
+- **Not a diagnostic authority.** Diagnostics group evidence into candidate-change groups; they are not rankings — no score, probability, likelihood, severity, or preferred suspect is given. Treat every diagnosis as "these things changed around the failure," never as "this change caused it." (Verified — candidate `v2/README.md`.)
+- **Not production-ready.** This is version 2.0.0-alpha.0, a Developer Preview. Do not use it for production, for anything irreplaceable, or as a dependency of other work. Keep backups.
+- **Not cross-platform.** Linux only, non-root only. Windows and macOS are not supported and not in scope. Running as root is explicitly refused. (Verified — candidate `v2/README.md`, `docs/v2/INSTALLATION_PROVISIONING_05_CONTRACT.md`.)
+- **Not a fleet tool.** Single-machine observation only; no fleet correlation.
+- **Not open source.** StateMemory is source-available under PolyForm Noncommercial 1.0.0. Do not describe it as open source, MIT, Apache-2.0, or under any OSI-approved license.
 
-The historical `scan.service` name is retained for compatibility, but its accepted periodic command is now `statememoryd reconcile`.
+## Supported scope
 
-The guarded Rust migration and later unified-reconciliation promotion were accepted on the real Kubuntu workstation. The live periodic timer has independently triggered successful reconciliations that refreshed both V1 compatibility and V2 normalized snapshots.
+| Item | Status |
+|---|---|
+| Operating system | Non-root Linux only (Verified) |
+| User | Ordinary non-root user; root (`UID 0` / `sudo`) is refused by install, setup, service, rollback, uninstall, and the install wrapper (Verified) |
+| Required tool | `git` must be present; missing `git` or a non-Linux OS is rejected cleanly by `preflight` (Verified) |
+| User systemd | Optional. Full service/timer operation when user systemd is available; standalone/headless/container Linux works via direct `reconcile` / `observe` (Verified). The installer creates the units at install time; the reference unit files are not shipped in this preview export (see INSTALLATION.md §6). |
+| Obsidian | Optional. Works with or without Obsidian; `--no-obsidian` gives plain Markdown/`.base`/`.canvas` views without `.obsidian/` (Verified) |
+| Windows / macOS | **Not supported. Not in scope.** (Verified) |
+| Fleet correlation, automatic repairs | **Not in scope** (Verified) |
 
-## Repository layout
+Qualification evidence covers Kubuntu/ext4, non-root, limited duration only. Other Linux distributions, filesystems, or desktop environments are **Unverified** — they may work, but nothing in the record establishes that they do. See [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md).
 
-```text
-v2/                       active Rust implementation
-docs/v2/                  current architecture, verification, and runbooks
-config/                   initial human-owned configuration examples
-src/statememory/           frozen Python V1 regression/reference copy
-tests/                     frozen Python V1 regression suite
-systemd/                   historical Python-era unit fixtures/reference
-docs/PYTHON_V1_ARCHIVE.md exact Python archive/recovery instructions
-```
+## Quickstart
 
-New implementation work belongs in `v2/` unless an approved cleanup explicitly reorganizes the Rust workspace.
-
-The Python files still present on the Rust line are **not live service code**. They remain only because the Rust verifier uses the former implementation as a compatibility oracle. The complete pre-Rust repository is independently preserved on archive branches described below.
-
-## Branches
-
-The canonical development line is **`main`**.
-
-Historical/recovery lines:
-
-- `archive/python-v1-final` — exact complete Python V1 repository at commit `946073e11bf55e92364f4a4ec54ab42a81d10388`.
-- `archive/python-v1-pre-rust-promotion` — original archive pointer to the same checkpoint.
-- `integration/stage0-statememory-v1` — frozen Stage-0 donor/history with unique commits.
-- `feature/context-provenance-ingest-v0.1` — frozen Context-ingest donor with unique commits.
-- `feature/obsidian-semantic-views-v1` — frozen semantic-view donor for Issue #8.
-
-See `docs/BRANCH_POLICY.md` before deleting or merging historical branches.
-
-## Build and verify
-
-From the repository root:
+**Status: pending — no distribution package exists yet.** There is currently no authorized download location, distribution package, or final-package checksum for StateMemory 2.0.0-alpha.0 (Unverified — packaging not started). Do not download StateMemory from any URL, registry, or third party — there is no authorized source yet. The steps below describe the intended first run once a verified package exists; they are verified against candidate *source*, not against a shipped binary, because the final-package smoke test has not run (see [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md)).
 
 ```bash
-cargo build --manifest-path v2/Cargo.toml --locked
-bash v2/tools/verify_local.sh
+# 1. Check your environment first
+statememoryd preflight
+
+# 2. Install (core-only by default; nothing is collected yet)
+statememoryd install
+
+# 3. Review what would be collected before consenting
+statememoryd privacy --format text
+
+# 4. Acknowledge the privacy notice and enable the Developer profile (only if you want it)
+statememoryd setup --enable-developer --acknowledge-privacy
+
+# 5. Point StateMemory at approved project folders only
+statememoryd setup --projects-root <DIR>
+
+# 6. Start it (systemd) — or run standalone (see INSTALLATION.md)
+statememoryd service enable && statememoryd service start
+
+# 7. After an initial reconciliation, record a known-good checkpoint
+statememoryd project-checkpoint --project <NAME> --success-source build-and-tests-passed
+
+# 8. View changes and diagnostics
+statememoryd project-diagnose --project <NAME> --format text
+statememoryd history --events --format text
+statememoryd doctor --format text
+statememoryd computer-map --format text
 ```
 
-For the release binary:
-
-```bash
-cargo build --manifest-path v2/Cargo.toml --release --locked
-```
-
-The verifier is intentionally broad. It covers Rust format/check/test/build/Clippy when available, protocol/privacy behavior, V1 compatibility, V2 collectors, reconciliation, systemd rendering, migration/cutover tooling, and the preserved Python V1 regression surface.
-
-## Live status
-
-Inspect the resident observer and periodic timer:
-
-```bash
-systemctl --user status logiclab-statememory-observer.service --no-pager -l
-systemctl --user status logiclab-statememory-scan.timer --no-pager -l
-```
-
-Inspect the live periodic command:
-
-```bash
-systemctl --user cat logiclab-statememory-scan.service | grep '^ExecStart='
-```
-
-Expected command:
-
-```text
-ExecStart="/home/dad/.local/libexec/logiclab-statememory/statememoryd" reconcile
-```
-
-Persistent state:
-
-```text
-~/.local/state/logiclab/statememory/
-├── statememory.db
-└── export/
-    ├── current-v1.json
-    └── current-v2.json
-```
-
-V1 remains a compatibility surface. V2 is the normalized evidence surface for newer Core, Developer, Toolchain, Context, and future projection work.
-
-## Authority boundaries
-
-StateMemory remains deliberately non-authoritative for actions.
-
-```text
-Kubuntu / KDE / upstream system truth
-             |
-             v
-      StateMemory observation
-        provenance/history
-             |
-      +------+------+
-      |             |
-      v             v
- current-v1      current-v2
- compatibility   normalized evidence
-      |             |
-      +------+------+
-             |
-             v
- rebuildable human/model views
-```
-
-Related systems retain separate ownership:
-
-- **BEAR / WorkbenchOS** — capability, permission, approval, containment, and deterministic execution authority.
-- **BJARKI Context** — current Activity/machine/project/workspace context.
-- **StateMemory** — durable observed provenance/history and normalized evidence.
-- **Allied Memory** — learned procedures, decisions, failures/fixes, and cross-project operational knowledge.
-- **Generated Obsidian / Computer Map / AI views** — presentation only; never a second source of truth.
-
-Optional upstream evidence must remain optional. Missing/degraded BJARKI Context, BEAR provenance, or tool-manager evidence must not stop unrelated StateMemory observation.
-
-## Privacy model
-
-StateMemory records bounded structural evidence, not arbitrary content.
-
-Examples of allowed evidence include:
-
-- runtime/tool identity and bounded version information;
-- project identity and Git state;
-- descriptor names, sizes, and SHA-256 fingerprints;
-- bounded hardware/OS/service/device facts;
-- typed allowlisted provenance;
-- coverage health and transitions.
-
-It must not become a store for unrestricted source/document content, conversations, prompts/responses, terminal transcripts, logs, browser/clipboard/message history, credentials, API keys, tokens, cookies, private keys, authorization headers, or unrestricted environment values.
-
-## Generated views
-
-Generated pages and model-facing projections are disposable views over durable StateMemory evidence.
-
-Deleting a generated view does not delete history. Human-owned vault content must remain untouched.
-
-Issue #8 is the current implementation milestone: semantic Obsidian/Base and normalized AI OS projections, built from StateMemory truth rather than creating another authority.
-
-## Python V1 archive
-
-Python V1 is preserved exactly and remains easy to inspect without changing the active Rust checkout.
-
-Recommended read-only worktree:
-
-```bash
-cd ~/Projects/logiclab-statememory
-git fetch origin
-git worktree add ../logiclab-statememory-python-v1 archive/python-v1-final
-```
-
-That worktree contains the complete Python-era repository as it existed immediately before Rust promotion.
-
-Do not develop new production StateMemory features there. Use it for historical recovery, compatibility investigation, regression comparison, or donor inspection.
-
-See `docs/PYTHON_V1_ARCHIVE.md`.
+Full instructions: [INSTALLATION.md](INSTALLATION.md).
 
 ## Documentation
 
-Start with:
+- [INSTALLATION.md](INSTALLATION.md) — installation, first run, service/timer, verification, rollback, uninstall.
+- [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — known limitations, including the Obsidian serialization limitation (SM07-F04) and its workaround.
+- [SECURITY.md](SECURITY.md) — security policy and reporting route (intended route: GitHub private vulnerability reporting — not yet live; see SECURITY.md).
+- [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) — what was qualified, what was not, and the evidence status of each claim.
+- [RELEASE_NOTES_2.0.0-alpha.0.md](RELEASE_NOTES_2.0.0-alpha.0.md) — release notes for this Developer Preview.
+- [AI_ASSISTED_DEVELOPMENT_DISCLOSURE.md](AI_ASSISTED_DEVELOPMENT_DISCLOSURE.md) — AI-assisted development disclosure (owner-confirmed AI assistance under his direction).
 
-- `PROJECT_STATUS.md` — compact current truth.
-- `docs/v2/REPOSITORY_STATUS.md` — repository/branch/acceptance state.
-- `docs/v2/AI_OS_INTEGRATION_ARCHITECTURE.md` — system boundaries and integration model.
-- `docs/v2/UPSTREAM_SOURCE_MAP.md` — upstream-first evidence strategy.
-- `docs/v2/SHADOW_PROMOTION_RUNBOOK.md` — preserved Rust/reconcile promotion evidence and rollback process.
-- `docs/v2/TESTING_DEBT.md` — verification ledger.
-- `docs/PYTHON_V1_ARCHIVE.md` — Python recovery/reference instructions.
-- `docs/BRANCH_POLICY.md` — branch preservation and cleanup rules.
+Privacy details — what is collected, what is never collected, consent vs. export consent, retention, and revocation — are covered in the Installation Guide and in `statememoryd privacy`. In short: there is no automatic expiry (retained evidence stays until you explicitly remove it); disabling a profile stops future collection and hides its retained evidence from ordinary outputs, but does not delete it; and human-authored files are preserved even by authorized purge operations.
+
+## Known limitations (summary)
+
+- **SM07-F04 (Attested):** Obsidian serialization can change the raw bytes of generated `.canvas`/`.base` files; the manifest preserves the view, but structural updates may stall. A documented workaround exists; see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Owner-accepted for Developer Preview.
+- **Final-package smoke test NOT_RUN (Attested):** the binary qualified on the real host is not byte-identical to the binary that would ship. Every install/verification step is verified against candidate source, not shipped bytes, until the smoke test passes.
+- **Limited host evidence (Attested):** Kubuntu/ext4, non-root, limited duration only. No GA or cross-distro guarantee.
+- **Restore boundary (Attested):** online replacement of a live database is not supported; stop/quiesce first and restore to a separate file.
+- **No pricing.** There is no price for this preview. Do not quote one. (Verified — transition package 08-RELEASE-ACCEPTANCE.md.)
+
+Full list: [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+
+## License and contact
+
+Project-owned material is source-available under [PolyForm Noncommercial 1.0.0](LICENSE), not OSI-approved open source. The license text controls permitted purposes. Separate commercial licensing is available only by a separately agreed grant. Third-party components retain their own terms; required notices are carried in the distribution's notices file.
+
+StateMemory is a WNC LogicLab product. **Commercial inquiries: wnclogiclab@gmail.com** (confirmed — SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026). Report security issues privately using [SECURITY.md](SECURITY.md); do not post them publicly.
+
+**Candidate identity (Verified):** release-preparation branch `release-prep/developer-preview-2.0.0-alpha.0` in `KurtusCobain/logiclab-statememory`, from the frozen baseline `candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree `c0ef5c7ff547711288af48b0fe8753340e942b57`, version `2.0.0-alpha.0`. The exact release-candidate commit and tree are recorded in the release-readiness record.
+
+*Release-preparation candidate — Dec 7, 2026. Publication requires independent Chief review and explicit owner approval.*
