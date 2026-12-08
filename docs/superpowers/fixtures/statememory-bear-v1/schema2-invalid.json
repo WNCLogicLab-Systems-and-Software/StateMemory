@@ -41,14 +41,14 @@
     ],
     "projects": [
       {
-        "subject": "WorkbenchOS",
+        "subject": "example-project",
         "observed_at": "2026-08-19T19:00:00Z",
         "source": "statememory",
         "confidence": "direct",
         "delivery_mode": "live_watched",
         "state": {
-          "name": "WorkbenchOS",
-          "path": "/home/tester/Projects/WorkbenchOS",
+          "name": "example-project",
+          "path": "/home/tester/Projects/example-project",
           "types": [
             "rust"
           ]
@@ -57,17 +57,17 @@
     ],
     "git": [
       {
-        "subject": "WorkbenchOS",
+        "subject": "example-project",
         "observed_at": "2026-08-19T19:00:00Z",
         "source": "statememory",
         "confidence": "direct",
         "delivery_mode": "live_watched",
         "state": {
           "is_repo": true,
-          "branch": "design/statememory-bear-provenance-integration",
+          "branch": "design/example-integration",
           "head": "0123456789abcdef0123456789abcdef01234567",
           "last_commit_at": "2026-08-19T18:59:00Z",
-          "remote": "https://github.com/KurtusCobain/WorkbenchOS",
+          "remote": "https://github.com/example/example-project",
           "dirty": false
         }
       }

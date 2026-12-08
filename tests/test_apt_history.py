@@ -7,8 +7,8 @@ class AptHistoryParserTests(unittest.TestCase):
     def test_parse_install_transaction_returns_reconstructed_event(self):
         log_text = """\
 Start-Date: 2026-08-18  18:33:00
-Commandline: apt install /home/dad/Downloads/obsidian_1.13.7_amd64.deb
-Requested-By: dad (1000)
+Commandline: apt install /home/tester/Downloads/obsidian_1.13.7_amd64.deb
+Requested-By: tester (1000)
 Install: obsidian:amd64 (1.13.7)
 End-Date: 2026-08-18  18:33:04
 """
@@ -45,7 +45,7 @@ End-Date: 2026-08-18  18:33:04
             {
                 "commandline": (
                     "apt install "
-                    "/home/dad/Downloads/obsidian_1.13.7_amd64.deb"
+                    "/home/tester/Downloads/obsidian_1.13.7_amd64.deb"
                 )
             },
         )

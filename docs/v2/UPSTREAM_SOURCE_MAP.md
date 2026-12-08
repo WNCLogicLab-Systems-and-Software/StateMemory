@@ -1,7 +1,6 @@
 # StateMemory V2 — Upstream Source Map
 
-Status: accepted source-selection policy
-Baseline: core-stable `main` after Issue #8 consolidation `eb0a9522b2aecec7fff454efc75331c1003a25d7`; final Phase E verifier `PASS=61 FAIL=0 SKIP=0`
+Status: source-selection policy
 Rule: **adapt upstream state first and invent collectors only for missing historical relationships; keep the accepted Rust/V1 compatibility boundary intact.**
 
 ## 1. Purpose
@@ -197,7 +196,7 @@ The existing Developer surface remains valid; deeper diagnostic refinement is pa
 - resource suitability facts for routing;
 - no prompts, responses, conversations, hidden reasoning, API keys, tokens, or arbitrary model transcripts.
 
-TARS/BJARKI may use this state to route work cheaply, but StateMemory remains observation-only.
+Downstream consumers may use this state to route work cheaply, but StateMemory remains observation-only.
 
 ## 8. Containers / safe software lab
 
@@ -295,11 +294,11 @@ The parity, Rust promotion, live reconciliation, Context/Toolchain integration, 
 
 Current order:
 
-1. Issue #24 — add bounded Ollama Local-AI evidence as the first Phase F upstream adapter;
+1. Add bounded Ollama Local-AI evidence as an upstream adapter;
 2. keep installed-model and running-model coverage/removal authority independent;
 3. expose the durable result through the existing V2 snapshot and Computer Map AI domain, never a second inventory;
-4. verify optional-source behavior on the real workstation: Ollama available => bounded evidence, Ollama absent => honest unavailable coverage with no whole-reconcile failure;
-5. after Issue #24, choose the next adapter only from a demonstrated evidence gap (containers/dev environments are a likely candidate, not an automatic commitment);
+4. verify optional-source behavior on a Linux host: Ollama available => bounded evidence, Ollama absent => honest unavailable coverage with no whole-reconcile failure;
+5. after the Ollama adapter, choose the next adapter only from a demonstrated evidence gap (containers/dev environments are a likely candidate, not an automatic commitment);
 6. deepen cross-domain historical correlation as trustworthy evidence domains accumulate.
 
 The goal is not to make StateMemory collect more. The goal is to preserve a small provenance/history core and let it understand additional bounded facts by reusing what the computer already knows.

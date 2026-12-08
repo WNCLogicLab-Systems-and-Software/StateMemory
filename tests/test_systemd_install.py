@@ -10,15 +10,15 @@ from statememory.systemd_install import install_user_units, main, render_user_un
 
 class SystemdInstallTests(unittest.TestCase):
     def test_render_user_units_matches_approved_schedule(self):
-        repo = Path('/home/dad/Projects/logiclab-statememory')
+        repo = Path('/home/tester/Projects/logiclab-statememory')
         units = render_user_units(repo_root=repo, interval_minutes=15)
 
         observer = units['logiclab-statememory-observer.service']
         service = units['logiclab-statememory-scan.service']
         timer = units['logiclab-statememory-scan.timer']
 
-        self.assertIn('WorkingDirectory=/home/dad/Projects/logiclab-statememory', observer)
-        self.assertIn('Environment=PYTHONPATH=/home/dad/Projects/logiclab-statememory/src', observer)
+        self.assertIn('WorkingDirectory=/home/tester/Projects/logiclab-statememory', observer)
+        self.assertIn('Environment=PYTHONPATH=/home/tester/Projects/logiclab-statememory/src', observer)
         self.assertIn('ExecStart=/usr/bin/python3 -m statememory.cli observe', observer)
         self.assertIn('Type=simple', observer)
         self.assertIn('Restart=on-failure', observer)
@@ -28,8 +28,8 @@ class SystemdInstallTests(unittest.TestCase):
         self.assertIn('StartLimitBurst=5', observer)
         self.assertIn('WantedBy=default.target', observer)
 
-        self.assertIn('WorkingDirectory=/home/dad/Projects/logiclab-statememory', service)
-        self.assertIn('Environment=PYTHONPATH=/home/dad/Projects/logiclab-statememory/src', service)
+        self.assertIn('WorkingDirectory=/home/tester/Projects/logiclab-statememory', service)
+        self.assertIn('Environment=PYTHONPATH=/home/tester/Projects/logiclab-statememory/src', service)
         self.assertIn('ExecStart=/usr/bin/python3 -m statememory.cli scan', service)
         self.assertIn('UMask=0077', service)
         self.assertIn('WantedBy=default.target', service)
@@ -43,7 +43,7 @@ class SystemdInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             unit_dir = Path(td) / 'systemd' / 'user'
             written = install_user_units(
-                repo_root=Path('/home/dad/Projects/logiclab-statememory'),
+                repo_root=Path('/home/tester/Projects/logiclab-statememory'),
                 unit_dir=unit_dir,
                 interval_minutes=15,
                 dry_run=True,
@@ -55,7 +55,7 @@ class SystemdInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             unit_dir = Path(td) / 'systemd' / 'user'
             written = install_user_units(
-                repo_root=Path('/home/dad/Projects/logiclab-statememory'),
+                repo_root=Path('/home/tester/Projects/logiclab-statememory'),
                 unit_dir=unit_dir,
                 interval_minutes=15,
                 dry_run=False,
@@ -73,7 +73,7 @@ class SystemdInstallTests(unittest.TestCase):
             output = StringIO()
             with redirect_stdout(output):
                 code = main([
-                    '--repo-root', '/home/dad/Projects/logiclab-statememory',
+                    '--repo-root', '/home/tester/Projects/logiclab-statememory',
                     '--unit-dir', str(unit_dir),
                     '--interval-minutes', '15',
                     '--dry-run',

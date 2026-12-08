@@ -1,4 +1,4 @@
-# StateMemory Installation and Provisioning Contract (Assignment 05, SM05-ANTIGRAVITY-01)
+# StateMemory Installation and Provisioning Contract
 
 ## 1. Existing Capability Inventory vs. Assignment 05 Additions
 
@@ -9,9 +9,9 @@
 - **Service Control & Operations (`v2/src/control_server.rs`, `v2/src/resident_service.rs`, `v2/src/systemd.rs`):** Resident `observe` daemon, periodic `reconcile`, `pause`/`resume` IPC over `control.sock`, and non-activating user-systemd unit rendering.
 
 ### Assignment 05 Defect Remediations & Provisioning Additions
-- **Confirmed Defect `05-D01` (`v2/src/systemd.rs`):** Hardened `install_user_units` / `install_user_units_with_config` and added `remove_user_units` to enforce `assert_dev_isolation`, `..` traversal rejection, symlinked ancestor/directory/leaf rejection, ownership validation, optional `--config` quoting in unit `ExecStart`, and atomic `NamedTempFile` writes that skip identical rewrites.
-- **Confirmed Defect `05-D02` (`v2/src/cli.rs`):** Added `assert_dev_isolation` enforcement directly to `execute_vault_init` (`vault_root` and `vault_root/Generated`) so `--vault` / `--target` cannot bypass isolation guards.
-- **Confirmed Defect `05-D03` (`v2/src/cli.rs`):** Hardened `execute_purge` to validate `validate_no_symlink_ancestors`, regular-file `symlink_metadata`, and current-user ownership across `database_path`, `-wal`, and `-shm` before unlinking any database artifact.
+- **Hardened (`v2/src/systemd.rs`):** Hardened `install_user_units` / `install_user_units_with_config` and added `remove_user_units` to enforce `assert_dev_isolation`, `..` traversal rejection, symlinked ancestor/directory/leaf rejection, ownership validation, optional `--config` quoting in unit `ExecStart`, and atomic `NamedTempFile` writes that skip identical rewrites.
+- **Hardened (`v2/src/cli.rs`):** Added `assert_dev_isolation` enforcement directly to `execute_vault_init` (`vault_root` and `vault_root/Generated`) so `--vault` / `--target` cannot bypass isolation guards.
+- **Hardened (`v2/src/cli.rs`):** Hardened `execute_purge` to validate `validate_no_symlink_ancestors`, regular-file `symlink_metadata`, and current-user ownership across `database_path`, `-wal`, and `-shm` before unlinking any database artifact.
 - **Lifecycle Engine & CLI (`v2/src/install.rs`, `v2/src/cli.rs`, `v2/src/cli_format.rs`, `v2/tools/install_statememory.sh`):**
   - Added `preflight`, `privacy`, `install`, `setup`, `service <status|enable|disable|start|stop|restart>`, `rollback`, and `uninstall` subcommands with `--format json|text`.
   - Added thin non-root offline bootstrap wrapper `v2/tools/install_statememory.sh` delegating directly to `statememoryd install`.
@@ -56,11 +56,3 @@
 - **Explicit Destructive Authorization & Dry-Run Reporting:** `--purge-data` and `--remove-config` fail closed before deleting any artifact unless `--confirm-destructive uninstall-purge-statememory` is provided. Even when authorized, `safe_purge_generated_directory` strictly preserves human-authored and human-modified notes, and `--purge-data --dry-run` previews the exact managed files under `generated_root` planned for removal alongside preserved human/unmanaged entries.
 
 ---
-
-## 5. Remaining Real-Host Qualification Requirements
-
-Because Assignment 05 verification executed inside disposable offline synthetic roots without touching `~/.local`, `~/.config`, `~/Knowledge/LogicLab`, or the live user systemd manager, the following real-host checks remain **`NOT_RUN`** and are scheduled for Assignment 07:
-
-1. Real Kubuntu host `systemctl --user daemon-reload`, `enable`, `start`, `restart`, `stop`, and `logiclab-statememory-scan.timer` firing against an authorized non-production user session or approved production rollout window.
-2. Interactive Obsidian desktop GUI launch against a provisioned vault (`App.json`, `Graph.json`, `.base`, `Computer Map.canvas`).
-3. Interactive login-shell `PATH` verification for `~/.local/bin/statememoryd`.

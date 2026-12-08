@@ -29,8 +29,7 @@ introduced. Existing application, game, and window provenance is unchanged.
 Persistence tests use temporary databases to verify `persisted`, `duplicate`,
 exact stored metadata/details, all allowed actions/reasons, private payload
 rejection with zero inserted events, and same-ID content conflict without
-overwrite. The valid fixture is byte-identical to the one checked by WorkbenchOS's
-rejection serializer on `feature/bear-user-action-rejection-provenance-v1`.
+overwrite.
 
 No deployed StateMemory or BEAR service, installed binary, production database,
 or systemd configuration is changed. Local compatibility tests do not establish

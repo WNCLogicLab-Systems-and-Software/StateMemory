@@ -19,8 +19,8 @@ Use this skill before committing or declaring a remediation checkpoint complete.
 3. Inspect the full diff for private paths, PII, credentials, or unintended edits to `demo_vault/` or Python V1 code:
 
 ```bash
-# Directory: /home/dad/Projects/logiclab-statememory-dev
-cd /home/dad/Projects/logiclab-statememory-dev
+# Directory: <statememory-checkout>
+cd <statememory-checkout>
 git status -sb
 git diff --stat
 ```

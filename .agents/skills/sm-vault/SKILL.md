@@ -15,16 +15,16 @@ Use this skill when modifying or auditing generated Obsidian views, Bases, Canva
 2. Verify all production view modules route through `GeneratedSession` / `generated_manifest.rs` and zero rogue writers or heuristic ownership checks exist:
 
 ```bash
-# Directory: /home/dad/Projects/logiclab-statememory-dev
-cd /home/dad/Projects/logiclab-statememory-dev
+# Directory: <statememory-checkout>
+cd <statememory-checkout>
 grep -rn "atomic_write\|write_generated\|fs::write\|fs::remove_file\|is_statememory_owned_markdown" v2/src/project_views.rs v2/src/runtime_views.rs v2/src/bear_views.rs v2/src/daily_views.rs v2/src/setup_history_views.rs v2/src/system_provenance_views.rs v2/src/computer_map.rs v2/src/obsidian_semantics.rs v2/src/vault_provision.rs v2/src/generated_cleanup.rs
 ```
 
-3. Run manifest safety tests and verify a synthetic vault (never touch `demo_vault/` or `~/Knowledge/LogicLab`):
+3. Run manifest safety tests and verify a synthetic vault (never touch `demo_vault/` or the configured production vault):
 
 ```bash
-# Directory: /home/dad/Projects/logiclab-statememory-dev
-cd /home/dad/Projects/logiclab-statememory-dev
+# Directory: <statememory-checkout>
+cd <statememory-checkout>
 STATEMEMORY_DEV=1 STATEMEMORY_ISOLATED=1 cargo test --manifest-path v2/Cargo.toml --locked --test manifest_safety
 ```
 

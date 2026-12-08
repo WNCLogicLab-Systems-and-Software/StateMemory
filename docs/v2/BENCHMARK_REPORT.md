@@ -1,7 +1,7 @@
 # StateMemory V2 — Scale & Performance Qualification Benchmark Report
 
 **Date**: 2026-11-26  
-**Environment**: Isolated Development (`develop/developer-preview`)  
+**Environment**: Synthetic projects on Linux x86_64 (isolated)  
 **Workstation**: Linux x86_64, NVMe, Ext4, Rust 2021 release build (`statememoryd`)  
 
 ## Executive Summary

@@ -186,8 +186,8 @@ mod tests {
     #[test]
     fn parses_install_transaction() {
         let log_text = "Start-Date: 2026-08-18  18:33:00\n\
-Commandline: apt install /home/dad/Downloads/obsidian_1.13.7_amd64.deb\n\
-Requested-By: dad (1000)\n\
+Commandline: apt install /home/tester/Downloads/obsidian_1.13.7_amd64.deb\n\
+Requested-By: tester (1000)\n\
 Install: obsidian:amd64 (1.13.7)\n\
 End-Date: 2026-08-18  18:33:04\n";
 

@@ -106,11 +106,7 @@ Suggested Next Inspections:
 
 ## 4. 03C-03-C1 corrective acquisition boundary
 
-Protected 03C-03 candidate: `51da62bcf0388a0cdc804e2e1b486752c1601605`,
-tree `cb00c36e633827ba59649f18f7c9c6fddc11b7a8`. Chief disposition was
-`CORRECTION_REQUIRED — NARROW_QUERY_BOUND_FIX` for F-03C03-CS01. This correction
-preserves sections1–3 and implements their requested selection bounds before
-unnecessary state payload acquisition, for both Computer Map and Inventory.
+This section implements the selection bounds in sections 1–3 before unnecessary state payload acquisition, for both Computer Map and Inventory.
 
 For explicit `--domain` or `--limit`, narrow extensions of the existing V1/V2
 readers enumerate authorized canonical state headers in existing binary
@@ -140,14 +136,9 @@ ceiling; per-collection bounds do not reset those budgets. Existing8MiB serializ
 output cap, nested64-reference cap, partial summaries and final authorization
 revalidation remain unchanged. Default requests without bounds retain their
 original reader paths and JSON. Legacy compatibility projection/clock behavior
-is reused without migration; broader legacy hardening remains separately gated.
+is reused without migration; broader legacy hardening is out of scope for this contract.
 
-Native controls reproduce7failures/2passes on the protected implementation before
-correction, then14newcontrols and all7original03C03tests pass in focused synthetic
-qualification. This is local evidence, not Chief/owner acceptance. Full precommit
-and exact-commit qualification, carried157regressions, privacy screening, independent
-source review and exact identities are recorded in the separate C1review package.
+Native controls reproduce 7 failures / 2 passes before correction, then 14 new controls and all 7 original 03C03 tests pass in focused synthetic qualification.
 No separate authorization repetition campaign is required because shared admission
 and publication enforcement remain unchanged; the full authorization suite is run.
-Unknown host/machine exact-value screening remains NOT_SCANNED,23cumulative
-heuristics and prior process disclosures are retained. 03C-04 remains gated.
+Unknown host/machine exact-value screening is out of scope for this contract; 23 cumulative heuristics and prior process disclosures are retained.

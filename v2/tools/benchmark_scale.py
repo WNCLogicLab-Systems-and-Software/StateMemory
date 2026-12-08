@@ -313,7 +313,7 @@ def main():
     parser.add_argument("--json-out", type=str, default="docs/v2/benchmark_results.json", help="Output JSON results path")
     args = parser.parse_args()
 
-    workspace_root = Path("/home/dad/Projects/logiclab-statememory-dev")
+    workspace_root = Path(__file__).resolve().parent.parent.parent
     binary = find_binary(workspace_root)
     print(f"Using StateMemory binary: {binary}")
 
@@ -350,7 +350,7 @@ def generate_markdown_report(results: list[dict]) -> str:
     md = []
     md.append("# StateMemory V2 — Scale & Performance Qualification Benchmark Report\n")
     md.append("**Date**: 2026-11-26  ")
-    md.append("**Environment**: Isolated Development (`develop/developer-preview`)  ")
+    md.append("**Environment**: Synthetic projects on Linux x86_64 (isolated)  ")
     md.append("**Workstation**: Linux x86_64, NVMe, Ext4, Rust 2021 release build (`statememoryd`)  \n")
     md.append("## Executive Summary\n")
     md.append("StateMemory V2 was subjected to empirical scaling benchmarks across **10, 100, 300, and 1,000 synthetic projects**.")
