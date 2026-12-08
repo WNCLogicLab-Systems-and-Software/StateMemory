@@ -1,15 +1,13 @@
 # Commercial licensing — StateMemory
 
-**Status: release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a license agreement. No commercial license has been granted, no price has been set, and no commercial terms have been agreed. Nothing in this document authorizes distribution, publication, or any commercial use of StateMemory. Publication requires independent Chief review and explicit owner approval.**
+**Status: source-only Developer Preview under PolyForm Noncommercial 1.0.0. Not a license agreement. No commercial license has been granted, no price has been set, and no commercial terms have been agreed.**
 
 | Field | Value |
 |---|---|
-| Product | StateMemory 2.0.0-alpha.0, Developer Preview |
-| Release-preparation candidate | `KurtusCobain/logiclab-statememory`, branch `release-prep/developer-preview-2.0.0-alpha.0`, from the frozen baseline `candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree `c0ef5c7ff547711288af48b0fe8753340e942b57` |
-| First-party license (owner decision) | PolyForm Noncommercial 1.0.0 — **source-available, NOT OSI open source** |
-| Authority | Owner licensing decision SM-OWNER-LICENSE-01 and release-preparation approval SM-CHIEF-RELEASE-PREP-02 (Dec 7, 2026) |
-| Date | December 7, 2026 |
-| Prepared by | Spark, Director of Operations & Intelligence (drafting and preparation only) |
+| Product | StateMemory 2.0.0-alpha.0, Source-Only Developer Preview |
+| First-party license | PolyForm Noncommercial 1.0.0 (`PolyForm-Noncommercial-1.0.0`) — **source-available, NOT OSI open source** |
+| Copyright attribution | `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` |
+| Commercial contact | `wnclogiclab@gmail.com` |
 
 ## Evidence labels
 
@@ -20,12 +18,10 @@
 
 ## 1. The license this framework sits under
 
-StateMemory is distributed, when it is distributed, as **source-available software under the PolyForm Noncommercial License 1.0.0**, with separate commercial licensing. It is **not OSI open source** and must not be described as open source. The license text itself controls what is permitted; this document is a plain-language guide to the commercial boundary and is not a substitute for the license text.
+StateMemory is distributed as **source-only, source-available software under the PolyForm Noncommercial License 1.0.0**, with separate commercial licensing. It is **not OSI open source** and must not be described as open source. The license text itself controls what is permitted; this document is a plain-language guide to the commercial boundary and is not a substitute for the license text.
 
-- Owner decision SM-OWNER-LICENSE-01 (Dec 7, 2026) selected PolyForm Noncommercial 1.0.0 for StateMemory — **Verified** (owner decision as relayed via the Chief of Staff).
-- The owner confirmed that KurtusCobain is his GitHub account and that he owns the StateMemory code, licensing through WNC LogicLab — **Verified** (same owner decision).
-- This follows the B.E.A.R. distribution model: PolyForm Noncommercial 1.0.0 for first-party software, with separate commercial licensing rights reserved — **Verified** (B.E.A.R. repository, `LICENSE_STATUS.md` and `docs/legal/COMMERCIAL_LICENSING.md`, read via GitHub API Dec 7, 2026).
-- The copyright-holder line in StateMemory's `LICENSE` file is `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` — **CONFIRMED** (SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026).
+- First-party code is licensed by `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` under PolyForm Noncommercial 1.0.0.
+- This follows the B.E.A.R. distribution model: PolyForm Noncommercial 1.0.0 for first-party software, with separate commercial licensing rights reserved.
 
 ## 2. What "commercial use" means
 
@@ -74,7 +70,7 @@ The exact scope, duration, territory, fees (if any), support, revocation, and an
 
 ## 4. How a commercial license is obtained
 
-**Commercial inquiries: wnclogiclab@gmail.com.** (Confirmed — SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026.)
+**Commercial inquiries: wnclogiclab@gmail.com.**
 
 - A commercial license is obtained only through a **separately agreed written license**, approved by the owner. An inquiry is not a license, and no rights are granted by asking.
 - The owner must approve any commercial terms. Legal review is recommended before contracting.
@@ -87,7 +83,7 @@ All commercial licensing rights in StateMemory are **reserved by WNC LogicLab**.
 
 ## 6. Relationship to the B.E.A.R. model
 
-This framework mirrors the conventions B.E.A.R. uses for the same license model — **Verified** (B.E.A.R. `LICENSE_STATUS.md`, `docs/legal/COMMERCIAL_LICENSING.md`, and `README.md` §"License and contact", read via GitHub API Dec 7, 2026):
+This framework follows the conventions used for WNC LogicLab's B.E.A.R. source-available licensing model:
 
 - Source-available under PolyForm Noncommercial 1.0.0; not OSI-approved open source; the license text controls permitted purposes.
 - Separate commercial licensing available only by a separately agreed grant.
@@ -96,16 +92,15 @@ This framework mirrors the conventions B.E.A.R. uses for the same license model 
 
 No B.E.A.R.-specific claims or product statements have been copied into this document.
 
-## 7. What is still open (owner items)
+## 7. Commercial licensing summary
 
 | Item | Status |
 |---|---|
-| Exact copyright-holder line for StateMemory's `LICENSE` file | **CONFIRMED** — `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` (SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026) |
-| Commercial inquiry contact route (address, form, or channel) | **CONFIRMED** — wnclogiclab@gmail.com (SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026) |
-| Commercial-grant template (terms, scope, duration, revocation) | **Not drafted — owner approval required before any commercial grant is issued** |
-| Pricing | **None established — owner decision if and when a commercial license is negotiated** |
-| Distribution target and artifacts | **Separate gate — choosing this licensing route does not authorize any particular package, channel, or recipient list** |
+| Copyright attribution | `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` |
+| Commercial inquiry contact | `wnclogiclab@gmail.com` |
+| Commercial-grant terms | Separately agreed written license required |
+| Pricing | None established — determined only when a commercial license is negotiated |
 
 ---
 
-*End of document. Prepared Dec 7, 2026 by Spark, Director of Operations & Intelligence, for owner review. This document is informational only; it is not a commercial license agreement, and it grants no rights. Publication requires independent Chief review and explicit owner approval.*
+*This document is informational only; it is not a commercial license agreement, and it grants no rights.*

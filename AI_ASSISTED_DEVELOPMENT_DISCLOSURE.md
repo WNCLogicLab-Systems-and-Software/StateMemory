@@ -1,15 +1,11 @@
 # AI-Assisted Development Disclosure — StateMemory
 
-**Status: finalized for the release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Publication requires independent Chief review and explicit owner approval. Nothing in this document is a finding that AI wrote any specific StateMemory code, and nothing in it is a finding that AI did not. It records only what the git history shows, what it does not show, and what the owner has confirmed.**
+**Nothing in this document is a finding that AI wrote any specific StateMemory code, and nothing in it is a finding that AI did not. It records only what the development history shows, what it does not show, and what the owner has confirmed.**
 
 | Field | Value |
 |---|---|
-| Product | StateMemory 2.0.0-alpha.0, Developer Preview |
-| Release-preparation candidate | `KurtusCobain/logiclab-statememory`, branch `release-prep/developer-preview-2.0.0-alpha.0`, from the frozen baseline `candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree `c0ef5c7ff547711288af48b0fe8753340e942b57` |
-| Date | December 7, 2026 |
-| Prepared by | Spark, Director of Operations & Intelligence (drafting and preparation only) |
-| Authority | Owner licensing decision SM-OWNER-LICENSE-01 and release-preparation approval SM-CHIEF-RELEASE-PREP-02 (Dec 7, 2026) |
-| Sources | `prep/01_Rights_Inventory_2026-12-07.md` (read-only GitHub API audit as `wnclogiclab`) |
+| Product | StateMemory 2.0.0-alpha.0, Source-Only Developer Preview |
+| Copyright & licensing | `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` — PolyForm Noncommercial 1.0.0 |
 
 ## Evidence labels
 
@@ -18,22 +14,20 @@
 - **Unverified** — checked and not established.
 - **No access** — the record exists but was not reachable.
 
-## 1. What the git history shows — Verified
+## 1. What the private development history shows
 
-The full commit history reachable from the candidate branch was enumerated read-only via the GitHub API (`list_commits`, `perPage=100`, pages 1–10, plus an empty page 11 confirming exhaustion): **955 commits, 955 unique SHAs, dated 2026-08-18T22:48:04Z to 2026-12-07T22:29:37Z**. Root commit `02388273ee92…` ("feat: establish StateMemory database foundation").
+The 955-commit private development history prior to release preparation showed:
 
-- **Single-account authorship.** 954 of the 955 commits resolve to the GitHub user **KurtusCobain** (git author names KurtusCobain / Austin / WNCLogicLab, all on the same noreply address `73853854+KurtusCobain@users.noreply.github.com`). The remaining 1 commit is `github-actions[bot]` (`915bc332…`, 2026-09-20, "chore: normalize StateMemory V2 Rust workspace") — a mechanical workspace normalization of existing first-party code, which holds no copyright interest. No commit was authored or committed by any other GitHub user. All 20 PR merge commits (PRs #1–#3, #9–#12, #14–#23, #25–#27) were authored by KurtusCobain from `KurtusCobain/*` head branches.
-- **No co-authorship recorded anywhere.** Zero `Co-authored-by` trailers and zero `Signed-off-by` trailers in the 955-commit history. Zero mentions of any GitHub user other than KurtusCobain.
-- **"Antigravity" appears in exactly two commit messages, as assignment labels — not as authorship:**
-  - `c02e6348dea0…` (2026-12-07T03:56:33Z, author KurtusCobain) — "Assign 04-C3 (SM04-ANTIGRAVITY-03): enforce 04-F04 destination identity continuity"
-  - `25509903ed92…` (2026-12-07T05:59:58Z, author KurtusCobain) — "Assign 05 (SM05-ANTIGRAVITY-01): Linux installation, setup, service control, rollback and uninstall"
-- **No other AI attribution in the history.** "Claude", "GPT", "Codex", "Grok", "ChatGPT", and "AI-generated": **0 mentions** in any commit message. No commit message states that code was written by an AI agent, and no commit message states that it was not.
+- **Single-account authorship.** 954 of the 955 commits resolve to the GitHub user **KurtusCobain** (`73853854+KurtusCobain@users.noreply.github.com`). The remaining 1 commit is `github-actions[bot]` (mechanical workspace normalization of existing first-party code, holding no copyright interest). Zero commits were authored by any other GitHub user.
+- **No co-authorship recorded anywhere.** Zero `Co-authored-by` trailers and zero `Signed-off-by` trailers in that history.
+- **Assignment labels:** Two commits carried "Antigravity" assignment labels in their commit messages (`Assign 04-C3` and `Assign 05`), under the `KurtusCobain` author identity with no co-author trailer.
+- **No other AI attribution in the history.** Zero mentions of other AI tool names in commit messages.
 
 ## 2. What the owner has confirmed
 
-**The owner confirms StateMemory was developed with AI assistance under his direction.** (SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026.)
+**The owner confirms StateMemory was developed with AI assistance under his direction.**
 
-The owner further confirms (SM-OWNER-LICENSE-01, Dec 7, 2026) that KurtusCobain is his GitHub account, that he owns the StateMemory code, and that he intends to license it through WNC LogicLab. The copyright attribution is `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab`.
+The owner further confirms that KurtusCobain is his GitHub account, that he owns the StateMemory code, and that he licenses it through WNC LogicLab (`Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab`) under PolyForm Noncommercial 1.0.0.
 
 ## 3. What is known — and what is NOT known
 
@@ -51,18 +45,12 @@ The owner further confirms (SM-OWNER-LICENSE-01, Dec 7, 2026) that KurtusCobain 
 
 This is a disclosure and attribution question for the owner and the Chief of Staff — not a finding of third-party ownership, and not a finding that any specific code is or is not AI-generated.
 
-## 4. Disclosure (finalized for the release candidate)
+## 4. Disclosure summary
 
-> **Development note.** StateMemory 2.0.0-alpha.0 was developed under a single GitHub account (KurtusCobain). The owner confirms StateMemory was developed with AI assistance under his direction. Two commits in the history carry Antigravity assignment labels (`c02e6348…`, `25509903…`, December 7, 2026); the commit record does not state whether the code in those commits was written by the account holder or by an AI agent operating under that account, and no co-authorship is recorded. The owner confirms he owns the StateMemory code and licenses it through WNC LogicLab under PolyForm Noncommercial 1.0.0, with separate commercial licensing rights reserved.
+> **Development note.** StateMemory 2.0.0-alpha.0 was developed under a single GitHub account (KurtusCobain). The owner confirms StateMemory was developed with AI assistance under his direction. Two commits in the private development history carry Antigravity assignment labels; the commit record does not state whether the code in those commits was written by the account holder or by an AI agent operating under that account, and no co-authorship is recorded. The owner confirms he owns the StateMemory code and licenses it through WNC LogicLab under PolyForm Noncommercial 1.0.0, with separate commercial licensing rights reserved.
 
 ## 5. What this document does not do
 
-- It does not claim AI wrote any specific StateMemory code. No source says so.
-- It does not claim AI did not write any specific StateMemory code. No source says so either.
-- It does not change the frozen candidate, its history, or any commit. The frozen candidate (`82fddf09…` / tree `c0ef5c7f…`) is not modified by this document.
-- It does not authorize distribution, publication, or release. That remains a separate owner gate, requiring independent Chief review and explicit owner approval.
-- It does not import attribution from another product. The AIProgram `LICENSE` naming "Austin Alan Bercaw-Bond" is a different product and does not establish StateMemory's copyright holder or its AI-assistance position; StateMemory's holder line is confirmed by the owner's own decision for StateMemory.
-
----
-
-*End of disclosure. Prepared Dec 7, 2026 by Spark, Director of Operations & Intelligence. Publication requires independent Chief review and explicit owner approval.*
+- It does not claim AI wrote any specific StateMemory code.
+- It does not claim AI did not write any specific StateMemory code.
+- It does not change copyright ownership (`Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab`) or licensing under PolyForm Noncommercial 1.0.0 (`THIRD-PARTY-NOTICES.md` governs third-party components).

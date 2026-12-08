@@ -1,15 +1,10 @@
 # StateMemory — License Status
 
-**Status: release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a public release. Publication requires independent Chief review and explicit owner approval. No public repository has been created.**
+**Status: source-only, source-available Developer Preview (`2.0.0-alpha.0`) under PolyForm Noncommercial 1.0.0. Not open source.**
 
-**Date:** December 7, 2026
-**Prepared by:** Spark, Director of Operations & Intelligence (preparation only)
-**Authority:** Owner licensing decision SM-OWNER-LICENSE-01 (Dec 7, 2026) and release-preparation approval SM-CHIEF-RELEASE-PREP-02 (Dec 7, 2026), under SM-OWNER-RELEASE-PREP-02 — owner selected Option C, PolyForm Noncommercial 1.0.0, for StateMemory.
-
-**Product:** StateMemory 2.0.0-alpha.0 (Developer Preview)
-**Release-preparation candidate:** `KurtusCobain/logiclab-statememory`, branch `release-prep/developer-preview-2.0.0-alpha.0`, from the frozen baseline `candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree `c0ef5c7ff547711288af48b0fe8753340e942b57`. The exact release-candidate commit and tree are recorded in the release-readiness record; the frozen baseline is never modified.
-**First-party license:** PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE).
-**Copyright attribution:** `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab` — **CONFIRMED** by SM-CHIEF-RELEASE-PREP-02 (Dec 7, 2026).
+**Product:** StateMemory 2.0.0-alpha.0 (Developer Preview — source-only distribution)  
+**First-party license:** PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE) (`license = "PolyForm-Noncommercial-1.0.0"` in `v2/Cargo.toml`, with `publish = false`).  
+**Copyright attribution:** `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab`.
 
 ## Evidence labels
 
@@ -55,7 +50,7 @@ All commercial licensing rights in StateMemory are **reserved** to the licensor.
 
 ## Where commercial licensing is handled
 
-**Commercial inquiries: wnclogiclab@gmail.com.** (Confirmed — SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026.) A commercial license is a separately agreed written license; an inquiry is not a license, and no rights are granted by asking. **No pricing is established.** No price, fee schedule, discount, or payment term is stated here or anywhere else in the StateMemory release documents. Any price would be set by the owner at the time a commercial license is negotiated. See [COMMERCIAL_LICENSING.md](COMMERCIAL_LICENSING.md).
+**Commercial inquiries: wnclogiclab@gmail.com.** A commercial license is a separately agreed written license; an inquiry is not a license, and no rights are granted by asking. **No pricing is established.** No price, fee schedule, discount, or payment term is stated here or anywhere else in the StateMemory release documents. Any price would be set by the owner at the time a commercial license is negotiated. See [COMMERCIAL_LICENSING.md](COMMERCIAL_LICENSING.md).
 
 ## What this license does not cover
 
@@ -66,10 +61,11 @@ All commercial licensing rights in StateMemory are **reserved** to the licensor.
 
 ## Distribution model (for context)
 
-StateMemory follows the same distribution model as B.E.A.R., WNC LogicLab's other source-available product: the private development repository and its history are preserved, and the public repository contains only reviewed, privacy-screened, authorized source files under PolyForm Noncommercial 1.0.0. The proposed public repository for StateMemory is under the `WNCLogicLab-Systems-and-Software` GitHub organization; the exact repository name and the publication itself are separate owner decisions and are **not** authorized by this document. Publication requires independent Chief review and explicit owner approval.
+StateMemory follows the same distribution model as B.E.A.R., WNC LogicLab's other source-available product: the private development repository and its history remain private, and the public distribution contains only reviewed, privacy-screened source files under PolyForm Noncommercial 1.0.0. Any locally built qualification binary is distinct from the source-only distribution.
 
 ## License-text verification
 
-- The [LICENSE](LICENSE) body is **Verified** byte-identical to the B.E.A.R. public-repo `LICENSE` (fetched read-only via GitHub API, Dec 7, 2026) and word-for-word identical to the canonical PolyForm Noncommercial 1.0.0 text at `https://polyformproject.org/licenses/noncommercial/1.0.0` (fetched Dec 7, 2026; line-wrapping differs, wording does not).
-- The copyright attribution line is **CONFIRMED** (SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026).
-- The commercial-licensing contact is **CONFIRMED**: wnclogiclab@gmail.com (SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026).
+- The root [LICENSE](LICENSE) matches the canonical PolyForm Noncommercial 1.0.0 text (`https://polyformproject.org/licenses/noncommercial/1.0.0`).
+- `v2/Cargo.toml` carries `license = "PolyForm-Noncommercial-1.0.0"` with `publish = false`.
+- Copyright attribution: `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab`.
+- Commercial-licensing contact: `wnclogiclab@gmail.com`.

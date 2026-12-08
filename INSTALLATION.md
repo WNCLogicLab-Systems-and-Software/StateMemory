@@ -1,14 +1,12 @@
 # StateMemory — Installation Guide
 
-> **Release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a public release. Publication requires independent Chief review and explicit owner approval.**
+> **StateMemory 2.0.0-alpha.0 — Source-Only Developer Preview.** Source-available under PolyForm Noncommercial 1.0.0 — **not** OSI-approved open source. Not a production release and not general availability (GA). The live engine is the Rust `v2/` daemon/CLI binary `statememoryd`, built from source; the frozen Python `src/statememory/` + `tests/` is a regression oracle, not the live engine.
 
-> StateMemory 2.0.0-alpha.0 — Developer Preview. Release-preparation candidate: `KurtusCobain/logiclab-statememory`, branch `release-prep/developer-preview-2.0.0-alpha.0`, from the frozen baseline `candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree `c0ef5c7ff547711288af48b0fe8753340e942b57`. The exact release-candidate commit and tree are recorded in the release-readiness record. The live engine is the Rust `v2/` daemon/CLI binary `statememoryd`. The frozen Python `src/statememory/` + `tests/` is a regression oracle, not the live engine.
-
-**Evidence labels:** **Verified** = checked first-hand from the candidate source via the GitHub API (exact command/flag text, default paths, or a supplied verification record). **Attested but unverified** = stated in the supplied transition package, not independently re-checked here. **Unverified** = checked and not established — do not act on it as fact. **No access** = a surface that could not be reached.
+**Evidence labels:** **Verified** = checked against candidate source or a recorded verification run. **Attested but unverified** = stated in a prior qualification record, not independently re-checked here. **Unverified** = checked and not established — do not act on it as fact. **No access** = a surface that could not be reached.
 
 **Product promise:** "Know what changed since your project last worked." StateMemory is observation-only: it records bounded evidence about your computer, development environment, projects, runtimes, and toolchains. It does not repair anything, manage packages, or take actions on your behalf.
 
-> **Important — read before you start:** the final-package smoke test is **NOT_RUN** (Attested — REL-01). Every step in this guide is verified against candidate *source*, not against a shipped binary. If anything below disagrees with the binary you run, stop and report it through the channel that supplied you this preview.
+> **Important — source-only distribution:** no prebuilt downloadable binary is distributed. Build `statememoryd` locally from this source tree (see §2), distinguish locally built qualification binaries from the source distribution, and review [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) before relying on any step. If anything below disagrees with the binary you build, stop and report it through the channel that supplied you this preview.
 
 ---
 
@@ -28,10 +26,16 @@
 
 ## 2. Prerequisites
 
-- A non-root Linux user account (Verified).
-- `git` installed (Verified).
-- A Rust-built `statememoryd` binary for the exact candidate above. **PENDING — no distribution package exists yet (Unverified):** no distribution package, download location, or final-package checksum exists. The packaging step (build from the verified candidate with `cargo build --manifest-path v2/Cargo.toml --release --locked` in an isolated authorized checkout, recording toolchain, architecture, lockfile, and binary SHA-256) is **not started** (Attested — transition package 08-RELEASE-ACCEPTANCE.md). **Do not download StateMemory from any URL, registry, or third party** — there is no authorized source yet. This step will be filled in only when the exact release package exists and its smoke test has passed.
-- Optional: Obsidian, if you want the Obsidian vault views; optional: Ollama on loopback, if you want local-AI evidence. Neither is required for core observation, and core needs no remote AI account (Verified).
+- A non-root Linux user account.
+- `git` installed.
+- Rust toolchain (`rustc` / `cargo` >= 1.80) to build the `statememoryd` binary from source:
+
+```bash
+cargo build --manifest-path v2/Cargo.toml --release --locked
+```
+
+**Source-only distribution:** no downloadable prebuilt binary is distributed for StateMemory 2.0.0-alpha.0. Do not download binaries from unverified URLs, registries, or third parties. Any locally built binary (including a locally built qualification binary) is distinct from the source distribution; see [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) for qualification status.
+- Optional: Obsidian, if you want the Obsidian vault views; optional: Ollama on loopback, if you want local-AI evidence. Neither is required for core observation, and core needs no remote AI account.
 
 ## 3. Before you install — check your environment
 
@@ -42,8 +46,6 @@ statememoryd preflight [--prefix PATH] [--config PATH] [--unit-dir PATH] [--form
 ```
 
 If preflight reports `unsupported_root` or `unsupported_environment`, stop — do not work around it. Fix the cause (run as a non-root user; install `git`; use Linux) and re-run preflight.
-
-**Unverified:** the exact rendered text output of `preflight` on a real host has not been captured from the final packaged binary; the final-package smoke test is still owed (REL-01).
 
 ## 4. Install
 
@@ -56,14 +58,14 @@ statememoryd install [--binary PATH] [--prefix PATH] [--config PATH] [--database
   [--no-obsidian] [--no-systemd] [--init-db] [--dry-run] [--format json|text]
 ```
 
-What install does (Verified — transition package INSTALLATION_PROVISIONING_05 §2, step 1):
+What `install` does:
 
 1. Refuses root.
 2. Runs preflight path/symlink/isolation validation and cleans stale `.statememory-install-stage-*` staging directories.
 3. Verifies the staged binary via `<staged> version`.
 4. Installs to `<prefix>/libexec/logiclab-statememory/statememoryd` (mode `0o700`) and creates the launcher symlink `<prefix>/bin/statememoryd`. Default prefix is `~/.local` (Verified — candidate `v2/src/install.rs` `default_prefix`), so the default install lands at `~/.local/libexec/logiclab-statememory/statememoryd` with a launcher at `~/.local/bin/statememoryd`.
 5. Initializes private config (`0o700` directory / `0o600` file) with Core-only defaults (`["core"]`, `first_run_notice_acknowledged: false`). Default config path is `~/.config/logiclab/statememory/config.json` (or `$XDG_CONFIG_HOME/logiclab/statememory/config.json`); default database is `~/.local/state/logiclab/statememory/statememory.db` (or under `$XDG_STATE_HOME`) (Verified — candidate `v2/src/config.rs`).
-6. Optionally creates user systemd units — **created disabled and not started** (`enabled: false`, `started: false`). The installer never enables or starts units automatically (Verified — candidate `v2/README.md`). Note: the reference unit files under `systemd/` are **not** shipped in this preview export — they contain a workstation path and are held pending a neutral-path rewrite. The installer creates the units at install time; see §6.
+6. Optionally creates user systemd units — **created disabled and not started** (`enabled: false`, `started: false`). The installer never enables or starts units automatically, and generates the units dynamically at install time; see §6.
 7. Optionally provisions a vault (`--vault`, `--no-obsidian`).
 
 Defaults you do not need to pass: `--interval-minutes` defaults to 15 (Verified — candidate `v2/src/cli.rs`); the timer uses `OnUnitInactiveSec=15min` (Verified — candidate `v2/src/systemd.rs`).
@@ -103,9 +105,7 @@ statememoryd computer-map --format text
 - `statememoryd history [--database PATH] [--config PATH] [--profile LIST] (--summary | --events [--since RFC3339] [--until RFC3339] [--limit N] [--project NAME] [--include-global-context]) [--format json|text]`
 - `statememoryd doctor [--database PATH] [--config PATH [--profile LIST]] [--format json|text]`
 
-**Dry run first (Verified):** `statememoryd install --dry-run` and `statememoryd service <action> --dry-run` are supported. Use them before changing anything.
-
-**Unverified:** the exact rendered output of each command above from the final packaged binary (as opposed to the candidate source text) — the final-package smoke test is still owed (REL-01). The `statememoryd --help` / `help` output text itself was verified only as the `usage()` string in candidate source, not by running a built binary.
+**Dry run first:** `statememoryd install --dry-run` and `statememoryd service <action> --dry-run` are supported. Use them before changing anything. See [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) for qualification scope and pending smoke-test disclosures.
 
 ## 5. First-run consent — nothing is collected until you say so
 
@@ -114,7 +114,7 @@ statememoryd computer-map --format text
 - Empty collection is supported: setting `"profiles": []` halts all collection (Verified — candidate `v2/src/config.rs` disclosure text).
 - Observation consent is **not** export consent. Producing bounded AI-readable context requires a separate explicit authorization per export (`statememoryd ai-context --project NAME --authorize-export`) (Verified — candidate `v2/src/cli.rs`).
 - There is **no automatic expiry** of retained evidence. The database retains historical observations across profile changes and after a profile is disabled, until explicitly removed. Disabling a profile stops future collection; its retained evidence is hidden from ordinary outputs, not deleted. (Verified — candidate `v2/src/config.rs` disclosure text.)
-- Human-authored and human-modified notes are **preserved** even by authorized purge operations. If privacy revocation reports a preserved human-file conflict, inspect and handle that specific file yourself. (Verified — transition package INSTALLATION_PROVISIONING_05 §4.)
+- Human-authored and human-modified notes are **preserved** even by authorized purge operations. If privacy revocation reports a preserved human-file conflict, inspect and handle that specific file yourself.
 
 ## 6. Service and timer setup
 
@@ -132,7 +132,7 @@ Unit names (Verified — candidate top-level `README.md` and `v2/src/systemd.rs`
 - `logiclab-statememory-scan.service` — periodic command; its `ExecStart` invokes `statememoryd reconcile` (the historical `scan` name is retained for compatibility).
 - `logiclab-statememory-scan.timer` — fires every 15 minutes by default (`OnActiveSec=1min`, `OnUnitInactiveSec=15min`).
 
-The installer creates these units at install time (see §4, step 6). The reference unit files under `systemd/` are not shipped in this preview export — they contain a workstation path and are held pending a neutral-path rewrite. If the units are absent after install, run standalone (below) and report it.
+The installer creates these units dynamically at install time (see §4, step 6). If user systemd is unavailable or you prefer standalone mode, run `statememoryd reconcile` / `observe` directly.
 
 Check status with the tools you already know (Verified — candidate top-level `README.md`):
 
@@ -168,10 +168,10 @@ After install and first start, confirm all of the following. Anything that fails
 6. `statememoryd reconcile` completes and publishes `current-v1.json` (compatibility) and `current-v2.json` (normalized evidence) under `~/.local/state/logiclab/statememory/export/` (Verified — candidate top-level `README.md`).
 7. `statememoryd computer-map --format text` renders without error (Verified — candidate `v2/README.md`).
 
-### What is still owed before this guide can be called final (REL-01 / REL-02)
+### Qualification scope notes (REL-01 / REL-02)
 
-- **REL-01 — final binary differs from the real-host-qualified binary (Attested).** The real-host-qualified binary SHA-256 is `4dcfafb4f23bd15e03484d7b8f8393302483fda254bc67e59122c21a69ad5ec7`; the post-Projects.base-fix release binary SHA-256 is `02d4dd5479c6de4c01221138097111b6ed048663d9366e24676d76d7e6867849`. **Do not claim identical binaries.** The final-package smoke test is **NOT_RUN** for the final distribution package. Until it runs against the exact packaged bytes, this guide's steps are verified against candidate *source*, not against the shipped binary.
-- **REL-02 — limited host/duration evidence (Attested).** Qualification evidence is Kubuntu/ext4, non-root, limited duration only. There is no GA or cross-distro guarantee. Other Linux distributions, filesystems, or desktop environments are **Unverified** — they may work, but nothing in the record establishes that they do.
+- **REL-01 — locally built binaries differ across builds:** the earlier real-host-qualified binary and post-fix release binary are distinct prior build identities. Any locally built qualification binary is distinct from the source distribution and covers only the exact recorded build identity and test scope.
+- **REL-02 — limited host/duration evidence:** qualification evidence is Kubuntu/ext4, non-root, limited duration only. There is no GA or cross-distro guarantee. Other Linux distributions, filesystems, or desktop environments are **Unverified**.
 
 ## 8. Rollback
 
@@ -181,14 +181,12 @@ If a new install misbehaves, roll back to the previous installed binary and unit
 statememoryd rollback [--prefix PATH] [--unit-dir PATH] [--format json|text]
 ```
 
-Rollback behavior (Verified — transition package INSTALLATION_PROVISIONING_05 §4):
+Rollback behavior:
 
 - Installing a new binary snapshots the previous one under `.rollback/` (previous binary, unit backups at `0o600`, SHA-256 `rollback-manifest.json` including `absent_units` / `units_tracked`).
 - Rollback validates every rollback binary and unit backup **before** mutating any installed artifact.
 - Re-running `install` with an identical binary digest skips rewriting the binary and identical unit files, and preserves existing `config.json` and SQLite history. On failure it never deletes pre-existing binaries, launchers, units, configuration, or database history.
 - Deliberate manual privacy revocations survive subsequent manual rollbacks. Rolling back does **not** undo a privacy revocation.
-
-**Unverified:** rollback has not been exercised against the final packaged binary (REL-01 smoke test).
 
 ## 9. Uninstall
 
@@ -212,24 +210,21 @@ statememoryd uninstall [--prefix PATH] [--config PATH] [--database PATH] \
 - Even when authorized, human-authored and human-modified notes are preserved; `--purge-data --dry-run` previews exactly which managed files under the generated root would be removed alongside preserved human/unmanaged entries. **Always run `--dry-run` first and read the preview.**
 - A separate destructive command exists for database/generated data: `statememoryd purge --confirm-purge statememory [--database PATH] [--generated-root PATH]` (Verified — candidate `v2/src/cli.rs` `usage()`). It requires the literal token `statememory` (or `all`). **Unverified:** whether `--confirm-purge all` is a supported, intended value for end users — the source accepts it, but no user-facing guidance for it was found; treat `statememory` as the only documented value and do not use `all` without owner confirmation.
 
-**Unverified:** default uninstall preserving history/human notes has not been exercised against the final packaged binary (REL-01 smoke test).
-
 ## 10. What is NOT supported
 
-- Windows, macOS, or any non-Linux OS (Verified).
-- Running as root or under `sudo` (Verified — refused).
-- Installing without `git` (Verified — rejected by preflight).
-- Automatic repair, package management, or any action on your behalf — StateMemory is observation-only (Verified).
-- Automatic diagnostic accuracy: diagnostics are evidence groups with `causation: not-inferred`, never a ranked cause (Verified — candidate `v2/README.md`).
-- Using the frozen Python V1 copy as the live engine — it is a regression oracle only (Verified — candidate `v2/README.md`).
-- Reconstructing an install from the privacy-screened source export: the authoritative checkout is the release-preparation branch `release-prep/developer-preview-2.0.0-alpha.0` (from the frozen baseline `candidate/assignment-07` at commit `82fddf09…`), not the export (Verified).
+- Windows, macOS, or any non-Linux OS.
+- Running as root or under `sudo` (explicitly refused).
+- Installing without `git` (rejected by `preflight`).
+- Automatic repair, package management, or any action on your behalf — StateMemory is observation-only.
+- Automatic diagnostic accuracy: diagnostics are evidence groups with `causation: not-inferred`, never a ranked cause.
+- Using the frozen Python V1 copy as the live engine — it is a regression oracle only.
 
 ## 11. Security reporting
 
-**Intended route: GitHub private vulnerability reporting on the public repository (approved in principle — SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026). This route is not yet live, and must not be treated as available until it is verified.** The public repository does not exist yet, and private vulnerability reporting can only be enabled and verified when the repository is created. Until the route is live, report a suspected security issue to the party who supplied you this preview, through the channel they gave you, and do not post it publicly. See [SECURITY.md](SECURITY.md). Do not invent a route, and do not use another product's route for StateMemory.
+**Intended route: GitHub private vulnerability reporting on the public repository — not yet live until enabled and verified.** Until the route is enabled and verified, report a suspected security issue privately to the party who supplied you this preview, through the channel they gave you, and do not post it publicly. See [SECURITY.md](SECURITY.md). Do not invent an unverified route.
 
 ## 12. License
 
-StateMemory is source-available under **PolyForm Noncommercial 1.0.0** (owner decision SM-OWNER-LICENSE-01, Dec 7, 2026) — **not** OSI open source. Commercial use requires a separately agreed grant. The license text controls permitted purposes.
+StateMemory is source-available under **PolyForm Noncommercial 1.0.0** — **not** OSI open source (`license = "PolyForm-Noncommercial-1.0.0"` in `v2/Cargo.toml`, `publish = false`). Commercial use requires a separately agreed grant. The license text controls permitted purposes.
 
-*Release-preparation candidate — Dec 7, 2026. Publication requires independent Chief review and explicit owner approval.*
+*StateMemory 2.0.0-alpha.0 — Source-Only Developer Preview.*

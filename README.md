@@ -1,19 +1,19 @@
 # StateMemory
 
-> **Release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a public release. Publication requires independent Chief review and explicit owner approval.**
+> **StateMemory 2.0.0-alpha.0 — Controlled Developer Preview (Source-Only Distribution).** Not a production release and not general availability (GA). Source-available under PolyForm Noncommercial 1.0.0 — **not** OSI-approved open source.
 
 > *Know what changed since your project last worked.*
 
 StateMemory is a local, observation-only development-intelligence tool from WNC LogicLab. It records bounded evidence about your computer, development environment, projects, runtimes, and toolchains, so that when a project that used to work stops working, you can see what changed around the failure. It does not repair anything, manage packages, or take any action on your behalf.
 
-**Source-available Developer Preview — version 2.0.0-alpha.0.** This is a controlled Developer Preview, not a production release and not general availability (GA). General availability is not ready. Project-owned material is source-available under [PolyForm Noncommercial 1.0.0](LICENSE) — **not** OSI-approved open source. Commercial use requires a separately agreed grant. The license text controls permitted purposes.
+**Source-only Developer Preview — version 2.0.0-alpha.0.** This is a controlled Developer Preview distributed strictly as **source-available source code** under [PolyForm Noncommercial 1.0.0](LICENSE) — **not** OSI-approved open source. No prebuilt downloadable binary is released. Commercial use requires a separately agreed grant. The license text controls permitted purposes.
 
 ## What it is
 
-- **Observation only.** StateMemory records bounded structural evidence — runtime/tool identity and versions, project identity and Git state, descriptor fingerprints (name, size, SHA-256 — file contents are never published), and bounded hardware/OS/service/device facts. It never infers a cause: every diagnostic report states `causation: not-inferred`. (Verified — candidate `v2/README.md`.)
-- **Local only.** All evidence lives in a local SQLite database on your own machine (`~/.local/state/logiclab/statememory/statememory.db` by default). No remote AI account is needed for core observation, and core observation needs no network service. (Verified — candidate `v2/src/config.rs`; transition package 02-CAPABILITY-INVENTORY.md.)
-- **Consent-gated.** Fresh installs default to the Core profile only, with nothing collected until you acknowledge the privacy notice. Expanding scope requires explicit consent, and producing an AI-readable context export requires a separate explicit authorization per export — observation consent is not export consent. (Verified — candidate `v2/src/config.rs`, `v2/src/cli.rs`.)
-- **Your files stay yours.** Human-authored notes and human-modified files are preserved by generation, cleanup, and purge. Generated views under `Generated/` are rebuildable projections; deleting a generated view does not delete history. (Verified — candidate top-level `README.md`.)
+- **Observation only.** StateMemory records bounded structural evidence — runtime/tool identity and versions, project identity and Git state, descriptor fingerprints (name, size, SHA-256 — file contents are never published), and bounded hardware/OS/service/device facts. It never infers a cause: every diagnostic report states `causation: not-inferred`.
+- **Local only.** All evidence lives in a local SQLite database on your own machine (`~/.local/state/logiclab/statememory/statememory.db` by default). No remote AI account is needed for core observation, and core observation needs no network service.
+- **Consent-gated.** Fresh installs default to the Core profile only, with nothing collected until you acknowledge the privacy notice. Expanding scope requires explicit consent, and producing an AI-readable context export requires a separate explicit authorization per export — observation consent is not export consent.
+- **Your files stay yours.** Human-authored notes and human-modified files are preserved by generation, cleanup, and purge. Generated views under `Generated/` are rebuildable projections; deleting a generated view does not delete history.
 
 ## What it is not
 
@@ -31,7 +31,7 @@ StateMemory is a local, observation-only development-intelligence tool from WNC 
 | Operating system | Non-root Linux only (Verified) |
 | User | Ordinary non-root user; root (`UID 0` / `sudo`) is refused by install, setup, service, rollback, uninstall, and the install wrapper (Verified) |
 | Required tool | `git` must be present; missing `git` or a non-Linux OS is rejected cleanly by `preflight` (Verified) |
-| User systemd | Optional. Full service/timer operation when user systemd is available; standalone/headless/container Linux works via direct `reconcile` / `observe` (Verified). The installer creates the units at install time; the reference unit files are not shipped in this preview export (see INSTALLATION.md §6). |
+| User systemd | Optional. Full service/timer operation when user systemd is available; standalone/headless/container Linux works via direct `reconcile` / `observe`. The installer generates the units at install time (see [INSTALLATION.md](INSTALLATION.md) §6). |
 | Obsidian | Optional. Works with or without Obsidian; `--no-obsidian` gives plain Markdown/`.base`/`.canvas` views without `.obsidian/` (Verified) |
 | Windows / macOS | **Not supported. Not in scope.** (Verified) |
 | Fleet correlation, automatic repairs | **Not in scope** (Verified) |
@@ -40,7 +40,7 @@ Qualification evidence covers Kubuntu/ext4, non-root, limited duration only. Oth
 
 ## Quickstart
 
-**Status: pending — no distribution package exists yet.** There is currently no authorized download location, distribution package, or final-package checksum for StateMemory 2.0.0-alpha.0 (Unverified — packaging not started). Do not download StateMemory from any URL, registry, or third party — there is no authorized source yet. The steps below describe the intended first run once a verified package exists; they are verified against candidate *source*, not against a shipped binary, because the final-package smoke test has not run (see [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md)).
+**Source-only distribution — build from source.** StateMemory 2.0.0-alpha.0 is distributed as source only; no downloadable prebuilt binary is published. Do not download binaries from unverified URLs, registries, or third parties. Build `statememoryd` from this source tree using `cargo build --manifest-path v2/Cargo.toml --release --locked` (see [INSTALLATION.md](INSTALLATION.md)), distinguish any locally built qualification binary from the source distribution, and review [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md).
 
 ```bash
 # 1. Check your environment first
@@ -86,20 +86,18 @@ Privacy details — what is collected, what is never collected, consent vs. expo
 
 ## Known limitations (summary)
 
-- **SM07-F04 (Attested):** Obsidian serialization can change the raw bytes of generated `.canvas`/`.base` files; the manifest preserves the view, but structural updates may stall. A documented workaround exists; see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Owner-accepted for Developer Preview.
-- **Final-package smoke test NOT_RUN (Attested):** the binary qualified on the real host is not byte-identical to the binary that would ship. Every install/verification step is verified against candidate source, not shipped bytes, until the smoke test passes.
-- **Limited host evidence (Attested):** Kubuntu/ext4, non-root, limited duration only. No GA or cross-distro guarantee.
-- **Restore boundary (Attested):** online replacement of a live database is not supported; stop/quiesce first and restore to a separate file.
-- **No pricing.** There is no price for this preview. Do not quote one. (Verified — transition package 08-RELEASE-ACCEPTANCE.md.)
+- **SM07-F04:** Obsidian serialization can change the raw bytes of generated `.canvas`/`.base` files; the manifest preserves the view, but structural updates may stall. A documented workaround exists; see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+- **Source-only distribution / qualification boundary:** no downloadable binary is distributed; locally built qualification binaries are distinct from the source distribution, and final qualification results remain governed by [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md).
+- **Limited host evidence:** Kubuntu/ext4, non-root, limited duration only. No GA or cross-distro guarantee.
+- **Restore boundary:** online replacement of a live database is not supported; stop/quiesce first and restore to a separate file.
+- **No pricing.** There is no price for this preview. Do not quote one.
 
 Full list: [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 ## License and contact
 
-Project-owned material is source-available under [PolyForm Noncommercial 1.0.0](LICENSE), not OSI-approved open source. The license text controls permitted purposes. Separate commercial licensing is available only by a separately agreed grant. Third-party components retain their own terms; required notices are carried in the distribution's notices file.
+Project-owned material is source-available under [PolyForm Noncommercial 1.0.0](LICENSE), not OSI-approved open source. The license text controls permitted purposes. Separate commercial licensing is available only by a separately agreed grant. Third-party components retain their own terms; required notices are carried in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-StateMemory is a WNC LogicLab product. **Commercial inquiries: wnclogiclab@gmail.com** (confirmed — SM-CHIEF-RELEASE-PREP-02, Dec 7, 2026). Report security issues privately using [SECURITY.md](SECURITY.md); do not post them publicly.
+StateMemory is a WNC LogicLab product. `Copyright (c) 2026 Austin Alan Bercaw-Bond, licensed through WNC LogicLab`. **Commercial inquiries: wnclogiclab@gmail.com.** Report security issues privately using [SECURITY.md](SECURITY.md); do not post them publicly.
 
-**Candidate identity (Verified):** release-preparation branch `release-prep/developer-preview-2.0.0-alpha.0` in `KurtusCobain/logiclab-statememory`, from the frozen baseline `candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree `c0ef5c7ff547711288af48b0fe8753340e942b57`, version `2.0.0-alpha.0`. The exact release-candidate commit and tree are recorded in the release-readiness record.
-
-*Release-preparation candidate — Dec 7, 2026. Publication requires independent Chief review and explicit owner approval.*
+*StateMemory 2.0.0-alpha.0 — Source-Only Developer Preview.*
