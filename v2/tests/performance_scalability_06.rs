@@ -39,6 +39,23 @@ fn isolated_cmd(bin: &Path, root: &Path) -> Command {
         .env("XDG_DATA_HOME", &data_dir)
         .env("XDG_STATE_HOME", &state_dir)
         .env("XDG_RUNTIME_DIR", &rt_dir)
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        .env_remove("MISE_SHELL")
+        .env_remove("__MISE_DIFF")
+        .env_remove("__MISE_SESSION")
+        .env_remove("__MISE_ORIG_PATH")
+        .env_remove("__MISE_ZSH_ACTIVATE_ENV")
+        .env_remove("__MISE_ZSH_ACTIVATE_PATH")
+        .env_remove("__MISE_ZSH_PRECMD_RUN")
+        .env_remove("MISE_CONFIG_DIR")
+        .env_remove("MISE_GLOBAL_CONFIG_FILE")
+        .env_remove("MISE_DATA_DIR")
+        .env("MISE_AUTO_INSTALL", "false")
+        .env("MISE_NOT_FOUND_AUTO_INSTALL", "false")
+        .env("MISE_YES", "false")
         .env("STATEMEMORY_DEV", "1")
         .env("STATEMEMORY_ISOLATED", "1");
     cmd
