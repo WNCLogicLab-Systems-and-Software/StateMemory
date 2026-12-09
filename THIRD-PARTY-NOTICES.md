@@ -1,41 +1,27 @@
 # Third-Party Notices — StateMemory 2.0.0-alpha.0 (Developer Preview)
 
-**Status: release-preparation candidate — branch `release-prep/developer-preview-2.0.0-alpha.0`. Not a public release. Publication requires independent Chief review and explicit owner approval.**
+**Status: Developer Preview — version 2.0.0-alpha.0.**
 
 This file lists the third-party software included in the StateMemory Developer
 Preview distribution and the license terms that apply to each component. It covers
 **only third-party components**. The first-party StateMemory software is licensed
 separately: StateMemory is **source-available under the PolyForm Noncommercial
-License 1.0.0** (owner licensing decision SM-OWNER-LICENSE-01, December 7, 2026).
+License 1.0.0**.
 StateMemory is **not OSI open source**. See the distribution's `LICENSE` file for
 the first-party terms; this file does not restate them.
 
-Release-preparation candidate: `KurtusCobain/logiclab-statememory`, branch
-`release-prep/developer-preview-2.0.0-alpha.0`, from the frozen baseline
-`candidate/assignment-07`, commit `82fddf0920977929c65a215fd0b48b04b6ee8327`, tree
-`c0ef5c7ff547711288af48b0fe8753340e942b57`, version 2.0.0-alpha.0.
-Dependency set: the 51 crates pinned in `v2/Cargo.lock` (lock version 3) at that
-commit, plus the bundled SQLite amalgamation (see Part 3). The exact release-candidate
-commit and tree are recorded in the release-readiness record.
+Dependency set: the 51 crates pinned in `v2/Cargo.lock` (lock version 3), plus the bundled SQLite amalgamation (see Part 3).
 
 ## How to read this file
 
-- **License** is the license expression exactly as declared for the locked version
-  on crates.io, re-verified against the crates.io API for every crate (see
-  `03_Notices_Verification.md`). Where a license expression offers a choice
-  (`OR`), the distributor's election is recorded in the entry or in
-  "License elections" below.
+- **License** is the license expression declared for the exact locked version on crates.io. Where a license expression offers a choice (`OR`), the distributor's election is recorded in the entry or in "License elections" below.
 - **Copyright** gives the copyright-holder line exactly as it appears in the
   license file shipped inside the published crate for that exact version. Where
   no copyright-holder line exists in the published crate's license files, the
   entry says so plainly — no copyright line has been invented. In those cases the
   crate's `Cargo.toml` authors are noted as a pointer only; authors are not a
   copyright line.
-- **Class** records the crate's role in this build: `runtime` (linked into the
-  Linux binary, or platform-gated as noted), `build-only` (used only by a build
-  script), or `proc-macro` (runs at compile time only). All 51 crates are listed
-  whether or not their code ends up in the binary, because a source distribution
-  ships all of them verbatim.
+- **Class** records the crate's role in this build: `runtime` (linked into the Linux binary, or platform-gated as noted), `build-only` (used only by a build script), or `proc-macro` (runs at compile time only). All 51 locked dependencies are listed, whether or not their code ends up in the binary. This inventory does not imply that dependency source archives are included in the source-only distribution.
 - License texts are reproduced **once each** in Part 2. The MIT text is reproduced
   verbatim as published in `ahash` 0.8.12; the text is the same standard MIT text
   in every MIT-licensed crate in this inventory except for the copyright line,
@@ -950,11 +936,7 @@ question arises for the Linux build.
 
 # Part 4 — Verification status
 
-- **License strings: Verified for 51 of 51 crates.** Each crate's license string
-  was re-checked against the crates.io API for the exact locked version on
-  December 7, 2026, and matched the prep/02 audit exactly (51 matched, 0
-  discrepancies). Method and raw evidence are recorded in
-  `03_Notices_Verification.md`.
+- **License strings: Verified for 51 of 51 crates.** Each crate's license string was re-checked against the crates.io API for the exact locked version on December 7, 2026 (51 matched, 0 discrepancies).
 - **Copyright-holder lines: resolved for 39 of 51 entries; unverified for
   12 entries.** The 12 unverified entries are: fastrand 2.5.0, itoa 1.0.18, once_cell 1.21.4, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.151, syn 2.0.119, syn 3.0.6, zmij 1.0.23.
   In each of those crates the published `LICENSE-MIT` file contains the bare MIT
