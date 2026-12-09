@@ -74,7 +74,7 @@ The 02D privacy acceptance was **ACCEPTED_WITH_DOCUMENTED_LIMITATIONS** — a bo
 
 ### 2.1 Locally built qualification binaries vs. source-only distribution — REL-01
 
-**Status: Pending / Controlled Qualification.** StateMemory 2.0.0-alpha.0 is distributed strictly as **source only** under PolyForm Noncommercial 1.0.0; no prebuilt downloadable binary is distributed. Any locally built qualification binary (`statememoryd`) compiled from this source tree is a distinct binary identity from prior qualified binaries (`4dcfafb4…` and `02d4dd54…`) and from the source distribution itself. Do not claim pending smoke-test results have passed unless explicitly recorded in the release qualification receipts.
+**Status: Completed with owner-approved qualification limitations.** StateMemory 2.0.0-alpha.0 is distributed strictly as **source only** under PolyForm Noncommercial 1.0.0; no prebuilt downloadable binary is distributed. Any locally built qualification binary (`statememoryd`) compiled from this source tree is a distinct binary identity from prior qualified binaries (`4dcfafb4…` and `02d4dd54…`) and from the source distribution itself. Final operational qualification recorded 14 passed stages and three owner-accepted limited stages. The qualified local binary SHA-256 was `462cd2fc7b05006b2191dbbb233cb17ea8df77e0f9a02e1ae88eeece41b400e0`. Subsequent documentation-only corrections require an evidence bridge rather than a new native test campaign.
 
 **Consequence:** steps in [INSTALLATION.md](INSTALLATION.md) describe building from source and running the CLI; no claim of full native qualification for a newly built binary may be drawn automatically from earlier real-host qualification of a different binary.
 
@@ -92,7 +92,9 @@ The 02D privacy acceptance was **ACCEPTED_WITH_DOCUMENTED_LIMITATIONS** — a bo
 
 ### 2.5 Real-host service activation
 
-**Status: NOT_RUN (Attested).** `systemctl --user` activation, timer firing, login-shell PATH verification, and interactive Obsidian GUI launch were not run in the isolated qualification environment. First activation on a real machine is a real check.
+**Status: Partially qualified.** The final qualification binary successfully ran as a user-systemd observer and completed timer-triggered reconciliation using isolated, namespaced units with service-specific environment settings. Native fixed-name service management and login-shell PATH behavior were not fully qualified. Obsidian structural checks passed, but interactive rendering and the SM07-F04 workaround were not repeated. The elevated root execution probe was deliberately excluded.
+
+V1 PATH coverage remained unknown in the isolated qualification environment. The vault verifier also flagged an intentionally unmanaged Markdown note without YAML frontmatter. The note was preserved, and no generated-file issue was identified.
 
 ### 2.6 Local build network behavior and exact export contents
 
@@ -112,11 +114,11 @@ The 02D privacy acceptance was **ACCEPTED_WITH_DOCUMENTED_LIMITATIONS** — a bo
 
 ### 2.10 Claude independent review — REL-07
 
-**Status: Absent (Attested).** The Claude independent review is absent from the available record. No Claude findings exist to report, and none are fabricated here.
+**Status: Historical corrective review available.** Claude accepted the earlier 03A-C1 corrective assignment with documented limitations. A separate Claude review of the exact final release candidate is not established.
 
 ### 2.11 Public source distribution screening — REL-04
 
-**Status: Bounded screening over the shipped source distribution.** The intended public source distribution is screened with the repository privacy scanner (`v2/tools/private_information_scan.py`) and residual tree checks across shipped source files, license artifacts, third-party notices, and documentation. Screening success is bounded to its documented rules and does not prove the absence of all private information.
+**Status: Bounded screening over the shipped source distribution.** The public source distribution undergoes final screening with the repository privacy scanner (`v2/tools/private_information_scan.py`) and residual tree checks across shipped source files, license artifacts, third-party notices, and documentation. The preceding screened export contained reviewed heuristic findings. The raw scanner FAIL result was preserved, and acceptance depended on manual review and matching the screened inventory. Documentation changes require renewed export screening. This does not establish the absence of all private information.
 
 ### 2.12 Security audit and reporting route
 
@@ -134,14 +136,17 @@ The 02D privacy acceptance was **ACCEPTED_WITH_DOCUMENTED_LIMITATIONS** — a bo
 | Prior binary identities `4dcfafb4…` and `02d4dd54…` distinct from locally built binaries | Attested |
 | DP-17 Obsidian visual acceptance PASS_WITH_DOCUMENTED_LIMITATION_SM07_F04 | Attested |
 | Grok: Developer Preview ready subject to SM07-F04; GA not ready; did not re-execute tests | Attested |
-| Claude independent review | Absent (Attested) |
+| Claude independent review | Earlier 03A-C1 corrective review available; exact final-candidate review not established |
 | Privacy acceptance ACCEPTED_WITH_DOCUMENTED_LIMITATIONS | Attested |
 | 03A-C1 pattern absent from `checkpoints.rs`, `correlation.rs`, `incidents.rs`; closure accepted | Closed |
 | Distribution model | Source-only, source-available under PolyForm Noncommercial 1.0.0 (`publish = false`, no downloadable binary) |
 | Windows / macOS qualification | Not in scope (Verified) |
 | Production qualification | Not qualified (Attested) |
 | Cross-distro / cross-filesystem behavior | Unverified |
-| Real-host service activation | NOT_RUN in isolated A07 unit tests; governed by separate real-host qualification receipts |
+| Final package smoke qualification | 14 passed stages; three accepted limited stages |
+| Real-host service activation | Isolated observer and timer runtime verified; native fixed-name service CLI not fully qualified |
+| Final-candidate Obsidian | Structural checks passed; interactive GUI and workaround not repeated |
+| Elevated root execution probe | NOT_RUN |
 | Local build network audit / exact export contents | Unverified |
 | Gaming / personal-desktop profile qualification | Unverified |
 | Ollama config flag / `ai`-profile consent | Unverified |

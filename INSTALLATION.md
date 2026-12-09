@@ -105,7 +105,7 @@ statememoryd computer-map --format text
 - `statememoryd history [--database PATH] [--config PATH] [--profile LIST] (--summary | --events [--since RFC3339] [--until RFC3339] [--limit N] [--project NAME] [--include-global-context]) [--format json|text]`
 - `statememoryd doctor [--database PATH] [--config PATH [--profile LIST]] [--format json|text]`
 
-**Dry run first:** `statememoryd install --dry-run` and `statememoryd service <action> --dry-run` are supported. Use them before changing anything. See [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) for qualification scope and pending smoke-test disclosures.
+**Dry run first:** `statememoryd install --dry-run` and `statememoryd service <action> --dry-run` are supported. Use them before changing anything. See [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) for qualification scope and completed smoke-test disclosures.
 
 ## 5. First-run consent — nothing is collected until you say so
 
@@ -144,7 +144,7 @@ systemctl --user cat logiclab-statememory-scan.service | grep '^ExecStart='
 
 **Without user systemd** (standalone / headless / container Linux): run `statememoryd reconcile` for a periodic cycle and `statememoryd observe` for the resident observer directly (Verified). Reconcile is the accepted live timer target and the normal periodic composition command (Verified — candidate `v2/README.md`).
 
-**Attested but unverified / NOT_RUN:** real-host `systemctl --user daemon-reload`, `enable`, `start`, `restart`, `stop`, and timer firing on a real host were **not run** in the isolated qualification environment; interactive login-shell `PATH` verification for `~/.local/bin/statememoryd` was also **not run**. Treat service activation on your machine as the first real-host check, and verify with `statememoryd service status` and `statememoryd doctor` afterwards (see §7).
+**Limited final-package qualification:** the qualified binary successfully ran as a user-systemd observer and completed timer-triggered reconciliation using isolated, namespaced units. The native fixed-name service-management workflow and interactive login-shell `PATH` verification were not fully qualified. Verify service activation on your own machine with `statememoryd service status` and `statememoryd doctor` afterwards (see §7).
 
 Useful standalone checks (Verified — candidate `v2/src/cli.rs` `usage()`):
 

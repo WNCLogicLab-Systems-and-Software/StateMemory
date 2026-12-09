@@ -43,33 +43,46 @@ Qualification evidence covers Kubuntu/ext4, non-root, limited duration only. Oth
 **Source-only distribution — build from source.** StateMemory 2.0.0-alpha.0 is distributed as source only; no downloadable prebuilt binary is published. Do not download binaries from unverified URLs, registries, or third parties. Build `statememoryd` from this source tree using `cargo build --manifest-path v2/Cargo.toml --release --locked` (see [INSTALLATION.md](INSTALLATION.md)), distinguish any locally built qualification binary from the source distribution, and review [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md).
 
 ```bash
-# 1. Check your environment first
-statememoryd preflight
+# Run from the source directory as a non-root user.
+cargo build --manifest-path v2/Cargo.toml --release --locked
+SM="$PWD/v2/target/release/statememoryd"
 
-# 2. Install (core-only by default; nothing is collected yet)
-statememoryd install
+# Check your environment and review privacy.
+"$SM" preflight
+"$SM" privacy --format text
 
-# 3. Review what would be collected before consenting
-statememoryd privacy --format text
+# Only after accepting Core collection:
+"$SM" install --profile core --acknowledge-privacy
 
-# 4. Acknowledge the privacy notice and enable the Developer profile (only if you want it)
-statememoryd setup --enable-developer --acknowledge-privacy
-
-# 5. Point StateMemory at approved project folders only
-statememoryd setup --projects-root <DIR>
-
-# 6. Start it (systemd) — or run standalone (see INSTALLATION.md)
-statememoryd service enable && statememoryd service start
-
-# 7. After an initial reconciliation, record a known-good checkpoint
-statememoryd project-checkpoint --project <NAME> --success-source build-and-tests-passed
-
-# 8. View changes and diagnostics
-statememoryd project-diagnose --project <NAME> --format text
-statememoryd history --events --format text
-statememoryd doctor --format text
-statememoryd computer-map --format text
+# Perform an initial standalone reconciliation.
+"$SM" reconcile
+"$SM" doctor --format text
 ```
+
+### Optional Developer profile
+
+Review the Developer privacy disclosure before enabling it.
+
+```bash
+"$SM" privacy --profile developer --format text
+read -r -p "Approved projects directory: " PROJECTS_ROOT
+
+# Run only after reviewing and accepting Developer collection.
+"$SM" setup --enable-developer --acknowledge-privacy --projects-root "$PROJECTS_ROOT"
+"$SM" reconcile
+
+# After confirming that an observed project works:
+read -r -p "Observed project name: " PROJECT_NAME
+"$SM" project-checkpoint --project "$PROJECT_NAME" --success-source explicit-user
+"$SM" project-diagnose --project "$PROJECT_NAME" --format text
+"$SM" history --events --format text
+"$SM" computer-map --format text
+```
+
+For optional background service activation, review the service
+qualification limitations and INSTALLATION.md first.
+
+
 
 Full instructions: [INSTALLATION.md](INSTALLATION.md).
 

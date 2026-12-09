@@ -42,7 +42,7 @@ StateMemory is a local, observation-only development-intelligence tool. Its prom
 - **REL-02:** qualification evidence is Kubuntu/ext4, non-root, limited duration only. No GA or cross-distro guarantee.
 - **REL-03:** restore exclusion of non-cooperating SQLite clients is not established; online replacement of a live database is not supported — stop/quiesce first and restore to a separate file.
 - **REL-04:** public source distribution privacy screening is bounded to its documented rules and does not prove absence of all secrets.
-- **REL-07:** the Claude independent review is absent from the available record; no findings are fabricated here.
+- **REL-07:** historical Claude corrective review is available; a separate exact final-candidate Claude review is not established.
 
 Full list with workarounds: [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
@@ -55,12 +55,14 @@ Project-owned material is source-available under **PolyForm Noncommercial 1.0.0*
 **Engineering qualification (A01–A07) was accepted for the controlled Developer Preview scope only.** That acceptance is **not** a production certification, security audit, or comprehensive privacy certification.
 
 - **Grok independent review:** controlled Developer Preview ready subject to SM07-F04; GA not ready. Grok reviewed supplied artifacts and did not independently re-execute tests.
-- **Claude independent review:** absent from the record.
+- **Claude independent review:** earlier 03A-C1 correction accepted with documented limitations; no separate exact final-candidate review established.
 - **Qualification boundaries (REL-01):** any locally built binary is a distinct build identity from the prior qualified binary (`4dcfafb4…`) and post-fix binary (`02d4dd54…`). See [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) for verified and unverified scope.
 - **Privacy acceptance:** `ACCEPTED_WITH_DOCUMENTED_LIMITATIONS` — a bounded corrective assignment, not a public-release, production-deployment, or comprehensive privacy certification.
 - **03A-C1 checkpoint chronology — CLOSED:** the SQLite `datetime()` truncation pattern was verified absent from `checkpoints.rs`, `correlation.rs`, and `incidents.rs`, and the 03A-C1 closure is accepted. No engineering qualification is repeated here.
 
 Full disclosures: [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md).
+
+Final operational qualification recorded 14 passed stages and three owner-accepted limited stages. The remaining limitations concern interactive Obsidian verification, native fixed-name service management, and the excluded elevated root probe. See the qualification disclosures for the precise scope.
 
 ## Getting started
 

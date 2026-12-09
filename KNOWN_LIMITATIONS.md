@@ -107,18 +107,18 @@ Covered in §1. Qualification evidence is Kubuntu/ext4, non-root, limited durati
 
 Closed for the public source distribution; no user action is required.
 
-## 11. REL-07 — Independent review pending
+## 11. REL-07 — Independent review scope
 
-**What happens (Attested):** the Claude independent review is absent from the available record. Grok's review was received (controlled Developer Preview ready subject to SM07-F04; GA not ready; Grok reviewed supplied artifacts and did not independently re-execute tests).
+**What happens (Attested):** Claude accepted the earlier 03A-C1 corrective review with documented limitations. Grok's review was received (controlled Developer Preview ready subject to SM07-F04; GA not ready; Grok reviewed supplied artifacts and did not independently re-execute tests).
 
-**What it means:** the independent-review record is incomplete. No Claude findings exist to report — and none are fabricated here.
+**What it means:** a separate Claude review of the exact final release candidate is not established.
 
-**What to do:** nothing for preview users. If a Claude review arrives, it will be reconciled and this document updated.
+**What to do:** nothing for preview users. Historical corrective review does not establish independent final-package qualification.
 
 ## 12. Other known limits to keep in mind
 
 - **Doctor degraded for missing `sqlite3` (Attested):** in real-host qualification, `doctor` was degraded only for the absent optional `sqlite3` executable; embedded integrity checks were OK. A degraded doctor for that reason alone is the known, expected result.
-- **Real-host service activation NOT_RUN (Attested):** `systemctl --user` activation, timer firing, login-shell PATH verification, and interactive Obsidian GUI launch were not run in the isolated qualification environment. First activation on your machine is a real check — verify with `statememoryd service status` and `statememoryd doctor`.
+- **Limited final-package service qualification:** isolated user-systemd observer startup, timer firing and reconciliation passed. Native fixed-name service management, login-shell PATH behavior and interactive Obsidian rendering were not fully qualified. First activation on your machine remains a real check — verify with `statememoryd service status` and `statememoryd doctor`.
 - **03A-C1 checkpoint chronology — CLOSED:** The SQLite `datetime()` truncation pattern was verified absent from `checkpoints.rs`, `correlation.rs`, and `incidents.rs`, and the 03A-C1 closure is accepted. No engineering qualification is repeated here.
 - **Security reporting route: intended route not yet live until verified.** GitHub private vulnerability reporting on the public repository is the intended route, but it must not be treated as operational until enabled and verified on the public repository. Until then, report suspected security issues privately to the party who supplied you this preview, through the channel they gave you; do not post publicly. See [SECURITY.md](SECURITY.md).
 - **Ollama configuration (Unverified):** no dedicated Ollama on/off config flag or endpoint setting was found in the candidate CLI surface; the adapter reads the fixed loopback endpoint (`http://127.0.0.1:11434`). Whether the `ai` profile requires separate consent beyond the ordinary profile mechanism is Unverified — check `statememoryd privacy --profile ai` output before relying on it.
