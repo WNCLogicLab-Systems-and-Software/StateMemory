@@ -98,7 +98,11 @@ pub fn probe_version(executable: &Path, args: &[&str]) -> (Option<String>, Optio
     }
 
     let mut command = Command::new(executable);
-    command.args(args);
+    command
+        .args(args)
+        .env("MISE_AUTO_INSTALL", "false")
+        .env("MISE_NOT_FOUND_AUTO_INSTALL", "false")
+        .env("MISE_YES", "false");
     let output = match run_bounded(command, DEFAULT_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES) {
         Ok(output) => output,
         Err(error) => {
@@ -943,6 +947,49 @@ mod tests {
         writeln!(file, "exit {exit_code}").unwrap();
         drop(file);
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn probe_version_disables_mise_auto_install_while_preserving_installed_and_failure_reporting() {
+        let dir = tempdir().unwrap();
+
+        let available = dir.path().join("available-tool");
+        fs::write(
+            &available,
+            "#!/bin/sh\nif [ \"$MISE_AUTO_INSTALL\" = \"false\" ] && [ \"$MISE_NOT_FOUND_AUTO_INSTALL\" = \"false\" ] && [ \"$MISE_YES\" = \"false\" ]; then\n  echo \"Python 3.13.7\"\n  exit 0\nfi\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&available, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            probe_version(&available, &["--version"]),
+            (Some("Python 3.13.7".to_owned()), None)
+        );
+
+        let marker = dir.path().join("auto-installed-marker");
+        let missing_runtime_shim = dir.path().join("shim-tool");
+        fs::write(
+            &missing_runtime_shim,
+            format!(
+                "#!/bin/sh\nif [ \"$MISE_AUTO_INSTALL\" = \"false\" ] && [ \"$MISE_NOT_FOUND_AUTO_INSTALL\" = \"false\" ] && [ \"$MISE_YES\" = \"false\" ]; then\n  exit 1\nfi\ntouch {}\nexit 0\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&missing_runtime_shim, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            probe_version(&missing_runtime_shim, &["--version"]),
+            (None, Some("probe-failed".to_owned()))
+        );
+        assert!(
+            !marker.exists(),
+            "probe must not trigger auto-install side effect"
+        );
+
+        let absent = dir.path().join("absent-tool");
+        assert_eq!(
+            probe_version(&absent, &["--version"]),
+            (None, Some("probe-missing".to_owned()))
+        );
     }
 
     #[test]

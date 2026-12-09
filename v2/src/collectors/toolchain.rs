@@ -391,7 +391,13 @@ fn run_mise_ls(mise: &Path, cwd: &Path, local: bool) -> Result<Value, String> {
     if local {
         command.arg("--local");
     }
-    command.arg("--json").current_dir(cwd).env("MISE_SAFE", "1");
+    command
+        .arg("--json")
+        .current_dir(cwd)
+        .env("MISE_SAFE", "1")
+        .env("MISE_AUTO_INSTALL", "false")
+        .env("MISE_NOT_FOUND_AUTO_INSTALL", "false")
+        .env("MISE_YES", "false");
     let output =
         run_bounded(command, DEFAULT_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES).map_err(|error| {
             match classify_spawn_error(&error) {
