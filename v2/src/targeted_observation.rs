@@ -763,9 +763,13 @@ mod tests {
         .unwrap();
 
         assert_eq!(events.len(), 1);
-        let state = get_observed_state(&config.database_path, "project_environment", "example-project")
-            .unwrap()
-            .unwrap();
+        let state = get_observed_state(
+            &config.database_path,
+            "project_environment",
+            "example-project",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(state["descriptors"][0]["path"], "Cargo.toml");
         assert!(state["descriptors"][0].get("sha256").is_some());
     }
@@ -781,7 +785,9 @@ mod tests {
                 let executable = if collector == "nvm" {
                     config.nvm_root().join("versions/node/v22.24.0/bin/node")
                 } else {
-                    config.projects_root.join("example-project/.venv/bin/python")
+                    config
+                        .projects_root
+                        .join("example-project/.venv/bin/python")
                 };
                 let version = if collector == "nvm" {
                     "v22.24.0"
