@@ -6,16 +6,11 @@ StateMemory is a source-only, source-available Developer Preview (version 2.0.0-
 
 ## Reporting a vulnerability
 
-**Intended route: GitHub private vulnerability reporting on the public repository — not yet live until enabled and verified.**
-
-Do not use a GitHub security-advisory form for StateMemory unless the route has been explicitly enabled and verified on the public repository.
-
-Until the route is live and verified:
+**Report suspected vulnerabilities through GitHub private vulnerability reporting on this repository** (Security tab → "Report a vulnerability"). That is the reporting route for StateMemory.
 
 - **Do not post a suspected security issue publicly.** Do not file it in a public issue tracker, a public forum, or social media.
-- **Report suspected issues privately to the party who supplied you this preview, through the channel they gave you.** If you received this preview under written evaluation terms, use the private channel named in those terms.
+- If you received this preview under written evaluation terms that name a private channel, you may use that channel instead.
 - Do not send secrets, exploit payloads, or sensitive records through ordinary email or any public channel. Do not include live unrelated workstation data, credentials, tokens, or private keys in any report.
-- Do not invent a route or use an unverified channel.
 
 ## What to include in a report
 
