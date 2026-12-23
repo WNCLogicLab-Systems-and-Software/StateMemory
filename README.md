@@ -90,7 +90,7 @@ Full instructions: [INSTALLATION.md](INSTALLATION.md).
 
 - [INSTALLATION.md](INSTALLATION.md) — installation, first run, service/timer, verification, rollback, uninstall.
 - [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — known limitations, including the Obsidian serialization limitation (SM07-F04) and its workaround.
-- [SECURITY.md](SECURITY.md) — security policy and reporting route (intended route: GitHub private vulnerability reporting — not yet live; see SECURITY.md).
+- [SECURITY.md](SECURITY.md) — security policy and reporting route (GitHub private vulnerability reporting; see SECURITY.md).
 - [QUALIFICATION_DISCLOSURES.md](QUALIFICATION_DISCLOSURES.md) — what was qualified, what was not, and the evidence status of each claim.
 - [RELEASE_NOTES_2.0.0-alpha.0.md](RELEASE_NOTES_2.0.0-alpha.0.md) — release notes for this Developer Preview.
 - [AI_ASSISTED_DEVELOPMENT_DISCLOSURE.md](AI_ASSISTED_DEVELOPMENT_DISCLOSURE.md) — AI-assisted development disclosure (owner-confirmed AI assistance under his direction).
